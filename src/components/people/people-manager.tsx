@@ -649,7 +649,7 @@ export function PeopleManager({
                 required
                 value={payPurpose}
                 onChange={(e) => setPayPurpose(e.target.value)}
-                placeholder="e.g. Construction material or invoice settlement"
+                placeholder="What was this for?"
               />
             </div>
             <div className="grid grid-cols-2 gap-3">
@@ -678,7 +678,7 @@ export function PeopleManager({
                 <Input
                   value={payReference}
                   onChange={(e) => setPayReference(e.target.value)}
-                  placeholder="Optional UTR #"
+                  placeholder="Enter transaction reference"
                 />
               </div>
             </div>

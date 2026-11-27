@@ -579,7 +579,7 @@ export function RecordTransactionModal({
               {recipientMode === "general" && (
                 <p className="text-[11px] text-[var(--muted-foreground)]">
                   {direction === "out"
-                    ? "General expense — no contact linked (e.g. fuel, office supplies, bank charges)."
+                    ? "General expense — no contact linked."
                     : "General receipt — no contact linked."}
                 </p>
               )}
@@ -601,7 +601,7 @@ export function RecordTransactionModal({
                     required
                     value={amount}
                     onChange={(e) => setAmount(e.target.value)}
-                    placeholder="0.00"
+                    placeholder="Enter amount"
                     className={cn(INPUT_CONTROL_CLASS, "pl-7 font-semibold tabular-nums")}
                   />
                 </div>
@@ -631,11 +631,7 @@ export function RecordTransactionModal({
                   required
                   value={purpose}
                   onChange={(e) => setPurpose(e.target.value)}
-                  placeholder={
-                    direction === "out"
-                      ? "e.g. Cement bags for Site A"
-                      : "e.g. Booking advance"
-                  }
+                  placeholder="What was this for?"
                   className={INPUT_CONTROL_CLASS}
                 />
               </div>
@@ -776,7 +772,7 @@ export function RecordTransactionModal({
                   type="text"
                   value={referenceNumber}
                   onChange={(e) => setReferenceNumber(e.target.value)}
-                  placeholder="UTR / Cheque / Ref"
+                  placeholder="Enter transaction reference"
                   className={INPUT_CONTROL_CLASS}
                 />
               </div>
@@ -829,7 +825,7 @@ export function RecordTransactionModal({
                         type="text"
                         value={newUpiId}
                         onChange={(e) => setNewUpiId(e.target.value)}
-                        placeholder="name@bank"
+                        placeholder="Enter UPI ID"
                         className={INPUT_CONTROL_CLASS}
                       />
                       <input

@@ -1073,7 +1073,7 @@ export function PersonDetailView({
               <Input
                 value={refNumber}
                 onChange={(e) => setRefNumber(e.target.value)}
-                placeholder="UTR / Cheque / Receipt #"
+                placeholder="Enter transaction reference"
               />
             </div>
             <div>
@@ -1284,7 +1284,7 @@ export function PersonDetailView({
                 required
                 value={upiId}
                 onChange={(e) => setUpiId(e.target.value)}
-                placeholder="name@bank"
+                placeholder="Enter UPI ID"
               />
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1295,7 +1295,7 @@ export function PersonDetailView({
                 <Input
                   value={upiDisplayName}
                   onChange={(e) => setUpiDisplayName(e.target.value)}
-                  placeholder="e.g. Rajesh Traders"
+                  placeholder="Enter account holder name"
                 />
               </div>
               <div>
@@ -1305,7 +1305,7 @@ export function PersonDetailView({
                 <Input
                   value={upiLabel}
                   onChange={(e) => setUpiLabel(e.target.value)}
-                  placeholder="e.g. Primary Business"
+                  placeholder="Enter label (optional)"
                 />
               </div>
             </div>

@@ -408,7 +408,7 @@ export function AddPersonModal({
                   type="text"
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
-                  placeholder="e.g. Rajesh Sharma"
+                  placeholder="Enter full name"
                   className={INPUT_CONTROL_CLASS}
                 />
               </div>
@@ -435,7 +435,7 @@ export function AddPersonModal({
                       type="tel"
                       value={mobile}
                       onChange={(e) => setMobile(e.target.value)}
-                      placeholder="98765 43210"
+                      placeholder="Enter mobile number"
                       className={INPUT_CONTROL_CLASS}
                     />
                   </div>
@@ -464,7 +464,7 @@ export function AddPersonModal({
                     type="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="name@example.com"
+                    placeholder="Enter email address"
                     className={INPUT_CONTROL_CLASS}
                   />
                 </div>
@@ -476,7 +476,7 @@ export function AddPersonModal({
                     type="text"
                     value={city}
                     onChange={(e) => setCity(e.target.value)}
-                    placeholder="e.g. Jaipur"
+                    placeholder="Enter city"
                     className={INPUT_CONTROL_CLASS}
                   />
                 </div>
@@ -602,7 +602,7 @@ export function AddPersonModal({
                         type="text"
                         value={businessName}
                         onChange={(e) => setBusinessName(e.target.value)}
-                        placeholder="e.g. Sharma Hardware Pvt Ltd"
+                        placeholder="Enter business or legal name"
                         className={INPUT_CONTROL_CLASS}
                       />
                     </div>
@@ -629,7 +629,7 @@ export function AddPersonModal({
                       type="text"
                       value={tagsText}
                       onChange={(e) => setTagsText(e.target.value)}
-                      placeholder="e.g. steel-supplier, priority"
+                      placeholder="Enter comma-separated tags"
                       className={INPUT_CONTROL_CLASS}
                     />
                   </div>

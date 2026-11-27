@@ -479,7 +479,7 @@ export function TasksManager({
                 autoFocus
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="What needs to be completed?"
+                placeholder="Enter task title"
               />
             </div>
 

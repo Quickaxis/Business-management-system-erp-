@@ -720,7 +720,7 @@ export function MoneyManager({
                 required
                 value={obTitle}
                 onChange={(e) => setObTitle(e.target.value)}
-                placeholder="e.g. Plot #14 balance or Steel supplier bill"
+                placeholder="Enter obligation title"
               />
             </div>
             <div className="grid grid-cols-2 gap-3">

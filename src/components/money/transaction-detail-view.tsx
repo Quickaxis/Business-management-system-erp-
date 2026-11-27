@@ -243,7 +243,7 @@ export function TransactionDetailView({
                 <Input
                   value={referenceNumber}
                   onChange={(e) => setReferenceNumber(e.target.value)}
-                  placeholder="Optional UTR / Cheque / Receipt #"
+                  placeholder="Enter transaction reference"
                 />
               </div>
 

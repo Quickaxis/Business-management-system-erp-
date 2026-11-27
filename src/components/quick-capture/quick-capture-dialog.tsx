@@ -389,7 +389,7 @@ export function QuickCaptureDialog() {
                     autoFocus
                     value={amount}
                     onChange={(e) => setAmount(e.target.value)}
-                    placeholder="0"
+                    placeholder="Enter amount"
                     className="tabular-nums"
                   />
                 </div>
@@ -515,7 +515,7 @@ export function QuickCaptureDialog() {
                   <Input
                     value={referenceNumber}
                     onChange={(e) => setReferenceNumber(e.target.value)}
-                    placeholder="UTR / Cheque / Receipt #"
+                    placeholder="Enter transaction reference"
                   />
                 </div>
                 {r2Configured && (
@@ -548,7 +548,7 @@ export function QuickCaptureDialog() {
                     autoFocus
                     value={leadName}
                     onChange={(e) => setLeadName(e.target.value)}
-                    placeholder="Lead full name"
+                    placeholder="Enter lead name"
                   />
                 </div>
                 <div>
@@ -558,7 +558,7 @@ export function QuickCaptureDialog() {
                   <Input
                     value={leadPhone}
                     onChange={(e) => setLeadPhone(e.target.value)}
-                    placeholder="Mobile number"
+                    placeholder="Enter mobile number"
                   />
                 </div>
               </div>
@@ -633,7 +633,7 @@ export function QuickCaptureDialog() {
                   autoFocus
                   value={taskTitle}
                   onChange={(e) => setTaskTitle(e.target.value)}
-                  placeholder="What needs to be done?"
+                  placeholder="Enter task title"
                 />
               </div>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

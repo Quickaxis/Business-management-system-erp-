@@ -236,7 +236,7 @@ export const upiAccountSchema = z.object({
     .trim()
     .min(3, "Enter a valid UPI ID.")
     .max(120)
-    .refine((v) => v.includes("@"), "UPI ID must include '@' (e.g. name@bank)."),
+    .refine((v) => v.includes("@"), "Enter a valid UPI ID including '@'."),
   displayName: optionalTrimmed(120),
   label: optionalTrimmed(60),
   isDefault: z.boolean().default(false),

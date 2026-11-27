@@ -517,7 +517,7 @@ export function DocumentsManager({
                         required
                         value={title}
                         onChange={(e) => setTitle(e.target.value)}
-                        placeholder="e.g. Steel Supplier Invoice #88"
+                        placeholder="Enter document title"
                       />
                     </div>
                     <div>
@@ -911,7 +911,7 @@ export function DocumentsManager({
               <Input
                 value={noteTitle}
                 onChange={(e) => setNoteTitle(e.target.value)}
-                placeholder="e.g. Site visit observations"
+                placeholder="Enter note title"
                 autoFocus
               />
             </div>

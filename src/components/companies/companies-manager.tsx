@@ -156,7 +156,7 @@ export function CompaniesManager() {
               <Input
                 id="company-name"
                 name="name"
-                placeholder="e.g. Brahmaputra Estates"
+                placeholder="Enter company name"
                 required
                 disabled={isCreating}
               />
@@ -173,7 +173,7 @@ export function CompaniesManager() {
               <Input
                 id="company-type"
                 name="businessType"
-                placeholder="e.g. Real Estate, Civil Contracting, Trading"
+                placeholder="Enter business type"
                 disabled={isCreating}
               />
             </div>
