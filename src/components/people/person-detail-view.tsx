@@ -8,14 +8,18 @@ import {
   ArrowLeft,
   ArrowUpRight,
   Building2,
+  Copy,
   Download,
   Edit3,
+  ExternalLink,
+  IndianRupee,
   Link2,
   Loader2,
   Lock,
   Mail,
   MapPin,
   MessageCircle,
+  Paperclip,
   Phone,
   Plus,
   QrCode,
@@ -50,6 +54,10 @@ import {
   updatePersonAction,
   updatePersonUpiAction,
 } from "@/lib/actions/business-actions";
+import {
+  buildDirectPersonUpiIntent,
+  buildUpiPaymentUri,
+} from "@/lib/finance/upi";
 import { formatCurrency } from "@/lib/format";
 import {
   getTransactionStatusBadgeVariant,
@@ -58,6 +66,7 @@ import {
 import { cn } from "@/lib/utils";
 import {
   PAYMENT_METHODS,
+  PERSON_ROLE_LABELS,
   PERSON_ROLES,
 } from "@/lib/validation/business-schemas";
 import type {
@@ -73,18 +82,7 @@ import type {
   TransactionRecord,
 } from "@/types/workspace";
 
-const ROLE_LABELS: Record<PersonRole, string> = {
-  customer: "Customer",
-  vendor: "Vendor",
-  contractor: "Contractor",
-  employee: "Employee",
-  supplier: "Supplier",
-  property_owner: "Property Owner",
-  broker: "Broker",
-  labour: "Labour",
-  business_partner: "Partner",
-  other: "Other",
-};
+const ROLE_LABELS = PERSON_ROLE_LABELS;
 
 function whatsappHref(phone: string | null): string | null {
   if (!phone) return null;
@@ -162,7 +160,8 @@ export function PersonDetailView({
   const [amount, setAmount] = React.useState("");
   const [purpose, setPurpose] = React.useState("");
   const [category, setCategory] = React.useState("General");
-  const [method, setMethod] = React.useState<PaymentMethod>("upi");
+  const [payMethod, setMethod] = React.useState<PaymentMethod>("upi");
+  const [copiedUpi, setCopiedUpi] = React.useState(false);
   const [refNumber, setRefNumber] = React.useState("");
   const [txDate, setTxDate] = React.useState(() =>
     new Date().toISOString().slice(0, 10),
@@ -171,6 +170,22 @@ export function PersonDetailView({
   const [proofFile, setProofFile] = React.useState<File | null>(null);
   const [paySaving, setPaySaving] = React.useState(false);
   const [payError, setPayError] = React.useState<string | null>(null);
+
+  // Separate Direct UPI Initiation state (never records a transaction automatically)
+  const [directPayPrompt, setDirectPayPrompt] = React.useState<
+    | {
+        mode: "launch";
+        uri: string;
+        upiAccount: PersonUpiRecord;
+        allActiveUpis: PersonUpiRecord[];
+        launchFailed: boolean;
+      }
+    | {
+        mode: "missing";
+        workspaceId: string;
+      }
+    | null
+  >(null);
 
   // Edit person modal
   const [editOpen, setEditOpen] = React.useState(false);
@@ -190,13 +205,93 @@ export function PersonDetailView({
   const [noteContent, setNoteContent] = React.useState("");
   const [noteSaving, setNoteSaving] = React.useState(false);
 
-  // UPI modal
+  // UPI modal (optional management section)
   const [upiOpen, setUpiOpen] = React.useState(false);
   const [upiId, setUpiId] = React.useState("");
   const [upiLabel, setUpiLabel] = React.useState("");
   const [upiDefault, setUpiDefault] = React.useState(upiAccounts.length === 0);
+  const [upiQrFile, setUpiQrFile] = React.useState<File | null>(null);
   const [upiSaving, setUpiSaving] = React.useState(false);
   const [upiError, setUpiError] = React.useState<string | null>(null);
+
+  function launchUpiUri(uri: string): boolean {
+    try {
+      window.location.assign(uri);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function handleDirectPay(overrideUpiAccount?: PersonUpiRecord) {
+    const preferredWsId =
+      activeWorkspace.kind !== "consolidated"
+        ? activeWorkspace.id
+        : person.associations[0]?.workspaceId ?? person.workspaceId;
+
+    setCopiedUpi(false);
+    const activeUpis = upiAccounts.filter((u) => u.isActive);
+
+    if (overrideUpiAccount && overrideUpiAccount.isActive) {
+      const uri = buildUpiPaymentUri({
+        upiId: overrideUpiAccount.upiId,
+        payeeName: overrideUpiAccount.displayName || person.fullName,
+        currency: "INR",
+      });
+      if (uri) {
+        const launched = launchUpiUri(uri);
+        setDirectPayPrompt({
+          mode: "launch",
+          uri,
+          upiAccount: overrideUpiAccount,
+          allActiveUpis: activeUpis,
+          launchFailed: !launched,
+        });
+        return;
+      }
+    }
+
+    const intent = buildDirectPersonUpiIntent(
+      { fullName: person.fullName, upiAccounts },
+      preferredWsId,
+    );
+    if (!intent.ok) {
+      setDirectPayPrompt({
+        mode: "missing",
+        workspaceId: preferredWsId,
+      });
+      return;
+    }
+    const launched = launchUpiUri(intent.uri);
+    setDirectPayPrompt({
+      mode: "launch",
+      uri: intent.uri,
+      upiAccount: intent.upiAccount,
+      allActiveUpis: activeUpis.length > 0 ? activeUpis : [intent.upiAccount],
+      launchFailed: !launched,
+    });
+  }
+
+  function handleSelectDirectUpi(upiAccountId: string) {
+    if (!directPayPrompt || directPayPrompt.mode !== "launch") return;
+    const chosen = directPayPrompt.allActiveUpis.find(
+      (u) => u.id === upiAccountId,
+    );
+    if (!chosen) return;
+    const nextUri = buildUpiPaymentUri({
+      upiId: chosen.upiId,
+      payeeName: chosen.displayName || person.fullName,
+      currency: "INR",
+    });
+    if (!nextUri) return;
+    setCopiedUpi(false);
+    setDirectPayPrompt({
+      ...directPayPrompt,
+      upiAccount: chosen,
+      uri: nextUri,
+      launchFailed: false,
+    });
+  }
 
   async function handleSavePayment(e: React.FormEvent) {
     e.preventDefault();
@@ -212,12 +307,14 @@ export function PersonDetailView({
       direction: payDirection,
       amount: Number(amount),
       transactionDate: txDate,
-      purpose,
-      category,
-      paymentMethod: method,
-      referenceNumber: refNumber,
-      status: proofFile && r2Configured ? "proof_attached" : "recorded",
-      notes: payNotes,
+      purpose: purpose.trim(),
+      category:
+        category.trim() ||
+        (payDirection === "in" ? "Customer Payment" : "Vendor Payment"),
+      paymentMethod: payMethod,
+      referenceNumber: refNumber.trim() || undefined,
+      status: "recorded",
+      notes: payNotes.trim() || undefined,
       personId: person.id,
     });
     if (res.status === "error") {
@@ -309,6 +406,26 @@ export function PersonDetailView({
     if (upiSaving) return;
     setUpiSaving(true);
     setUpiError(null);
+
+    const targetWsId = editingUpi?.workspaceId ?? person.workspaceId;
+    let uploadedQrDocId: string | undefined = editingUpi?.qrDocumentId ?? undefined;
+
+    if (upiQrFile && r2Configured) {
+      const qrUpload = await uploadDocumentToR2Client({
+        workspaceId: targetWsId,
+        category: "other",
+        title: `UPI QR: ${upiId.trim()}`,
+        file: upiQrFile,
+        personId: person.id,
+      });
+      if (!qrUpload.ok || !qrUpload.documentId) {
+        setUpiSaving(false);
+        setUpiError(qrUpload.error ?? "Unable to upload UPI QR image.");
+        return;
+      }
+      uploadedQrDocId = qrUpload.documentId;
+    }
+
     const res = editingUpi
       ? await updatePersonUpiAction({
           upiAccountId: editingUpi.id,
@@ -319,15 +436,17 @@ export function PersonDetailView({
           label: upiLabel,
           isDefault: upiDefault,
           isActive: upiActive,
+          qrDocumentId: uploadedQrDocId,
         })
       : await addPersonUpiAction({
-          workspaceId: person.workspaceId,
+          workspaceId: targetWsId,
           personId: person.id,
           upiId,
           displayName: upiDisplayName,
           label: upiLabel,
           isDefault: upiDefault,
           isActive: true,
+          qrDocumentId: uploadedQrDocId,
         });
     setUpiSaving(false);
     if (res.status === "error") {
@@ -340,6 +459,7 @@ export function PersonDetailView({
     setUpiLabel("");
     setUpiDefault(false);
     setUpiActive(true);
+    setUpiQrFile(null);
     setUpiOpen(false);
     router.refresh();
   }
@@ -405,12 +525,103 @@ export function PersonDetailView({
     });
   }, [transactions, txWorkspaceFilter, txFromDate, txToDate]);
 
+  const filteredTotals = React.useMemo(() => {
+    let received = 0;
+    let paid = 0;
+    for (const tx of filteredTransactions) {
+      if (tx.status === "cancelled" || tx.status === "pending" || tx.status === "initiated") {
+        continue;
+      }
+      if (tx.direction === "in") received += tx.amount;
+      else paid += tx.amount;
+    }
+    return { received, paid, net: received - paid };
+  }, [filteredTransactions]);
+
   const selectableWorkspaces = React.useMemo(
     () => workspaces.filter((w) => w.kind !== "consolidated"),
     [workspaces],
   );
 
   const netAmount = person.totalReceived - person.totalPaid;
+
+  const activityTimeline = React.useMemo(() => {
+    const events: {
+      id: string;
+      date: string;
+      title: string;
+      meta: string;
+    }[] = [];
+
+    for (const tx of transactions) {
+      events.push({
+        id: `tx-${tx.id}`,
+        date: tx.transactionDate,
+        title: `${tx.direction === "in" ? "Money In" : "Money Out"}: ${tx.purpose}`,
+        meta: `${formatCurrency(tx.amount)} · ${tx.paymentMethod.replace("_", " ").toUpperCase()} · ${tx.workspaceName}`,
+      });
+    }
+    for (const n of notes) {
+      events.push({
+        id: `note-${n.id}`,
+        date: n.createdAt,
+        title: n.title ? `Note: ${n.title}` : "Note added",
+        meta: `${n.content.slice(0, 80)}${n.content.length > 80 ? "..." : ""} · ${n.workspaceName}`,
+      });
+    }
+    for (const ob of obligations) {
+      events.push({
+        id: `ob-${ob.id}`,
+        date: ob.createdAt,
+        title: `${ob.direction === "receivable" ? "Receivable" : "Payable"}: ${ob.title}`,
+        meta: `${formatCurrency(ob.expectedAmount)} · ${ob.status} · ${ob.workspaceName}`,
+      });
+    }
+    for (const l of leads) {
+      events.push({
+        id: `lead-${l.id}`,
+        date: l.createdAt,
+        title: `Lead: ${l.leadName}`,
+        meta: `Stage: ${l.stage} · ${l.workspaceName}`,
+      });
+    }
+    for (const d of documents) {
+      events.push({
+        id: `doc-${d.id}`,
+        date: d.createdAt,
+        title: `Document: ${d.title}`,
+        meta: `${d.category.replace("_", " ")} · ${d.workspaceName}`,
+      });
+    }
+    for (const u of upiAccounts) {
+      events.push({
+        id: `upi-${u.id}`,
+        date: u.createdAt,
+        title: `UPI ${u.isActive ? "saved" : "archived"}: ${u.upiId}`,
+        meta: [u.displayName, u.label, "Unverified"].filter(Boolean).join(" · "),
+      });
+    }
+    for (const a of person.associations) {
+      events.push({
+        id: `assoc-${a.workspaceId}`,
+        date: a.associatedAt,
+        title: `Associated with ${a.workspaceName}`,
+        meta: a.isActive ? "Active link" : "Inactive link",
+      });
+    }
+
+    return events
+      .sort((a, b) => b.date.localeCompare(a.date))
+      .slice(0, 20);
+  }, [
+    transactions,
+    notes,
+    obligations,
+    leads,
+    documents,
+    upiAccounts,
+    person.associations,
+  ]);
 
   return (
     <div className="space-y-5">
@@ -503,6 +714,14 @@ export function PersonDetailView({
           >
             <Edit3 className="h-3.5 w-3.5" />
             Edit
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => handleDirectPay()}
+          >
+            <IndianRupee className="h-3.5 w-3.5" />
+            Pay
           </Button>
           <Button
             size="sm"
@@ -661,13 +880,18 @@ export function PersonDetailView({
           </CardContent>
         </Card>
 
-        {/* UPI Accounts */}
+        {/* Optional UPI Accounts */}
         <Card className="lg:col-span-2">
-          <CardHeader className="flex flex-row items-center justify-between border-b border-[var(--border)] pb-3">
+          <CardHeader className="flex flex-row items-center justify-between gap-2 border-b border-[var(--border)] pb-3">
             <div>
-              <CardTitle>UPI & Payment Destinations</CardTitle>
+              <div className="flex flex-wrap items-center gap-2">
+                <CardTitle>UPI Accounts (Optional)</CardTitle>
+                <Badge variant="neutral" className="text-[10px]">
+                  User-recorded · Unverified
+                </Badge>
+              </div>
               <CardDescription>
-                Manually recorded UPI IDs (QR uploads require R2 storage).
+                Optional shortcuts for Direct Pay. Never required for Money In, Money Out, or cash/bank transactions.
               </CardDescription>
             </div>
             <Button
@@ -678,8 +902,9 @@ export function PersonDetailView({
                 setUpiId("");
                 setUpiDisplayName("");
                 setUpiLabel("");
-                setUpiDefault(upiAccounts.length === 0);
+                setUpiDefault(upiAccounts.every((u) => !u.isDefault));
                 setUpiActive(true);
+                setUpiQrFile(null);
                 setUpiError(null);
                 setUpiOpen(true);
               }}
@@ -691,7 +916,7 @@ export function PersonDetailView({
           <CardContent className="pt-4">
             {upiAccounts.length === 0 ? (
               <p className="py-4 text-center text-xs text-[var(--muted-foreground)]">
-                No UPI IDs saved for {person.fullName} yet.
+                No optional UPI IDs saved for {person.fullName}. You can still record payments normally at any time.
               </p>
             ) : (
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -700,7 +925,7 @@ export function PersonDetailView({
                     key={u.id}
                     className={cn(
                       "flex flex-col justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)]/55 px-3 py-2.5 text-xs",
-                      !u.isActive && "opacity-60",
+                      !u.isActive && "opacity-65",
                     )}
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -715,44 +940,72 @@ export function PersonDetailView({
                           · Added {formatDate(u.createdAt)}
                         </div>
                       </div>
-                      <div className="flex shrink-0 items-center gap-1">
-                        {u.isDefault && <Badge variant="info">Default</Badge>}
-                        {!u.isActive && <Badge variant="neutral">Inactive</Badge>}
+                      <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+                        {u.isDefault && u.isActive && (
+                          <Badge variant="info">Preferred</Badge>
+                        )}
+                        {!u.isActive && <Badge variant="neutral">Archived</Badge>}
                       </div>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border)]/60 pt-2 text-[11px]">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingUpi(u);
-                          setUpiId(u.upiId);
-                          setUpiDisplayName(u.displayName ?? "");
-                          setUpiLabel(u.label ?? "");
-                          setUpiDefault(u.isDefault);
-                          setUpiActive(u.isActive);
-                          setUpiError(null);
-                          setUpiOpen(true);
-                        }}
-                        className="font-medium text-[var(--foreground)] hover:underline cursor-pointer"
-                      >
-                        Edit
-                      </button>
-                      {!u.isDefault && u.isActive && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)]/60 pt-2 text-[11px]">
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        {u.isActive && (
+                          <button
+                            type="button"
+                            onClick={() => handleDirectPay(u)}
+                            className="inline-flex items-center gap-0.5 font-semibold text-[var(--foreground)] hover:underline cursor-pointer"
+                          >
+                            <IndianRupee className="h-3 w-3" />
+                            Pay
+                          </button>
+                        )}
                         <button
                           type="button"
-                          onClick={() => handleQuickToggleUpiDefault(u)}
-                          className="font-medium text-[var(--net-text)] hover:underline cursor-pointer"
+                          onClick={() => {
+                            setEditingUpi(u);
+                            setUpiId(u.upiId);
+                            setUpiDisplayName(u.displayName ?? "");
+                            setUpiLabel(u.label ?? "");
+                            setUpiDefault(u.isDefault);
+                            setUpiActive(u.isActive);
+                            setUpiQrFile(null);
+                            setUpiError(null);
+                            setUpiOpen(true);
+                          }}
+                          className="font-medium text-[var(--foreground)] hover:underline cursor-pointer"
                         >
-                          Set default
+                          Edit
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => handleQuickToggleUpiActive(u)}
-                        className="font-medium text-[var(--muted-foreground)] hover:underline cursor-pointer"
-                      >
-                        {u.isActive ? "Deactivate" : "Reactivate"}
-                      </button>
+                        {!u.isDefault && u.isActive && (
+                          <button
+                            type="button"
+                            onClick={() => handleQuickToggleUpiDefault(u)}
+                            className="font-medium text-[var(--net-text)] hover:underline cursor-pointer"
+                          >
+                            Set Preferred
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleQuickToggleUpiActive(u)}
+                          className="font-medium text-[var(--muted-foreground)] hover:underline cursor-pointer"
+                        >
+                          {u.isActive ? "Archive" : "Restore"}
+                        </button>
+                        {u.qrDocumentId && (
+                          <button
+                            type="button"
+                            onClick={() => handleDownloadDoc(u.qrDocumentId!)}
+                            className="inline-flex items-center gap-0.5 font-medium text-[var(--net-text)] hover:underline cursor-pointer"
+                          >
+                            <QrCode className="h-3 w-3" />
+                            View QR
+                          </button>
+                        )}
+                      </div>
+                      <span className="text-[10px] text-[var(--muted-foreground)]">
+                        Unverified
+                      </span>
                     </div>
                   </div>
                 ))}
@@ -822,31 +1075,98 @@ export function PersonDetailView({
             </Button>
           </div>
         </CardHeader>
-        <CardContent className="pt-3 divide-y divide-[var(--border)]">
+        <CardContent className="pt-3">
+          {filteredTransactions.length > 0 && (
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)]/50 px-3 py-2 text-[11px]">
+              <span className="font-medium text-[var(--muted-foreground)]">
+                Showing {filteredTransactions.length}{" "}
+                {filteredTransactions.length === 1 ? "entry" : "entries"} (settled)
+              </span>
+              <div className="flex flex-wrap items-center gap-3 tabular-nums font-semibold">
+                <span className="text-[var(--money-in-text)]">
+                  Received: {formatCurrency(filteredTotals.received)}
+                </span>
+                <span className="text-[var(--money-out-text)]">
+                  Paid: {formatCurrency(filteredTotals.paid)}
+                </span>
+                <span className="text-[var(--foreground)]">
+                  Net: {filteredTotals.net >= 0 ? "+" : ""}
+                  {formatCurrency(filteredTotals.net)}
+                </span>
+              </div>
+            </div>
+          )}
+          <div className="divide-y divide-[var(--border)]">
           {filteredTransactions.length === 0 ? (
             <p className="py-6 text-center text-xs text-[var(--muted-foreground)]">
               No payments match the selected filters for {person.fullName}.
             </p>
           ) : (
             filteredTransactions.map((tx) => (
-              <Link
+              <div
                 key={tx.id}
-                href={`/money/${tx.id}`}
-                className="flex items-center justify-between gap-3 rounded-xl px-2 -mx-2 py-3 transition-colors hover:bg-[var(--surface-subtle)]"
+                className="flex flex-col gap-2 py-3 sm:flex-row sm:items-start sm:justify-between"
               >
-                <div className="min-w-0">
+                <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="truncate text-xs font-semibold text-[var(--foreground)]">
+                    <Link
+                      href={`/money/${tx.id}`}
+                      className="truncate text-xs font-semibold text-[var(--foreground)] hover:text-[var(--net-text)] hover:underline"
+                    >
                       {tx.purpose}
-                    </span>
-                    <Badge variant="neutral">{tx.workspaceName}</Badge>
+                    </Link>
+                    <Badge
+                      variant={
+                        tx.direction === "in" ? "positive" : "negative"
+                      }
+                      className="text-[10px]"
+                    >
+                      {tx.direction === "in" ? "Money In" : "Money Out"}
+                    </Badge>
+                    <Badge
+                      variant={
+                        tx.workspaceKind === "personal" ? "info" : "neutral"
+                      }
+                      className="text-[10px]"
+                    >
+                      {tx.workspaceKind === "personal" ? (
+                        <Lock className="mr-1 h-2.5 w-2.5" />
+                      ) : (
+                        <Building2 className="mr-1 h-2.5 w-2.5" />
+                      )}
+                      {tx.workspaceName}
+                    </Badge>
                   </div>
-                  <div className="mt-0.5 text-[11px] text-[var(--muted-foreground)]">
+                  <div className="text-[11px] text-[var(--muted-foreground)]">
                     {formatDate(tx.transactionDate)} ·{" "}
                     {tx.paymentMethod.replace("_", " ").toUpperCase()} ·{" "}
                     {tx.category}
                     {tx.projectName ? ` · ${tx.projectName}` : ""}
+                    {tx.referenceNumber ? ` · Ref: ${tx.referenceNumber}` : ""}
                   </div>
+                  {tx.notes && (
+                    <p className="text-[11px] text-[var(--muted-foreground)] line-clamp-2 whitespace-pre-wrap">
+                      {tx.notes}
+                    </p>
+                  )}
+                  {tx.documents && tx.documents.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-0.5">
+                      {tx.documents.map((doc) => (
+                        <button
+                          key={doc.id}
+                          type="button"
+                          onClick={() => handleDownloadDoc(doc.id)}
+                          className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface-subtle)] px-2 py-0.5 text-[10px] font-medium text-[var(--foreground)] hover:bg-[var(--surface)] cursor-pointer"
+                        >
+                          <Paperclip className="h-2.5 w-2.5" />
+                          <span className="max-w-[140px] truncate">
+                            {doc.title || doc.fileName}
+                          </span>
+                          <Download className="h-2.5 w-2.5 text-[var(--muted-foreground)]" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
                 <div className="shrink-0 text-right">
                   <div
@@ -860,16 +1180,25 @@ export function PersonDetailView({
                     {tx.direction === "in" ? "+" : "-"}
                     {formatCurrency(tx.amount)}
                   </div>
-                  <Badge
-                    variant={getTransactionStatusBadgeVariant(tx.status)}
-                    className="mt-0.5 text-[10px]"
-                  >
-                    {tx.status.replace("_", " ")}
-                  </Badge>
+                  <div className="mt-0.5 flex items-center justify-end gap-1.5">
+                    <Badge
+                      variant={getTransactionStatusBadgeVariant(tx.status)}
+                      className="text-[10px]"
+                    >
+                      {tx.status.replace("_", " ")}
+                    </Badge>
+                    <Link
+                      href={`/money/${tx.id}`}
+                      className="text-[10px] font-medium text-[var(--net-text)] hover:underline"
+                    >
+                      View
+                    </Link>
+                  </div>
                 </div>
-              </Link>
+              </div>
             ))
           )}
+          </div>
         </CardContent>
       </Card>
 
@@ -964,6 +1293,38 @@ export function PersonDetailView({
         </div>
       )}
 
+      {/* Activity History */}
+      {activityTimeline.length > 0 && (
+        <Card>
+          <CardHeader className="border-b border-[var(--border)] pb-3">
+            <CardTitle>Activity History</CardTitle>
+            <CardDescription>
+              Chronological payments, notes, obligations, leads, documents, and profile updates
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="pt-3 divide-y divide-[var(--border)]">
+            {activityTimeline.map((item) => (
+              <div
+                key={item.id}
+                className="flex flex-col gap-0.5 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between"
+              >
+                <div className="min-w-0">
+                  <div className="truncate font-medium text-[var(--foreground)]">
+                    {item.title}
+                  </div>
+                  <div className="truncate text-[11px] text-[var(--muted-foreground)]">
+                    {item.meta}
+                  </div>
+                </div>
+                <div className="shrink-0 text-[11px] text-[var(--muted-foreground)] whitespace-nowrap">
+                  {formatDate(item.date)}
+                </div>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
+
       {/* Add Payment Modal */}
       <Dialog open={payOpen} onOpenChange={setPayOpen}>
         <DialogContent className="max-w-md">
@@ -1045,7 +1406,7 @@ export function PersonDetailView({
                   Method
                 </label>
                 <select
-                  value={method}
+                  value={payMethod}
                   onChange={(e) => setMethod(e.target.value as PaymentMethod)}
                   className={SELECT_CONTROL_CLASS}
                 >
@@ -1162,9 +1523,7 @@ export function PersonDetailView({
                   onClick={() =>
                     setRoles((prev) =>
                       prev.includes(r)
-                        ? prev.length > 1
-                          ? prev.filter((x) => x !== r)
-                          : prev
+                        ? prev.filter((x) => x !== r)
                         : [...prev, r],
                     )
                   }
@@ -1270,9 +1629,9 @@ export function PersonDetailView({
       <Dialog open={upiOpen} onOpenChange={setUpiOpen}>
         <DialogContent className="max-w-md">
           <DialogHeader className="border-b border-[var(--border)] pb-3">
-            <DialogTitle>{editingUpi ? "Edit UPI Account" : "Add UPI ID"}</DialogTitle>
+            <DialogTitle>{editingUpi ? "Edit UPI Account" : "Add Optional UPI ID"}</DialogTitle>
             <DialogDescription>
-              Store a UPI payment destination for {person.fullName}.
+              User-recorded and unverified UPI shortcut for {person.fullName}. Optional — never required for Money In or Money Out.
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleAddUpi} className="space-y-3.5 p-5 pt-4">
@@ -1284,18 +1643,18 @@ export function PersonDetailView({
                 required
                 value={upiId}
                 onChange={(e) => setUpiId(e.target.value)}
-                placeholder="Enter UPI ID"
+                placeholder="name@bank"
               />
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
                 <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
-                  Display / Account Name
+                  Beneficiary / Display Name
                 </label>
                 <Input
                   value={upiDisplayName}
                   onChange={(e) => setUpiDisplayName(e.target.value)}
-                  placeholder="Enter account holder name"
+                  placeholder="Account holder name"
                 />
               </div>
               <div>
@@ -1305,10 +1664,32 @@ export function PersonDetailView({
                 <Input
                   value={upiLabel}
                   onChange={(e) => setUpiLabel(e.target.value)}
-                  placeholder="Enter label (optional)"
+                  placeholder="Primary, Office, Personal..."
                 />
               </div>
             </div>
+            {r2Configured ? (
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
+                  UPI QR Image (optional)
+                </label>
+                <input
+                  type="file"
+                  accept=".jpg,.jpeg,.png,.webp,.pdf"
+                  onChange={(e) => setUpiQrFile(e.target.files?.[0] ?? null)}
+                  className="block w-full text-xs text-[var(--muted-foreground)] file:mr-2 file:rounded-[10px] file:border file:border-[var(--border)] file:bg-[var(--surface-subtle)] file:px-2.5 file:py-1.5 file:text-xs file:font-medium file:text-[var(--foreground)]"
+                />
+                {editingUpi?.qrDocumentId && !upiQrFile && (
+                  <p className="mt-1 text-[11px] text-[var(--muted-foreground)]">
+                    Existing QR image attached. Choose a file above to replace it.
+                  </p>
+                )}
+              </div>
+            ) : (
+              <p className="text-[11px] text-[var(--muted-foreground)]">
+                Optional QR image upload activates once private R2 document storage is configured.
+              </p>
+            )}
             <div className="flex flex-wrap items-center gap-4">
               <label className="flex items-center gap-2 text-xs text-[var(--foreground)] cursor-pointer">
                 <input
@@ -1316,7 +1697,7 @@ export function PersonDetailView({
                   checked={upiDefault}
                   onChange={(e) => setUpiDefault(e.target.checked)}
                 />
-                Set as default destination
+                Mark as Preferred
               </label>
               {editingUpi && (
                 <label className="flex items-center gap-2 text-xs text-[var(--foreground)] cursor-pointer">
@@ -1325,7 +1706,7 @@ export function PersonDetailView({
                     checked={upiActive}
                     onChange={(e) => setUpiActive(e.target.checked)}
                   />
-                  Active
+                  Active (uncheck to archive)
                 </label>
               )}
             </div>
@@ -1349,6 +1730,152 @@ export function PersonDetailView({
               </Button>
             </div>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Separate Direct UPI Initiation Dialog (never creates Money Out or marks paid/verified) */}
+      <Dialog
+        open={Boolean(directPayPrompt)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setDirectPayPrompt(null);
+            setCopiedUpi(false);
+          }
+        }}
+      >
+        <DialogContent className="max-w-md">
+          {directPayPrompt?.mode === "missing" ? (
+            <>
+              <DialogHeader className="border-b border-[var(--border)] pb-3">
+                <DialogTitle className="flex items-center gap-2">
+                  <QrCode className="h-4 w-4 text-[var(--muted-foreground)]" />
+                  No Saved UPI ID for {person.fullName}
+                </DialogTitle>
+                <DialogDescription>
+                  Saving a UPI ID is optional. Add one if you want to pay directly via a UPI app, or record cash/bank payments normally via Add Payment.
+                </DialogDescription>
+              </DialogHeader>
+              <div className="flex flex-wrap items-center justify-end gap-2 p-5 pt-4">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setDirectPayPrompt(null)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => {
+                    setDirectPayPrompt(null);
+                    setEditingUpi(null);
+                    setUpiId("");
+                    setUpiDisplayName("");
+                    setUpiLabel("");
+                    setUpiDefault(upiAccounts.every((u) => !u.isDefault));
+                    setUpiActive(true);
+                    setUpiQrFile(null);
+                    setUpiError(null);
+                    setUpiOpen(true);
+                  }}
+                >
+                  <QrCode className="h-3.5 w-3.5" />
+                  Add UPI ID
+                </Button>
+              </div>
+            </>
+          ) : directPayPrompt?.mode === "launch" ? (
+            <>
+              <DialogHeader className="border-b border-[var(--border)] pb-3">
+                <DialogTitle className="flex items-center gap-2">
+                  <IndianRupee className="h-4 w-4 text-[var(--foreground)]" />
+                  Pay {person.fullName} via UPI
+                </DialogTitle>
+                <DialogDescription>
+                  User-recorded &amp; unverified UPI shortcut
+                  {directPayPrompt.upiAccount.isDefault ? " (Preferred)" : ""}.
+                </DialogDescription>
+              </DialogHeader>
+              <div className="space-y-3.5 p-5 pt-4 text-xs">
+                {directPayPrompt.allActiveUpis.length > 1 && (
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
+                      Saved UPI Account
+                    </label>
+                    <select
+                      value={directPayPrompt.upiAccount.id}
+                      onChange={(e) => handleSelectDirectUpi(e.target.value)}
+                      className={SELECT_CONTROL_CLASS}
+                    >
+                      {directPayPrompt.allActiveUpis.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.upiId}
+                          {u.displayName ? ` · ${u.displayName}` : ""}
+                          {u.label ? ` (${u.label})` : ""}
+                          {u.isDefault ? " · Preferred" : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                <div className="flex items-center justify-between gap-2 rounded-[12px] border border-[var(--border)] bg-[var(--surface-subtle)]/70 px-3.5 py-2.5">
+                  <div className="min-w-0">
+                    <div className="text-[11px] text-[var(--muted-foreground)]">
+                      Recipient UPI ID
+                    </div>
+                    <div className="truncate font-mono text-sm font-semibold text-[var(--foreground)]">
+                      {directPayPrompt.upiAccount.upiId}
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      void navigator.clipboard
+                        ?.writeText(directPayPrompt.upiAccount.upiId)
+                        .then(() => {
+                          setCopiedUpi(true);
+                          setTimeout(() => setCopiedUpi(false), 2000);
+                        });
+                    }}
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    {copiedUpi ? "Copied" : "Copy UPI ID"}
+                  </Button>
+                </div>
+
+                {directPayPrompt.launchFailed && (
+                  <p className="rounded-[12px] border border-[var(--pending-border)] bg-[var(--pending-bg)] px-3 py-2 text-[11px] text-[var(--pending-text)]">
+                    Could not launch a UPI app automatically on this browser. Copy the UPI ID above to pay externally.
+                  </p>
+                )}
+
+                <p className="text-[11px] leading-relaxed text-[var(--muted-foreground)]">
+                  Opening a UPI app never creates a Money Out transaction or marks any payment verified/completed. Record completed payments separately when ready.
+                </p>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-3">
+                  <a
+                    href={directPayPrompt.uri}
+                    className={buttonVariants({ size: "sm" })}
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    Open UPI App
+                  </a>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setDirectPayPrompt(null)}
+                  >
+                    Done
+                  </Button>
+                </div>
+              </div>
+            </>
+          ) : null}
         </DialogContent>
       </Dialog>
 
@@ -1416,7 +1943,7 @@ export function PersonDetailView({
                       className={cn(
                         "rounded-full border px-2.5 py-1 text-[11px] font-medium cursor-pointer",
                         selected
-                          ? "border-[var(--charcoal)] bg-[var(--charcoal)] text-white"
+                          ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
                           : "border-[var(--border)] bg-[var(--surface)] text-[var(--foreground)]",
                       )}
                     >

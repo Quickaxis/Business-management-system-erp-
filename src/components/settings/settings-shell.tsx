@@ -9,8 +9,11 @@ import {
   Lock,
   LogOut,
   ShieldCheck,
+  Tag,
   User,
 } from "lucide-react";
+import { CustomCategoriesCard } from "@/components/settings/custom-categories-card";
+import type { WorkspaceCustomCategory } from "@/types/workspace";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
@@ -44,9 +47,11 @@ function formatMemberSince(iso: string): string {
 export function SettingsShell({
   r2Configured,
   initialTab = "profile",
+  customCategoriesByWorkspace = {},
 }: {
   r2Configured?: boolean;
-  initialTab?: "profile" | "workspaces" | "security";
+  initialTab?: "profile" | "workspaces" | "categories" | "security";
+  customCategoriesByWorkspace?: Record<string, WorkspaceCustomCategory[]>;
 }) {
   const { user, workspaces } = useWorkspace();
 
@@ -85,6 +90,10 @@ export function SettingsShell({
           <TabsTrigger value="workspaces">
             <Building2 className="h-3.5 w-3.5" />
             Workspaces
+          </TabsTrigger>
+          <TabsTrigger value="categories">
+            <Tag className="h-3.5 w-3.5" />
+            Categories
           </TabsTrigger>
           <TabsTrigger value="security">
             <ShieldCheck className="h-3.5 w-3.5" />
@@ -226,6 +235,12 @@ export function SettingsShell({
                 ))}
             </CardContent>
           </Card>
+        </TabsContent>
+
+        <TabsContent value="categories">
+          <CustomCategoriesCard
+            initialCategoriesByWorkspace={customCategoriesByWorkspace}
+          />
         </TabsContent>
 
         <TabsContent value="security" className="space-y-4">

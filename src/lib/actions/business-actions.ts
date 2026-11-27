@@ -10,24 +10,36 @@ import {
 } from "@/lib/finance/financial-rules";
 import {
   documentMetadataCreateSchema,
+  formatZodError,
   leadActivitySchema,
   leadCreateSchema,
+  MONEY_IN_CATEGORY_GROUPS,
+  MONEY_OUT_CATEGORY_GROUPS,
   normalizeMobileNumber,
   noteCreateSchema,
   noteUpdateSchema,
   obligationCreateSchema,
+  parseCustomCategoriesFromSettings,
   personCreateSchema,
   personUpdateSchema,
   personWorkspaceLinkSchema,
   projectCreateSchema,
+  ROLE_FRIEND_FALLBACK_TAG,
+  ROLE_NONE_FALLBACK_TAG,
   taskCreateSchema,
   transactionCreateSchema,
   transactionUpdateSchema,
   upiAccountSchema,
   upiAccountUpdateSchema,
+  workspaceCategoryArchiveSchema,
+  workspaceCategoryCreateSchema,
+  workspaceCategoryDeleteSchema,
+  workspaceCategoryUpdateSchema,
   LEAD_STAGES,
   TASK_STATUSES,
+  type StoredWorkspaceCategory,
 } from "@/lib/validation/business-schemas";
+import type { PersonRole, WorkspaceCustomCategory } from "@/types/workspace";
 
 export interface ActionResult<T = unknown> {
   status: "idle" | "success" | "error";
@@ -74,8 +86,71 @@ function formatDbError(error: { code?: string; message?: string } | null): strin
   return error.message || "Unable to complete request.";
 }
 
+function isMissingColumnError(
+  error: { code?: string; message?: string } | null,
+): boolean {
+  if (!error) return false;
+  return (
+    error.code === "42703" ||
+    error.code === "PGRST204" ||
+    /could not find the .+ column/i.test(error.message ?? "")
+  );
+}
+
+function isCheckConstraintError(
+  error: { code?: string; message?: string } | null,
+): boolean {
+  if (!error) return false;
+  return (
+    error.code === "23514" ||
+    /violates check constraint/i.test(error.message ?? "")
+  );
+}
+
+function encodePre008RolesAndTags(
+  roles: readonly PersonRole[],
+  tags: readonly string[],
+): { roles: PersonRole[]; tags: string[] } {
+  const cleanTags = tags.filter(
+    (t) => t !== ROLE_FRIEND_FALLBACK_TAG && t !== ROLE_NONE_FALLBACK_TAG,
+  );
+  if (roles.length === 0) {
+    return {
+      roles: ["other"],
+      tags: [...cleanTags, ROLE_NONE_FALLBACK_TAG],
+    };
+  }
+  const filteredRoles = roles.filter((r) => r !== "friend");
+  if (roles.includes("friend")) {
+    cleanTags.push(ROLE_FRIEND_FALLBACK_TAG);
+    if (filteredRoles.length === 0) {
+      filteredRoles.push("other");
+    }
+  }
+  return {
+    roles: filteredRoles.length > 0 ? filteredRoles : ["other"],
+    tags: cleanTags,
+  };
+}
+
+function mergeLegacyBusinessNotes(
+  baseNotes: string | null,
+  businessName: string | null,
+  gstin: string | null,
+): string | null {
+  const extra: string[] = [];
+  if (businessName && !(baseNotes ?? "").includes(businessName)) {
+    extra.push(`Business: ${businessName}`);
+  }
+  if (gstin && !(baseNotes ?? "").includes(gstin)) {
+    extra.push(`GSTIN: ${gstin}`);
+  }
+  if (extra.length === 0) return baseNotes;
+  return [baseNotes, extra.join(" · ")].filter(Boolean).join("\n");
+}
+
 function revalidateAllModules() {
-  revalidatePath("/", "layout");
+  revalidatePath("/");
   revalidatePath("/people");
   revalidatePath("/money");
   revalidatePath("/leads");
@@ -93,7 +168,7 @@ export async function createPersonAction(
   if (!parsed.success) {
     return {
       status: "error",
-      message: parsed.error.issues[0]?.message ?? "Invalid person details.",
+      message: formatZodError(parsed.error, "Invalid person details."),
     };
   }
 
@@ -168,44 +243,60 @@ export async function createPersonAction(
       }
     }
 
-    const dbRoles =
-      parsed.data.roles.length > 0 ? parsed.data.roles : (["other"] as const);
+    const dbRoles: PersonRole[] = [...parsed.data.roles];
+    const primaryNotes = parsed.data.notes ?? parsed.data.generalNotes;
+    const legacyNotes = mergeLegacyBusinessNotes(
+      primaryNotes,
+      parsed.data.businessName,
+      parsed.data.gstin,
+    );
 
-    const basePayload = {
+    const buildBasePayload = (rolesVal: PersonRole[], tagsVal: string[], useLegacyNotes: boolean) => ({
       workspace_id: parsed.data.workspaceId,
       full_name: parsed.data.fullName,
       mobile: parsed.data.mobile,
       normalized_mobile: normalizedMobile,
       alternate_phone: parsed.data.alternatePhone,
       email: parsed.data.email,
-      roles: dbRoles,
+      roles: rolesVal,
       address: parsed.data.address,
       city: parsed.data.city,
-      notes: parsed.data.notes ?? parsed.data.generalNotes,
-      tags: parsed.data.tags,
+      notes: useLegacyNotes ? legacyNotes : primaryNotes,
+      tags: tagsVal,
       created_by: user.id,
-    };
+    });
 
-    const extendedPayload = {
-      ...basePayload,
-      country_code: parsed.data.countryCode,
-      business_name: parsed.data.businessName,
-      gstin: parsed.data.gstin,
-      general_notes: parsed.data.generalNotes ?? parsed.data.notes,
-    };
-
-    let insertRes = await supabase
-      .from("people")
-      .insert(extendedPayload)
-      .select("id, full_name")
-      .single();
-
-    if (insertRes.error?.code === "42703") {
-      insertRes = await supabase
+    const runPersonInsert = async (rolesVal: PersonRole[], tagsVal: string[]) => {
+      const extAttempt = await supabase
         .from("people")
-        .insert(basePayload)
+        .insert({
+          ...buildBasePayload(rolesVal, tagsVal, false),
+          country_code: parsed.data.countryCode,
+          business_name: parsed.data.businessName,
+          gstin: parsed.data.gstin,
+          general_notes: parsed.data.generalNotes ?? parsed.data.notes,
+        })
         .select("id, full_name")
         .single();
+
+      if (isMissingColumnError(extAttempt.error)) {
+        return supabase
+          .from("people")
+          .insert(buildBasePayload(rolesVal, tagsVal, true))
+          .select("id, full_name")
+          .single();
+      }
+      return extAttempt;
+    };
+
+    let insertRes = await runPersonInsert(dbRoles, parsed.data.tags);
+
+    if (
+      isCheckConstraintError(insertRes.error) &&
+      (dbRoles.length === 0 || dbRoles.includes("friend"))
+    ) {
+      const encoded = encodePre008RolesAndTags(dbRoles, parsed.data.tags);
+      insertRes = await runPersonInsert(encoded.roles, encoded.tags);
     }
 
     const { data, error } = insertRes;
@@ -215,7 +306,7 @@ export async function createPersonAction(
     }
 
     for (const assoc of associations) {
-      const { error: linkErr } = await supabase
+      let { error: linkErr } = await supabase
         .from("person_workspace_links")
         .upsert(
           {
@@ -229,6 +320,23 @@ export async function createPersonAction(
           },
           { onConflict: "person_id,workspace_id" },
         );
+      if (linkErr?.code === "23514" && assoc.roles.includes("friend")) {
+        const encoded = encodePre008RolesAndTags(assoc.roles, assoc.tags ?? []);
+        ({ error: linkErr } = await supabase
+          .from("person_workspace_links")
+          .upsert(
+            {
+              person_id: data.id,
+              workspace_id: assoc.workspaceId,
+              roles: encoded.roles,
+              company_notes: assoc.companyNotes ?? null,
+              tags: encoded.tags,
+              is_active: assoc.isActive ?? true,
+              created_by: user.id,
+            },
+            { onConflict: "person_id,workspace_id" },
+          ));
+      }
       if (linkErr) {
         if (
           associations.length === 1 &&
@@ -261,7 +369,7 @@ export async function linkPersonToWorkspaceAction(
   if (!parsed.success) {
     return {
       status: "error",
-      message: parsed.error.issues[0]?.message ?? "Invalid association details.",
+      message: formatZodError(parsed.error, "Invalid association details."),
     };
   }
 
@@ -270,7 +378,7 @@ export async function linkPersonToWorkspaceAction(
       parsed.data.workspaceId,
     );
 
-    const { error } = await supabase.from("person_workspace_links").upsert(
+    let { error } = await supabase.from("person_workspace_links").upsert(
       {
         person_id: parsed.data.personId,
         workspace_id: parsed.data.workspaceId,
@@ -282,6 +390,25 @@ export async function linkPersonToWorkspaceAction(
       },
       { onConflict: "person_id,workspace_id" },
     );
+
+    if (error?.code === "23514" && parsed.data.roles.includes("friend")) {
+      const encoded = encodePre008RolesAndTags(
+        parsed.data.roles,
+        parsed.data.tags ?? [],
+      );
+      ({ error } = await supabase.from("person_workspace_links").upsert(
+        {
+          person_id: parsed.data.personId,
+          workspace_id: parsed.data.workspaceId,
+          roles: encoded.roles,
+          company_notes: parsed.data.companyNotes ?? null,
+          tags: encoded.tags,
+          is_active: parsed.data.isActive ?? true,
+          created_by: user.id,
+        },
+        { onConflict: "person_id,workspace_id" },
+      ));
+    }
 
     if (error) {
       if (error.code === "42P01") {
@@ -313,7 +440,7 @@ export async function updatePersonAction(
   if (!parsed.success) {
     return {
       status: "error",
-      message: parsed.error.issues[0]?.message ?? "Invalid person details.",
+      message: formatZodError(parsed.error, "Invalid person details."),
     };
   }
 
@@ -340,38 +467,56 @@ export async function updatePersonAction(
       }
     }
 
-    const dbRoles =
-      parsed.data.roles.length > 0 ? parsed.data.roles : (["other"] as const);
+    const dbRoles: PersonRole[] = [...parsed.data.roles];
+    const primaryNotes = parsed.data.notes ?? parsed.data.generalNotes;
+    const legacyNotes = mergeLegacyBusinessNotes(
+      primaryNotes,
+      parsed.data.businessName,
+      parsed.data.gstin,
+    );
 
-    const baseUpdate = {
+    const buildBaseUpdate = (rolesVal: PersonRole[], tagsVal: string[], useLegacyNotes: boolean) => ({
       full_name: parsed.data.fullName,
       mobile: parsed.data.mobile,
       normalized_mobile: normalizedMobile,
       alternate_phone: parsed.data.alternatePhone,
       email: parsed.data.email,
-      roles: dbRoles,
+      roles: rolesVal,
       address: parsed.data.address,
       city: parsed.data.city,
-      notes: parsed.data.notes ?? parsed.data.generalNotes,
-      tags: parsed.data.tags,
+      notes: useLegacyNotes ? legacyNotes : primaryNotes,
+      tags: tagsVal,
+    });
+
+    const runPersonUpdate = async (rolesVal: PersonRole[], tagsVal: string[]) => {
+      const extAttempt = await supabase
+        .from("people")
+        .update({
+          ...buildBaseUpdate(rolesVal, tagsVal, false),
+          country_code: parsed.data.countryCode,
+          business_name: parsed.data.businessName,
+          gstin: parsed.data.gstin,
+          general_notes: parsed.data.generalNotes ?? parsed.data.notes,
+        })
+        .eq("id", parsed.data.personId);
+
+      if (isMissingColumnError(extAttempt.error)) {
+        return supabase
+          .from("people")
+          .update(buildBaseUpdate(rolesVal, tagsVal, true))
+          .eq("id", parsed.data.personId);
+      }
+      return extAttempt;
     };
 
-    let updateRes = await supabase
-      .from("people")
-      .update({
-        ...baseUpdate,
-        country_code: parsed.data.countryCode,
-        business_name: parsed.data.businessName,
-        gstin: parsed.data.gstin,
-        general_notes: parsed.data.generalNotes ?? parsed.data.notes,
-      })
-      .eq("id", parsed.data.personId);
+    let updateRes = await runPersonUpdate(dbRoles, parsed.data.tags);
 
-    if (updateRes.error?.code === "42703") {
-      updateRes = await supabase
-        .from("people")
-        .update(baseUpdate)
-        .eq("id", parsed.data.personId);
+    if (
+      isCheckConstraintError(updateRes.error) &&
+      (dbRoles.length === 0 || dbRoles.includes("friend"))
+    ) {
+      const encoded = encodePre008RolesAndTags(dbRoles, parsed.data.tags);
+      updateRes = await runPersonUpdate(encoded.roles, encoded.tags);
     }
 
     if (updateRes.error) {
@@ -409,8 +554,7 @@ export async function addPersonUpiAction(
       await supabase
         .from("person_upi_accounts")
         .update({ is_default: false })
-        .eq("person_id", parsed.data.personId)
-        .eq("workspace_id", parsed.data.workspaceId);
+        .eq("person_id", parsed.data.personId);
     }
 
     const baseInsert = {
@@ -420,6 +564,7 @@ export async function addPersonUpiAction(
       label: parsed.data.label,
       is_default: parsed.data.isDefault,
       is_active: parsed.data.isActive,
+      qr_document_id: parsed.data.qrDocumentId ?? null,
     };
 
     let insertRes = await supabase
@@ -431,7 +576,7 @@ export async function addPersonUpiAction(
       .select("id, upi_id")
       .single();
 
-    if (insertRes.error?.code === "42703") {
+    if (isMissingColumnError(insertRes.error)) {
       insertRes = await supabase
         .from("person_upi_accounts")
         .insert(baseInsert)
@@ -479,7 +624,6 @@ export async function updatePersonUpiAction(
         .from("person_upi_accounts")
         .update({ is_default: false })
         .eq("person_id", parsed.data.personId)
-        .eq("workspace_id", parsed.data.workspaceId)
         .neq("id", parsed.data.upiAccountId);
     }
 
@@ -488,6 +632,9 @@ export async function updatePersonUpiAction(
       label: parsed.data.label,
       is_default: parsed.data.isDefault,
       is_active: parsed.data.isActive,
+      ...(parsed.data.qrDocumentId !== undefined
+        ? { qr_document_id: parsed.data.qrDocumentId }
+        : {}),
     };
 
     let updateRes = await supabase
@@ -499,7 +646,7 @@ export async function updatePersonUpiAction(
       .eq("id", parsed.data.upiAccountId)
       .eq("person_id", parsed.data.personId);
 
-    if (updateRes.error?.code === "42703") {
+    if (isMissingColumnError(updateRes.error)) {
       updateRes = await supabase
         .from("person_upi_accounts")
         .update(baseUpdate)
@@ -524,12 +671,12 @@ export async function updatePersonUpiAction(
 
 export async function recordTransactionAction(
   input: unknown,
-): Promise<ActionResult<{ id: string }>> {
+): Promise<ActionResult<{ id: string; personId: string | null }>> {
   const parsed = transactionCreateSchema.safeParse(input);
   if (!parsed.success) {
     return {
       status: "error",
-      message: parsed.error.issues[0]?.message ?? "Invalid transaction input.",
+      message: formatZodError(parsed.error, "Invalid transaction input."),
     };
   }
 
@@ -557,36 +704,78 @@ export async function recordTransactionAction(
       }
 
       if (!resolvedPersonId) {
-        const { data: createdPerson, error: personErr } = await supabase
+        const inlineRoles: PersonRole[] = parsed.data.newPersonRole
+          ? [parsed.data.newPersonRole]
+          : [];
+        let { data: createdPerson, error: personErr } = await supabase
           .from("people")
           .insert({
             workspace_id: parsed.data.workspaceId,
             full_name: parsed.data.newPersonName,
             mobile: parsed.data.newPersonMobile,
             normalized_mobile: norm,
-            roles: [parsed.data.newPersonRole],
+            roles: inlineRoles,
             created_by: user.id,
           })
           .select("id")
           .single();
+
+        if (
+          isCheckConstraintError(personErr) &&
+          (inlineRoles.length === 0 || inlineRoles.includes("friend"))
+        ) {
+          const encoded = encodePre008RolesAndTags(inlineRoles, []);
+          ({ data: createdPerson, error: personErr } = await supabase
+            .from("people")
+            .insert({
+              workspace_id: parsed.data.workspaceId,
+              full_name: parsed.data.newPersonName,
+              mobile: parsed.data.newPersonMobile,
+              normalized_mobile: norm,
+              roles: encoded.roles,
+              tags: encoded.tags,
+              created_by: user.id,
+            })
+            .select("id")
+            .single());
+        }
 
         if (personErr || !createdPerson) {
           return { status: "error", message: formatDbError(personErr) };
         }
         resolvedPersonId = createdPerson.id;
 
-        const { error: inlineLinkErr } = await supabase
+        let { error: inlineLinkErr } = await supabase
           .from("person_workspace_links")
           .upsert(
             {
               person_id: resolvedPersonId,
               workspace_id: parsed.data.workspaceId,
-              roles: [parsed.data.newPersonRole],
+              roles: inlineRoles,
               is_active: true,
               created_by: user.id,
             },
             { onConflict: "person_id,workspace_id" },
           );
+        if (
+          isCheckConstraintError(inlineLinkErr) &&
+          inlineRoles.includes("friend")
+        ) {
+          const encoded = encodePre008RolesAndTags(inlineRoles, []);
+          ({ error: inlineLinkErr } = await supabase
+            .from("person_workspace_links")
+            .upsert(
+              {
+                person_id: resolvedPersonId,
+                workspace_id: parsed.data.workspaceId,
+                roles: encoded.roles,
+                tags: encoded.tags,
+                is_active: true,
+                created_by: user.id,
+              },
+              { onConflict: "person_id,workspace_id" },
+            ));
+        }
         if (
           inlineLinkErr &&
           inlineLinkErr.code !== "42P01" &&
@@ -678,7 +867,7 @@ export async function recordTransactionAction(
         parsed.data.direction === "in"
           ? "Money received recorded."
           : "Money paid recorded.",
-      data: { id: data.id },
+      data: { id: data.id, personId: resolvedPersonId ?? null },
     };
   } catch (err) {
     return {
@@ -1261,12 +1450,12 @@ export async function updateNoteAction(input: unknown): Promise<ActionResult> {
 
 export async function saveDocumentMetadataAction(
   input: unknown,
-): Promise<ActionResult> {
+): Promise<ActionResult<{ id: string }>> {
   const parsed = documentMetadataCreateSchema.safeParse(input);
   if (!parsed.success) {
     return {
       status: "error",
-      message: parsed.error.issues[0]?.message ?? "Invalid document metadata.",
+      message: formatZodError(parsed.error, "Invalid document metadata."),
     };
   }
 
@@ -1283,31 +1472,425 @@ export async function saveDocumentMetadataAction(
       parsed.data.workspaceId,
     );
 
-    const { error } = await supabase.from("document_metadata").insert({
-      workspace_id: parsed.data.workspaceId,
-      category: parsed.data.category,
-      title: parsed.data.title,
-      file_name: parsed.data.fileName,
-      mime_type: parsed.data.mimeType,
-      file_size_bytes: parsed.data.fileSizeBytes,
-      r2_object_key: parsed.data.r2ObjectKey,
-      person_id: parsed.data.personId ?? null,
-      transaction_id: parsed.data.transactionId ?? null,
-      project_id: parsed.data.projectId ?? null,
-      uploaded_by: user.id,
-    });
+    const { data, error } = await supabase
+      .from("document_metadata")
+      .insert({
+        workspace_id: parsed.data.workspaceId,
+        category: parsed.data.category,
+        title: parsed.data.title,
+        file_name: parsed.data.fileName,
+        mime_type: parsed.data.mimeType,
+        file_size_bytes: parsed.data.fileSizeBytes,
+        r2_object_key: parsed.data.r2ObjectKey,
+        person_id: parsed.data.personId ?? null,
+        transaction_id: parsed.data.transactionId ?? null,
+        project_id: parsed.data.projectId ?? null,
+        uploaded_by: user.id,
+      })
+      .select("id")
+      .single();
+
+    if (error || !data) {
+      return { status: "error", message: formatDbError(error) };
+    }
+
+    revalidateAllModules();
+    return {
+      status: "success",
+      message: "Document recorded.",
+      data: { id: data.id },
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message:
+        err instanceof Error ? err.message : "Unable to save document metadata.",
+    };
+  }
+}
+
+async function readWorkspaceSettingsJson(
+  supabase: Awaited<ReturnType<typeof createSupabaseActionClient>>,
+  workspaceId: string,
+): Promise<Record<string, unknown>> {
+  const { data } = await supabase
+    .from("workspace_settings")
+    .select("settings")
+    .eq("workspace_id", workspaceId)
+    .maybeSingle();
+
+  if (data?.settings && typeof data.settings === "object") {
+    return { ...(data.settings as Record<string, unknown>) };
+  }
+  return {};
+}
+
+function getBuiltInCategoriesForDirection(direction: "in" | "out"): Set<string> {
+  const groups =
+    direction === "in" ? MONEY_IN_CATEGORY_GROUPS : MONEY_OUT_CATEGORY_GROUPS;
+  return new Set(
+    groups.flatMap((g) => g.items.map((item) => item.toLowerCase())),
+  );
+}
+
+export async function createWorkspaceCategoryAction(
+  input: unknown,
+): Promise<ActionResult<WorkspaceCustomCategory>> {
+  const parsed = workspaceCategoryCreateSchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      status: "error",
+      message: formatZodError(parsed.error, "Invalid category details."),
+    };
+  }
+
+  try {
+    const { supabase } = await requireAuthedUserAndWorkspace(
+      parsed.data.workspaceId,
+    );
+    const settings = await readWorkspaceSettingsJson(
+      supabase,
+      parsed.data.workspaceId,
+    );
+    const existing = parseCustomCategoriesFromSettings(
+      parsed.data.workspaceId,
+      settings,
+    );
+    const lowerName = parsed.data.name.toLowerCase();
+
+    const builtIn = getBuiltInCategoriesForDirection(parsed.data.direction);
+    if (builtIn.has(lowerName)) {
+      return {
+        status: "error",
+        message: `"${parsed.data.name}" is already a built-in category.`,
+      };
+    }
+
+    const dup = existing.find(
+      (c) =>
+        c.direction === parsed.data.direction &&
+        c.name.toLowerCase() === lowerName,
+    );
+    if (dup) {
+      return {
+        status: "error",
+        message: dup.archived
+          ? `"${dup.name}" already exists as an archived category in this workspace. Unarchive it from Settings → Categories.`
+          : `"${dup.name}" already exists in this workspace.`,
+      };
+    }
+
+    const newItem: StoredWorkspaceCategory = {
+      id: crypto.randomUUID(),
+      name: parsed.data.name,
+      direction: parsed.data.direction,
+      archived: false,
+      createdAt: new Date().toISOString(),
+    };
+
+    const nextList: StoredWorkspaceCategory[] = [
+      ...existing.map(({ id, name, direction, archived, createdAt }) => ({
+        id,
+        name,
+        direction,
+        archived,
+        createdAt,
+      })),
+      newItem,
+    ];
+
+    const { error } = await supabase.from("workspace_settings").upsert(
+      {
+        workspace_id: parsed.data.workspaceId,
+        settings: {
+          ...settings,
+          transactionCategories: nextList,
+        },
+      },
+      { onConflict: "workspace_id" },
+    );
 
     if (error) {
       return { status: "error", message: formatDbError(error) };
     }
 
     revalidateAllModules();
-    return { status: "success", message: "Document recorded." };
+    revalidatePath("/settings");
+    return {
+      status: "success",
+      message: `Added category "${newItem.name}".`,
+      data: { ...newItem, workspaceId: parsed.data.workspaceId },
+    };
   } catch (err) {
     return {
       status: "error",
       message:
-        err instanceof Error ? err.message : "Unable to save document metadata.",
+        err instanceof Error ? err.message : "Unable to add category.",
+    };
+  }
+}
+
+export async function updateWorkspaceCategoryAction(
+  input: unknown,
+): Promise<ActionResult<WorkspaceCustomCategory>> {
+  const parsed = workspaceCategoryUpdateSchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      status: "error",
+      message: formatZodError(parsed.error, "Invalid category update."),
+    };
+  }
+
+  try {
+    const { supabase } = await requireAuthedUserAndWorkspace(
+      parsed.data.workspaceId,
+    );
+    const settings = await readWorkspaceSettingsJson(
+      supabase,
+      parsed.data.workspaceId,
+    );
+    const existing = parseCustomCategoriesFromSettings(
+      parsed.data.workspaceId,
+      settings,
+    );
+    const target = existing.find((c) => c.id === parsed.data.categoryId);
+    if (!target) {
+      return { status: "error", message: "Category not found in this workspace." };
+    }
+
+    const lowerName = parsed.data.name.toLowerCase();
+    const builtIn = getBuiltInCategoriesForDirection(target.direction);
+    if (builtIn.has(lowerName)) {
+      return {
+        status: "error",
+        message: `"${parsed.data.name}" matches a built-in category name.`,
+      };
+    }
+
+    const dup = existing.find(
+      (c) =>
+        c.id !== target.id &&
+        c.direction === target.direction &&
+        c.name.toLowerCase() === lowerName,
+    );
+    if (dup) {
+      return {
+        status: "error",
+        message: `"${dup.name}" already exists for ${target.direction === "in" ? "Money In" : "Money Out"}.`,
+      };
+    }
+
+    const updatedItem: WorkspaceCustomCategory = {
+      ...target,
+      name: parsed.data.name,
+    };
+
+    const nextList = existing.map((c) =>
+      c.id === target.id
+        ? {
+            id: c.id,
+            name: parsed.data.name,
+            direction: c.direction,
+            archived: c.archived,
+            createdAt: c.createdAt,
+          }
+        : {
+            id: c.id,
+            name: c.name,
+            direction: c.direction,
+            archived: c.archived,
+            createdAt: c.createdAt,
+          },
+    );
+
+    const { error } = await supabase.from("workspace_settings").upsert(
+      {
+        workspace_id: parsed.data.workspaceId,
+        settings: {
+          ...settings,
+          transactionCategories: nextList,
+        },
+      },
+      { onConflict: "workspace_id" },
+    );
+
+    if (error) {
+      return { status: "error", message: formatDbError(error) };
+    }
+
+    revalidateAllModules();
+    revalidatePath("/settings");
+    return {
+      status: "success",
+      message: `Updated category to "${parsed.data.name}".`,
+      data: updatedItem,
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message:
+        err instanceof Error ? err.message : "Unable to update category.",
+    };
+  }
+}
+
+export async function archiveWorkspaceCategoryAction(
+  input: unknown,
+): Promise<ActionResult<WorkspaceCustomCategory>> {
+  const parsed = workspaceCategoryArchiveSchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      status: "error",
+      message: formatZodError(parsed.error, "Invalid archive request."),
+    };
+  }
+
+  try {
+    const { supabase } = await requireAuthedUserAndWorkspace(
+      parsed.data.workspaceId,
+    );
+    const settings = await readWorkspaceSettingsJson(
+      supabase,
+      parsed.data.workspaceId,
+    );
+    const existing = parseCustomCategoriesFromSettings(
+      parsed.data.workspaceId,
+      settings,
+    );
+    const target = existing.find((c) => c.id === parsed.data.categoryId);
+    if (!target) {
+      return { status: "error", message: "Category not found in this workspace." };
+    }
+
+    const updatedItem: WorkspaceCustomCategory = {
+      ...target,
+      archived: parsed.data.archived,
+    };
+
+    const nextList = existing.map((c) => ({
+      id: c.id,
+      name: c.name,
+      direction: c.direction,
+      archived: c.id === target.id ? parsed.data.archived : c.archived,
+      createdAt: c.createdAt,
+    }));
+
+    const { error } = await supabase.from("workspace_settings").upsert(
+      {
+        workspace_id: parsed.data.workspaceId,
+        settings: {
+          ...settings,
+          transactionCategories: nextList,
+        },
+      },
+      { onConflict: "workspace_id" },
+    );
+
+    if (error) {
+      return { status: "error", message: formatDbError(error) };
+    }
+
+    revalidateAllModules();
+    revalidatePath("/settings");
+    return {
+      status: "success",
+      message: parsed.data.archived
+        ? `Archived "${target.name}" (historical transactions preserved).`
+        : `Restored "${target.name}".`,
+      data: updatedItem,
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message:
+        err instanceof Error ? err.message : "Unable to update category.",
+    };
+  }
+}
+
+export async function deleteWorkspaceCategoryAction(
+  input: unknown,
+): Promise<ActionResult> {
+  const parsed = workspaceCategoryDeleteSchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      status: "error",
+      message: formatZodError(parsed.error, "Invalid delete request."),
+    };
+  }
+
+  try {
+    const { supabase } = await requireAuthedUserAndWorkspace(
+      parsed.data.workspaceId,
+    );
+    const settings = await readWorkspaceSettingsJson(
+      supabase,
+      parsed.data.workspaceId,
+    );
+    const existing = parseCustomCategoriesFromSettings(
+      parsed.data.workspaceId,
+      settings,
+    );
+    const target = existing.find((c) => c.id === parsed.data.categoryId);
+    if (!target) {
+      return { status: "error", message: "Category not found in this workspace." };
+    }
+
+    // Safe delete check: never remove a custom category still referenced by historical transactions
+    const { count, error: refErr } = await supabase
+      .from("transactions")
+      .select("id", { count: "exact", head: true })
+      .eq("workspace_id", parsed.data.workspaceId)
+      .eq("direction", target.direction)
+      .eq("category", target.name);
+
+    if (refErr) {
+      return { status: "error", message: formatDbError(refErr) };
+    }
+
+    if ((count ?? 0) > 0) {
+      return {
+        status: "error",
+        message: `"${target.name}" is used by ${count} transaction(s). Archive it instead to preserve historical reports.`,
+      };
+    }
+
+    const nextList = existing
+      .filter((c) => c.id !== target.id)
+      .map(({ id, name, direction, archived, createdAt }) => ({
+        id,
+        name,
+        direction,
+        archived,
+        createdAt,
+      }));
+
+    const { error } = await supabase.from("workspace_settings").upsert(
+      {
+        workspace_id: parsed.data.workspaceId,
+        settings: {
+          ...settings,
+          transactionCategories: nextList,
+        },
+      },
+      { onConflict: "workspace_id" },
+    );
+
+    if (error) {
+      return { status: "error", message: formatDbError(error) };
+    }
+
+    revalidateAllModules();
+    revalidatePath("/settings");
+    return {
+      status: "success",
+      message: `Deleted category "${target.name}".`,
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message:
+        err instanceof Error ? err.message : "Unable to delete category.",
     };
   }
 }

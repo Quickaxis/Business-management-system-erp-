@@ -2,6 +2,8 @@ import { Suspense } from "react";
 import type { Metadata } from "next";
 import { DashboardLoadingState } from "@/components/feedback/status-states";
 import { SettingsShell } from "@/components/settings/settings-shell";
+import { requireAuthenticatedAppContext } from "@/lib/auth/session";
+import { getWorkspaceCustomCategoriesMap } from "@/lib/data/business-queries";
 import { isR2Configured } from "@/lib/r2/client";
 
 export const metadata: Metadata = {
@@ -14,8 +16,17 @@ async function SettingsContent({
   searchParams: Promise<{ tab?: string }>;
 }) {
   const params = await searchParams;
+  const { workspaces } = await requireAuthenticatedAppContext();
+  const realWorkspaceIds = workspaces
+    .filter((w) => w.kind !== "consolidated")
+    .map((w) => w.id);
+  const customCategoriesByWorkspace =
+    await getWorkspaceCustomCategoriesMap(realWorkspaceIds);
+
   const initialTab =
-    params.tab === "workspaces" || params.tab === "security"
+    params.tab === "workspaces" ||
+    params.tab === "security" ||
+    params.tab === "categories"
       ? params.tab
       : "profile";
 
@@ -24,6 +35,7 @@ async function SettingsContent({
       key={initialTab}
       r2Configured={isR2Configured()}
       initialTab={initialTab}
+      customCategoriesByWorkspace={customCategoriesByWorkspace}
     />
   );
 }

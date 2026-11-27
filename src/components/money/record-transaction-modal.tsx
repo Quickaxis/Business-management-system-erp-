@@ -7,14 +7,13 @@ import {
   ArrowUpRight,
   Loader2,
   Plus,
-  QrCode,
   UserPlus,
   X,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { WorkspaceDestinationField } from "@/components/workspace/workspace-destination-field";
 import {
-  addPersonUpiAction,
+  createWorkspaceCategoryAction,
   recordTransactionAction,
 } from "@/lib/actions/business-actions";
 import { toPaise } from "@/lib/finance/financial-rules";
@@ -23,11 +22,11 @@ import { uploadDocumentToR2Client } from "@/lib/r2/upload-proof-client";
 import { SELECT_CONTROL_CLASS } from "@/lib/theme/palette";
 
 const INPUT_CONTROL_CLASS =
-  "h-9 w-full rounded-[12px] border border-[var(--border)] bg-[var(--surface)] px-3 text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:border-[var(--charcoal)] focus:outline-none";
+  "h-9 w-full rounded-[12px] border border-[var(--border)] bg-[var(--surface)] px-3 text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:border-[var(--primary)] focus:outline-none";
 const TEXTAREA_CONTROL_CLASS =
-  "w-full rounded-[12px] border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:border-[var(--charcoal)] focus:outline-none";
+  "w-full rounded-[12px] border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:border-[var(--primary)] focus:outline-none";
 const PRIMARY_BUTTON_CLASS =
-  "inline-flex h-9 items-center justify-center gap-1.5 rounded-[12px] bg-[var(--charcoal)] px-4 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer";
+  "inline-flex h-9 items-center justify-center gap-1.5 rounded-[12px] bg-[var(--primary)] px-4 text-xs font-semibold text-[var(--primary-foreground)] shadow-sm transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer";
 const SECONDARY_BUTTON_CLASS =
   "inline-flex h-9 items-center justify-center gap-1.5 rounded-[12px] border border-[var(--border)] bg-[var(--surface)] px-4 text-xs font-medium text-[var(--foreground)] transition-colors hover:bg-[var(--surface-subtle)] cursor-pointer";
 import { cn } from "@/lib/utils";
@@ -35,6 +34,7 @@ import {
   MONEY_IN_CATEGORY_GROUPS,
   MONEY_OUT_CATEGORY_GROUPS,
   PAYMENT_METHODS,
+  PERSON_ROLE_LABELS,
   PERSON_ROLES,
 } from "@/lib/validation/business-schemas";
 import type {
@@ -42,7 +42,9 @@ import type {
   PaymentMethod,
   PersonRole,
   PersonUpiRecord,
+  TransactionRecord,
   Workspace,
+  WorkspaceCustomCategory,
 } from "@/types/workspace";
 
 type RecipientMode = "existing" | "new" | "general";
@@ -73,7 +75,10 @@ interface RecordTransactionModalProps {
   }[];
   projects: { id: string; workspaceId: string; name: string }[];
   obligations: ObligationRecord[];
-  upiAccounts: PersonUpiRecord[];
+  upiAccounts?: PersonUpiRecord[];
+  customCategoriesByWorkspace?: Record<string, WorkspaceCustomCategory[]>;
+  onCategoryCreated?: (category: WorkspaceCustomCategory) => void;
+  onSaved?: (tx: TransactionRecord) => void;
 }
 
 export function RecordTransactionModal({
@@ -87,7 +92,9 @@ export function RecordTransactionModal({
   people,
   projects,
   obligations,
-  upiAccounts,
+  customCategoriesByWorkspace = {},
+  onCategoryCreated,
+  onSaved,
 }: RecordTransactionModalProps) {
   const router = useRouter();
 
@@ -127,12 +134,6 @@ export function RecordTransactionModal({
     () => prefillObligation?.id ?? "",
   );
   const [paymentMethod, setPaymentMethod] = React.useState<PaymentMethod>("upi");
-  const [selectedUpiId, setSelectedUpiId] = React.useState("");
-  const [showAddUpi, setShowAddUpi] = React.useState(false);
-  const [newUpiId, setNewUpiId] = React.useState("");
-  const [newUpiLabel, setNewUpiLabel] = React.useState("");
-  const [addedUpis, setAddedUpis] = React.useState<PersonUpiRecord[]>([]);
-  const [addingUpi, setAddingUpi] = React.useState(false);
 
   const [referenceNumber, setReferenceNumber] = React.useState("");
   const [statusChoice, setStatusChoice] = React.useState<"recorded" | "pending">(
@@ -142,11 +143,12 @@ export function RecordTransactionModal({
   const [proofFile, setProofFile] = React.useState<File | null>(null);
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
-
-  const localUpis = React.useMemo(
-    () => [...addedUpis, ...upiAccounts],
-    [addedUpis, upiAccounts],
-  );
+  const [showAddCategory, setShowAddCategory] = React.useState(false);
+  const [newCategoryName, setNewCategoryName] = React.useState("");
+  const [addingCategory, setAddingCategory] = React.useState(false);
+  const [localAddedCategories, setLocalAddedCategories] = React.useState<
+    WorkspaceCustomCategory[]
+  >([]);
 
   const workspacePeople = React.useMemo(() => {
     if (!targetWorkspaceId) return [];
@@ -186,21 +188,27 @@ export function RecordTransactionModal({
     [workspaceOpenObligations, obligationId],
   );
 
-  const personUpis = React.useMemo(
-    () =>
-      localUpis.filter(
-        (u) => u.personId === personId && u.isActive,
-      ),
-    [localUpis, personId],
-  );
-
-  const defaultPersonUpiId = React.useMemo(() => {
-    if (recipientMode !== "existing" || !personId) return "";
-    const def = personUpis.find((u) => u.isDefault) ?? personUpis[0];
-    return def ? def.upiId : "";
-  }, [personId, recipientMode, personUpis]);
-
-  const effectiveSelectedUpiId = selectedUpiId || defaultPersonUpiId;
+  const workspaceCustomCategories = React.useMemo(() => {
+    if (!targetWorkspaceId) return [];
+    const base = customCategoriesByWorkspace[targetWorkspaceId] ?? [];
+    const merged = [
+      ...localAddedCategories.filter((c) => c.workspaceId === targetWorkspaceId),
+      ...base,
+    ];
+    const seen = new Set<string>();
+    return merged.filter((c) => {
+      if (c.direction !== direction || c.archived) return false;
+      const key = c.name.toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }, [
+    customCategoriesByWorkspace,
+    localAddedCategories,
+    targetWorkspaceId,
+    direction,
+  ]);
 
   if (!open) return null;
 
@@ -208,6 +216,27 @@ export function RecordTransactionModal({
     direction === "out" ? MONEY_OUT_CATEGORY_GROUPS : MONEY_IN_CATEGORY_GROUPS;
   const selectedWorkspace = workspaces.find((w) => w.id === targetWorkspaceId);
   const selectedPerson = people.find((p) => p.id === personId);
+
+  async function handleQuickAddCategory() {
+    if (addingCategory || !targetWorkspaceId || !newCategoryName.trim()) return;
+    setAddingCategory(true);
+    setError(null);
+    const res = await createWorkspaceCategoryAction({
+      workspaceId: targetWorkspaceId,
+      direction,
+      name: newCategoryName,
+    });
+    setAddingCategory(false);
+    if (res.status === "error" || !res.data) {
+      setError(res.message ?? "Unable to save category.");
+      return;
+    }
+    setLocalAddedCategories((prev) => [res.data!, ...prev]);
+    setCategory(res.data.name);
+    setNewCategoryName("");
+    setShowAddCategory(false);
+    onCategoryCreated?.(res.data);
+  }
   const recipientLabel =
     recipientMode === "general"
       ? direction === "out"
@@ -216,42 +245,6 @@ export function RecordTransactionModal({
       : recipientMode === "new"
         ? newPersonName.trim() || "New contact"
         : selectedPerson?.fullName || "No contact selected";
-
-  async function handleQuickAddUpi() {
-    if (addingUpi || !personId || !targetWorkspaceId || !newUpiId.trim()) return;
-    setAddingUpi(true);
-    setError(null);
-    const res = await addPersonUpiAction({
-      workspaceId: targetWorkspaceId,
-      personId,
-      upiId: newUpiId,
-      label: newUpiLabel,
-      isDefault: personUpis.length === 0,
-      isActive: true,
-    });
-    setAddingUpi(false);
-    if (res.status === "error" || !res.data) {
-      setError(res.message ?? "Unable to save UPI ID.");
-      return;
-    }
-    const added: PersonUpiRecord = {
-      id: res.data.id,
-      workspaceId: targetWorkspaceId,
-      personId,
-      upiId: res.data.upiId,
-      displayName: null,
-      label: newUpiLabel || null,
-      isActive: true,
-      isDefault: personUpis.length === 0,
-      qrDocumentId: null,
-      createdAt: new Date().toISOString(),
-    };
-    setAddedUpis((prev) => [added, ...prev]);
-    setSelectedUpiId(added.upiId);
-    setNewUpiId("");
-    setNewUpiLabel("");
-    setShowAddUpi(false);
-  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -300,30 +293,31 @@ export function RecordTransactionModal({
 
     setSaving(true);
 
-    const upiNote =
-      paymentMethod === "upi" && effectiveSelectedUpiId
-        ? `UPI: ${effectiveSelectedUpiId}`
-        : "";
-    const combinedNotes = [upiNote, notes.trim()].filter(Boolean).join("\n");
+    const trimmedNotes = notes.trim();
+    const resolvedCategory =
+      category.trim() ||
+      (direction === "in" ? "Customer Payment" : "Vendor Payment");
 
     const res = await recordTransactionAction({
       workspaceId: targetWorkspaceId,
       direction,
       amount: Number(trimmedAmount),
       transactionDate: txDate,
-      purpose,
-      category: category || (direction === "in" ? "Customer Payment" : "Vendor Payment"),
+      purpose: purpose.trim(),
+      category: resolvedCategory,
       paymentMethod,
-      referenceNumber,
+      referenceNumber: referenceNumber.trim() || undefined,
       status: statusChoice,
-      notes: combinedNotes || null,
-      personId: recipientMode === "existing" ? personId : null,
-      newPersonName: recipientMode === "new" ? newPersonName : null,
-      newPersonMobile: recipientMode === "new" ? newPersonMobile : null,
+      notes: trimmedNotes || undefined,
+      personId: recipientMode === "existing" ? personId || undefined : undefined,
+      newPersonName:
+        recipientMode === "new" ? newPersonName.trim() || undefined : undefined,
+      newPersonMobile:
+        recipientMode === "new" ? newPersonMobile.trim() || undefined : undefined,
       newPersonRole:
-        recipientMode === "new" && newPersonRole ? newPersonRole : "other",
-      projectId: projectId || null,
-      obligationId: obligationId || null,
+        recipientMode === "new" && newPersonRole ? newPersonRole : undefined,
+      projectId: projectId || undefined,
+      obligationId: obligationId || undefined,
     });
 
     if (res.status === "error" || !res.data) {
@@ -332,6 +326,7 @@ export function RecordTransactionModal({
       return;
     }
 
+    let finalStatus: "recorded" | "pending" | "proof_attached" = statusChoice;
     if (proofFile && r2Configured) {
       const uploadRes = await uploadDocumentToR2Client({
         file: proofFile,
@@ -339,7 +334,9 @@ export function RecordTransactionModal({
         category: "payment_proofs",
         title: `Proof: ${purpose}`,
         transactionId: res.data.id,
-        personId: recipientMode === "existing" ? personId || null : null,
+        personId:
+          res.data.personId ??
+          (recipientMode === "existing" ? personId || null : null),
         projectId: projectId || null,
       });
 
@@ -351,6 +348,41 @@ export function RecordTransactionModal({
         router.refresh();
         return;
       }
+      finalStatus = "proof_attached";
+    }
+
+    if (selectedWorkspace) {
+      onSaved?.({
+        id: res.data.id,
+        workspaceId: targetWorkspaceId,
+        workspaceName: selectedWorkspace.name,
+        workspaceKind:
+          selectedWorkspace.kind === "personal" ? "personal" : "company",
+        personId:
+          res.data.personId ??
+          (recipientMode === "existing" ? personId || null : null),
+        personName:
+          recipientMode === "existing"
+            ? selectedPerson?.fullName ?? null
+            : recipientMode === "new"
+              ? newPersonName.trim() || null
+              : null,
+        projectId: projectId || null,
+        projectName:
+          projects.find((p) => p.id === projectId)?.name ?? null,
+        obligationId: obligationId || null,
+        direction,
+        amount: Number(trimmedAmount),
+        currency: "INR",
+        transactionDate: new Date(txDate).toISOString(),
+        purpose: purpose.trim(),
+        category: resolvedCategory,
+        paymentMethod,
+        referenceNumber: referenceNumber.trim() || null,
+        status: finalStatus,
+        notes: trimmedNotes || null,
+        createdAt: new Date().toISOString(),
+      });
     }
 
     setSaving(false);
@@ -360,7 +392,7 @@ export function RecordTransactionModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-[var(--charcoal)]/55 p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-[var(--primary)]/55 p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="record-tx-title"
@@ -373,8 +405,8 @@ export function RecordTransactionModal({
               className={cn(
                 "flex h-9 w-9 items-center justify-center rounded-[12px]",
                 direction === "out"
-                  ? "bg-[var(--coral-bg)] text-[var(--coral-text)]"
-                  : "bg-[var(--sage-bg)] text-[var(--sage-text)]",
+                  ? "bg-[var(--money-out-bg)] text-[var(--money-out-text)]"
+                  : "bg-[var(--money-in-bg)] text-[var(--money-in-text)]",
               )}
             >
               {direction === "out" ? (
@@ -421,7 +453,7 @@ export function RecordTransactionModal({
                 className={cn(
                   "flex items-center justify-center gap-1.5 rounded-[12px] border py-2 text-xs font-semibold transition-colors cursor-pointer",
                   direction === "out"
-                    ? "border-[var(--charcoal)] bg-[var(--charcoal)] text-white"
+                    ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
                     : "border-[var(--border)] bg-[var(--surface)] text-[var(--muted-foreground)] hover:bg-[var(--surface-subtle)]",
                 )}
               >
@@ -438,7 +470,7 @@ export function RecordTransactionModal({
                 className={cn(
                   "flex items-center justify-center gap-1.5 rounded-[12px] border py-2 text-xs font-semibold transition-colors cursor-pointer",
                   direction === "in"
-                    ? "border-[var(--charcoal)] bg-[var(--charcoal)] text-white"
+                    ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
                     : "border-[var(--border)] bg-[var(--surface)] text-[var(--muted-foreground)] hover:bg-[var(--surface-subtle)]",
                 )}
               >
@@ -457,7 +489,6 @@ export function RecordTransactionModal({
                 setPersonId("");
                 setProjectId("");
                 setObligationId("");
-                setSelectedUpiId("");
               }}
             />
 
@@ -474,7 +505,7 @@ export function RecordTransactionModal({
                     className={cn(
                       "rounded-full px-2.5 py-1 text-[11px] font-medium cursor-pointer",
                       recipientMode === "existing"
-                        ? "bg-[var(--charcoal)] text-white"
+                        ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                         : "bg-[var(--surface)] text-[var(--muted-foreground)] border border-[var(--border)]",
                     )}
                   >
@@ -486,7 +517,7 @@ export function RecordTransactionModal({
                     className={cn(
                       "inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium cursor-pointer",
                       recipientMode === "new"
-                        ? "bg-[var(--charcoal)] text-white"
+                        ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                         : "bg-[var(--surface)] text-[var(--muted-foreground)] border border-[var(--border)]",
                     )}
                   >
@@ -502,7 +533,7 @@ export function RecordTransactionModal({
                     className={cn(
                       "rounded-full px-2.5 py-1 text-[11px] font-medium cursor-pointer",
                       recipientMode === "general"
-                        ? "bg-[var(--charcoal)] text-white"
+                        ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                         : "bg-[var(--surface)] text-[var(--muted-foreground)] border border-[var(--border)]",
                     )}
                   >
@@ -569,7 +600,7 @@ export function RecordTransactionModal({
                     <option value="">Role (optional)</option>
                     {PERSON_ROLES.map((r) => (
                       <option key={r} value={r}>
-                        {r.replace("_", " ")}
+                        {PERSON_ROLE_LABELS[r]}
                       </option>
                     ))}
                   </select>
@@ -636,14 +667,35 @@ export function RecordTransactionModal({
                 />
               </div>
               <div className="space-y-1.5">
-                <label className="text-xs font-medium text-[var(--foreground)]">
-                  Category *
-                </label>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-medium text-[var(--foreground)]">
+                    Category *
+                  </label>
+                  {targetWorkspaceId && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAddCategory((prev) => !prev)}
+                      className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[var(--net-text)] hover:underline cursor-pointer"
+                    >
+                      <Plus className="h-3 w-3" />
+                      {showAddCategory ? "Cancel" : "Add custom"}
+                    </button>
+                  )}
+                </div>
                 <select
                   value={category}
                   onChange={(e) => setCategory(e.target.value)}
                   className={SELECT_CONTROL_CLASS}
                 >
+                  {workspaceCustomCategories.length > 0 && (
+                    <optgroup label="Custom Categories (This Workspace)">
+                      {workspaceCustomCategories.map((c) => (
+                        <option key={c.id} value={c.name}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                   {categoryGroups.map((grp) => (
                     <optgroup key={grp.group} label={grp.group}>
                       {grp.items.map((item) => (
@@ -654,6 +706,25 @@ export function RecordTransactionModal({
                     </optgroup>
                   ))}
                 </select>
+                {showAddCategory && targetWorkspaceId && (
+                  <div className="flex items-center gap-1.5 pt-1">
+                    <input
+                      type="text"
+                      value={newCategoryName}
+                      onChange={(e) => setNewCategoryName(e.target.value)}
+                      placeholder="New category name"
+                      className={INPUT_CONTROL_CLASS}
+                    />
+                    <button
+                      type="button"
+                      disabled={addingCategory || newCategoryName.trim().length < 2}
+                      onClick={handleQuickAddCategory}
+                      className={PRIMARY_BUTTON_CLASS}
+                    >
+                      {addingCategory ? "Saving..." : "Add"}
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -777,76 +848,6 @@ export function RecordTransactionModal({
                 />
               </div>
             </div>
-
-            {/* Person UPI Selector when UPI + Existing Person */}
-            {paymentMethod === "upi" &&
-              recipientMode === "existing" &&
-              personId && (
-                <div className="rounded-[12px] border border-[var(--border)] bg-[var(--surface-subtle)]/60 p-3 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="flex items-center gap-1.5 text-xs font-medium text-[var(--foreground)]">
-                      <QrCode className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
-                      Recipient UPI Account
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setShowAddUpi((prev) => !prev)}
-                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--net-text)] hover:underline cursor-pointer"
-                    >
-                      <Plus className="h-3 w-3" />
-                      {showAddUpi ? "Cancel" : "Add UPI ID"}
-                    </button>
-                  </div>
-
-                  {personUpis.length > 0 ? (
-                    <select
-                      value={effectiveSelectedUpiId}
-                      onChange={(e) => setSelectedUpiId(e.target.value)}
-                      className={SELECT_CONTROL_CLASS}
-                    >
-                      <option value="">Select saved UPI ID (optional)</option>
-                      {personUpis.map((u) => (
-                        <option key={u.id} value={u.upiId}>
-                          {u.upiId}
-                          {u.label ? ` (${u.label})` : ""}
-                          {u.isDefault ? " · Default" : ""}
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    <p className="text-[11px] text-[var(--muted-foreground)]">
-                      No saved UPI IDs for {selectedPerson?.fullName}.
-                    </p>
-                  )}
-
-                  {showAddUpi && (
-                    <div className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-3">
-                      <input
-                        type="text"
-                        value={newUpiId}
-                        onChange={(e) => setNewUpiId(e.target.value)}
-                        placeholder="Enter UPI ID"
-                        className={INPUT_CONTROL_CLASS}
-                      />
-                      <input
-                        type="text"
-                        value={newUpiLabel}
-                        onChange={(e) => setNewUpiLabel(e.target.value)}
-                        placeholder="Label (optional)"
-                        className={INPUT_CONTROL_CLASS}
-                      />
-                      <button
-                        type="button"
-                        disabled={addingUpi}
-                        onClick={handleQuickAddUpi}
-                        className={PRIMARY_BUTTON_CLASS}
-                      >
-                        {addingUpi ? "Saving..." : "Save UPI"}
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
 
             {/* 7. Evidence & Notes */}
             {r2Configured ? (

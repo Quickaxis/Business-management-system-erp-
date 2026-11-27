@@ -32,6 +32,7 @@ export type PersonRole =
   | "broker"
   | "labour"
   | "business_partner"
+  | "friend"
   | "other";
 
 export type PaymentMethod =
@@ -166,6 +167,7 @@ export interface PersonRecord {
   pendingPaid: number;
   lastTransactionAt: string | null;
   associations: PersonWorkspaceAssociation[];
+  upiAccounts?: PersonUpiRecord[];
 }
 
 export interface PersonUpiRecord {
@@ -201,6 +203,21 @@ export interface TransactionRecord {
   referenceNumber: string | null;
   status: PaymentStatus;
   notes: string | null;
+  documents?: {
+    id: string;
+    title: string;
+    fileName: string;
+    fileSizeBytes: number;
+  }[];
+  createdAt: string;
+}
+
+export interface WorkspaceCustomCategory {
+  id: string;
+  workspaceId: string;
+  name: string;
+  direction: "in" | "out";
+  archived: boolean;
   createdAt: string;
 }
 

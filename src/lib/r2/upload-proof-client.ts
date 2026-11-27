@@ -19,7 +19,7 @@ export async function uploadDocumentToR2Client({
   personId?: string | null;
   transactionId?: string | null;
   projectId?: string | null;
-}): Promise<{ ok: boolean; error?: string }> {
+}): Promise<{ ok: boolean; documentId?: string; error?: string }> {
   try {
     const intentRes = await fetch("/api/documents/upload-url", {
       method: "POST",
@@ -80,7 +80,7 @@ export async function uploadDocumentToR2Client({
       };
     }
 
-    return { ok: true };
+    return { ok: true, documentId: metaRes.data?.id };
   } catch {
     return { ok: false, error: "Network error while uploading proof file." };
   }

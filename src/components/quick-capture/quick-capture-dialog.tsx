@@ -8,6 +8,8 @@ import {
   CheckCircle2,
   CheckSquare,
   Loader2,
+  Mic,
+  MicOff,
   Receipt,
   StickyNote,
   Target,
@@ -36,6 +38,7 @@ import { cn } from "@/lib/utils";
 import {
   LEAD_SOURCES,
   PAYMENT_METHODS,
+  PERSON_ROLE_LABELS,
   PERSON_ROLES,
   TASK_PRIORITIES,
 } from "@/lib/validation/business-schemas";
@@ -46,6 +49,46 @@ import type {
   QuickCaptureRecordType,
   TaskPriority,
 } from "@/types/workspace";
+
+interface BrowserSpeechRecognitionAlternative {
+  transcript: string;
+}
+
+interface BrowserSpeechRecognitionResult {
+  readonly isFinal: boolean;
+  readonly length: number;
+  [index: number]: BrowserSpeechRecognitionAlternative;
+}
+
+interface BrowserSpeechRecognitionEvent {
+  readonly resultIndex: number;
+  readonly results: {
+    readonly length: number;
+    [index: number]: BrowserSpeechRecognitionResult;
+  };
+}
+
+interface BrowserSpeechRecognition {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((event: BrowserSpeechRecognitionEvent) => void) | null;
+  onerror: ((event: { error?: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+type BrowserSpeechRecognitionConstructor = new () => BrowserSpeechRecognition;
+
+function getSpeechRecognitionCtor(): BrowserSpeechRecognitionConstructor | null {
+  if (typeof window === "undefined") return null;
+  const w = window as unknown as {
+    SpeechRecognition?: BrowserSpeechRecognitionConstructor;
+    webkitSpeechRecognition?: BrowserSpeechRecognitionConstructor;
+  };
+  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
+}
 
 const RECORD_TYPES: {
   id: QuickCaptureRecordType;
@@ -160,6 +203,134 @@ export function QuickCaptureDialog() {
   const [saving, setSaving] = React.useState(false);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
   const [successMsg, setSuccessMsg] = React.useState<string | null>(null);
+
+  // Browser Web Speech API dictation (populates text field for manual review — never auto-submits)
+  const recognitionRef = React.useRef<BrowserSpeechRecognition | null>(null);
+  const [isListening, setIsListening] = React.useState(false);
+  const [voiceMessage, setVoiceMessage] = React.useState<string | null>(null);
+
+  const stopVoiceCapture = React.useCallback(() => {
+    try {
+      recognitionRef.current?.stop();
+    } catch {
+      // Ignore already stopped recognition
+    }
+    recognitionRef.current = null;
+    setIsListening(false);
+  }, []);
+
+  React.useEffect(() => {
+    if (!isQuickCaptureOpen && recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // Ignore already stopped recognition
+      }
+      recognitionRef.current = null;
+    }
+    return () => {
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // Ignore already stopped recognition
+      }
+      recognitionRef.current = null;
+    };
+  }, [isQuickCaptureOpen]);
+
+  function appendVoiceTextToActiveField(transcript: string) {
+    const clean = transcript.trim();
+    if (!clean) return;
+    const append = (prev: string) =>
+      prev.trim().length > 0 ? `${prev.trim()} ${clean}` : clean;
+
+    if (
+      quickCaptureType === "money_out" ||
+      quickCaptureType === "money_in" ||
+      quickCaptureType === "expense"
+    ) {
+      setPurpose(append);
+    } else if (quickCaptureType === "lead") {
+      if (!leadName.trim()) {
+        setLeadName(clean);
+      } else {
+        setLeadInterest(append);
+      }
+    } else if (quickCaptureType === "task") {
+      setTaskTitle(append);
+    } else {
+      setNoteContent(append);
+    }
+  }
+
+  function handleToggleVoiceCapture() {
+    if (isListening) {
+      stopVoiceCapture();
+      return;
+    }
+
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) {
+      setVoiceMessage(
+        "Voice dictation is unavailable in this browser. Type your entry directly.",
+      );
+      return;
+    }
+
+    setVoiceMessage(null);
+    try {
+      const recognition = new Ctor();
+      recognition.lang = "en-IN";
+      recognition.continuous = false;
+      recognition.interimResults = false;
+
+      recognition.onresult = (event) => {
+        const parts: string[] = [];
+        for (let i = event.resultIndex; i < event.results.length; i += 1) {
+          const item = event.results[i];
+          if (item?.isFinal && item[0]?.transcript) {
+            parts.push(item[0].transcript);
+          }
+        }
+        const combined = parts.join(" ").trim();
+        if (combined) {
+          appendVoiceTextToActiveField(combined);
+          setVoiceMessage(
+            "Voice captured into field above — review or edit before saving.",
+          );
+        }
+      };
+
+      recognition.onerror = (event) => {
+        setIsListening(false);
+        recognitionRef.current = null;
+        if (event.error === "not-allowed") {
+          setVoiceMessage(
+            "Microphone permission denied. Allow mic access in your browser or type manually.",
+          );
+        } else {
+          setVoiceMessage(
+            "Could not capture voice cleanly. Please try again or type manually.",
+          );
+        }
+      };
+
+      recognition.onend = () => {
+        setIsListening(false);
+        recognitionRef.current = null;
+      };
+
+      recognitionRef.current = recognition;
+      setIsListening(true);
+      recognition.start();
+    } catch {
+      setIsListening(false);
+      recognitionRef.current = null;
+      setVoiceMessage(
+        "Voice dictation could not start in this browser. Please type manually.",
+      );
+    }
+  }
 
   React.useEffect(() => {
     if (!isQuickCaptureOpen || !targetWorkspaceId) {
@@ -305,6 +476,13 @@ export function QuickCaptureDialog() {
 
     setSuccessMsg(res.message ?? "Saved.");
     resetFields();
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent("business-os:record-mutated", {
+          detail: { type: quickCaptureType, workspaceId: targetWorkspaceId },
+        }),
+      );
+    }
     router.refresh();
   }
 
@@ -313,6 +491,8 @@ export function QuickCaptureDialog() {
       open={isQuickCaptureOpen}
       onOpenChange={(open) => {
         if (!open) {
+          stopVoiceCapture();
+          setVoiceMessage(null);
           setWorkspaceOverride(null);
           setErrorMsg(null);
           setSuccessMsg(null);
@@ -342,6 +522,8 @@ export function QuickCaptureDialog() {
                   role="tab"
                   aria-selected={selected}
                   onClick={() => {
+                    stopVoiceCapture();
+                    setVoiceMessage(null);
                     setQuickCaptureType(type.id);
                     setErrorMsg(null);
                     setSuccessMsg(null);
@@ -478,7 +660,7 @@ export function QuickCaptureDialog() {
                         >
                           {PERSON_ROLES.map((r) => (
                             <option key={r} value={r}>
-                              {r.replace("_", " ")}
+                              {PERSON_ROLE_LABELS[r]}
                             </option>
                           ))}
                         </select>
@@ -708,6 +890,51 @@ export function QuickCaptureDialog() {
               </div>
             </div>
           )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-[var(--border)] bg-[var(--surface-subtle)]/55 px-3 py-2">
+            <div className="min-w-0 flex-1">
+              <div className="text-[11px] font-medium text-[var(--foreground)]">
+                Voice-to-Text Draft{" "}
+                <span className="font-normal text-[var(--muted-foreground)]">
+                  (populates{" "}
+                  {quickCaptureType === "note"
+                    ? "Note Content"
+                    : quickCaptureType === "task"
+                      ? "Task Title"
+                      : quickCaptureType === "lead"
+                        ? leadName.trim()
+                          ? "Interest"
+                          : "Lead Name"
+                        : "Purpose"}{" "}
+                  for review)
+                </span>
+              </div>
+              {voiceMessage && (
+                <p className="mt-0.5 text-[11px] text-[var(--muted-foreground)]">
+                  {voiceMessage}
+                </p>
+              )}
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant={isListening ? "default" : "outline"}
+              onClick={handleToggleVoiceCapture}
+              aria-pressed={isListening}
+            >
+              {isListening ? (
+                <>
+                  <MicOff className="h-3.5 w-3.5 animate-pulse" />
+                  Stop Listening
+                </>
+              ) : (
+                <>
+                  <Mic className="h-3.5 w-3.5" />
+                  Speak to Fill
+                </>
+              )}
+            </Button>
+          </div>
 
           {errorMsg && (
             <p className="rounded-lg border border-[var(--money-out-border)] bg-[var(--money-out-bg)] px-3 py-2 text-xs text-[var(--money-out-text)]">

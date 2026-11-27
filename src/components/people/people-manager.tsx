@@ -4,13 +4,14 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
-  ArrowDownLeft,
   ArrowRight,
-  ArrowUpRight,
+  Copy,
+  ExternalLink,
   IndianRupee,
   Loader2,
   MessageCircle,
   Phone,
+  QrCode,
   Search,
   UserPlus,
   Users,
@@ -19,7 +20,7 @@ import { AddPersonModal } from "@/components/people/add-person-modal";
 import { SchemaPendingNotice } from "@/components/feedback/schema-pending-notice";
 import { EmptyState } from "@/components/feedback/status-states";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import {
   Dialog,
@@ -30,36 +31,29 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { useWorkspace } from "@/context/workspace-context";
-import { recordTransactionAction } from "@/lib/actions/business-actions";
+import { addPersonUpiAction } from "@/lib/actions/business-actions";
+import {
+  buildDirectPersonUpiIntent,
+  buildUpiPaymentUri,
+  selectPreferredUpiAccount,
+} from "@/lib/finance/upi";
 import { formatCurrency } from "@/lib/format";
-import { uploadDocumentToR2Client } from "@/lib/r2/upload-proof-client";
 import {
   MODULE_ICON_TONES,
   SELECT_CONTROL_CLASS,
 } from "@/lib/theme/palette";
 import { cn } from "@/lib/utils";
 import {
-  PAYMENT_METHODS,
+  PERSON_ROLE_LABELS,
   PERSON_ROLES,
 } from "@/lib/validation/business-schemas";
 import type {
-  PaymentMethod,
   PersonRecord,
   PersonRole,
+  PersonUpiRecord,
 } from "@/types/workspace";
 
-const ROLE_LABELS: Record<PersonRole, string> = {
-  customer: "Customer",
-  vendor: "Vendor",
-  contractor: "Contractor",
-  employee: "Employee",
-  supplier: "Supplier",
-  property_owner: "Property Owner",
-  broker: "Broker",
-  labour: "Labour",
-  business_partner: "Partner",
-  other: "Other",
-};
+const ROLE_LABELS = PERSON_ROLE_LABELS;
 
 type SortKey = "recent" | "last_payment" | "paid" | "received";
 
@@ -89,7 +83,50 @@ export function PeopleManager({
   schemaPending: boolean;
 }) {
   const router = useRouter();
-  const { workspaces, activeWorkspace, r2Configured } = useWorkspace();
+  const { workspaces, activeWorkspace, scopedWorkspaceIds } = useWorkspace();
+
+  const [optimisticPeople, setOptimisticPeople] = React.useState<
+    PersonRecord[]
+  >([]);
+  const [optimisticUpis, setOptimisticUpis] = React.useState<
+    Record<string, PersonUpiRecord[]>
+  >({});
+
+  const localPeople = React.useMemo(() => {
+    const scopeSet = new Set(scopedWorkspaceIds);
+    const existingIds = new Set(initialPeople.map((p) => p.id));
+    const pending = optimisticPeople.filter(
+      (p) =>
+        !existingIds.has(p.id) &&
+        (scopeSet.has(p.workspaceId) ||
+          p.associations.some((a) => scopeSet.has(a.workspaceId))),
+    );
+    return [...pending, ...initialPeople].map((p) => {
+      const addedUpis = optimisticUpis[p.id];
+      if (!addedUpis || addedUpis.length === 0) return p;
+      const existingUpiIds = new Set(
+        (p.upiAccounts ?? []).map((u) => u.upiId.toLowerCase()),
+      );
+      const uniqueAdded = addedUpis.filter(
+        (u) => !existingUpiIds.has(u.upiId.toLowerCase()),
+      );
+      if (uniqueAdded.length === 0) return p;
+      return {
+        ...p,
+        upiAccounts: [...uniqueAdded, ...(p.upiAccounts ?? [])],
+      };
+    });
+  }, [initialPeople, optimisticPeople, optimisticUpis, scopedWorkspaceIds]);
+
+  React.useEffect(() => {
+    function handleMutated() {
+      router.refresh();
+    }
+    window.addEventListener("business-os:record-mutated", handleMutated);
+    return () => {
+      window.removeEventListener("business-os:record-mutated", handleMutated);
+    };
+  }, [router]);
 
   const [search, setSearch] = React.useState("");
   const [roleFilter, setRoleFilter] = React.useState<string>("all");
@@ -97,85 +134,176 @@ export function PeopleManager({
   const [sortBy, setSortBy] = React.useState<SortKey>("recent");
   const [isAddOpen, setIsAddOpen] = React.useState(false);
 
-  // Quick Record Payment from People row/card
-  const [payTarget, setPayTarget] = React.useState<PersonRecord | null>(null);
-  const [payDirection, setPayDirection] = React.useState<"in" | "out">("out");
-  const [payAmount, setPayAmount] = React.useState("");
-  const [payDate, setPayDate] = React.useState(() =>
-    new Date().toISOString().slice(0, 10),
-  );
-  const [payPurpose, setPayPurpose] = React.useState("");
-  const [payMethod, setPayMethod] = React.useState<PaymentMethod>("upi");
-  const [payReference, setPayReference] = React.useState("");
-  const [payProof, setPayProof] = React.useState<File | null>(null);
-  const [paySaving, setPaySaving] = React.useState(false);
-  const [payError, setPayError] = React.useState<string | null>(null);
+  // Direct UPI Pay initiation & fallback state (never creates a transaction automatically)
+  const [upiPrompt, setUpiPrompt] = React.useState<
+    | {
+        mode: "launch";
+        person: PersonRecord;
+        uri: string;
+        upiAccount: PersonUpiRecord;
+        allActiveUpis: PersonUpiRecord[];
+        launchFailed: boolean;
+      }
+    | {
+        mode: "missing";
+        person: PersonRecord;
+        workspaceId: string;
+      }
+    | null
+  >(null);
+  const [copiedUpi, setCopiedUpi] = React.useState(false);
+  const [newUpiId, setNewUpiId] = React.useState("");
+  const [newUpiLabel, setNewUpiLabel] = React.useState("");
+  const [savingUpi, setSavingUpi] = React.useState(false);
+  const [upiError, setUpiError] = React.useState<string | null>(null);
 
   // Add Person modal state
   function openAddModal() {
     setIsAddOpen(true);
   }
 
-  function openPayModal(person: PersonRecord, dir: "in" | "out" = "out") {
-    setPayTarget(person);
-    setPayDirection(dir);
-    setPayAmount("");
-    setPayPurpose("");
-    setPayReference("");
-    setPayProof(null);
-    setPayError(null);
+  function launchUpiUri(uri: string): boolean {
+    try {
+      window.location.assign(uri);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
-  async function handleQuickPay(e: React.FormEvent) {
-    e.preventDefault();
-    if (!payTarget || paySaving) return;
-    setPaySaving(true);
-    setPayError(null);
+  function handleDirectPay(person: PersonRecord) {
+    const preferredWsId =
+      activeWorkspace.kind !== "consolidated" &&
+      (person.workspaceId === activeWorkspace.id ||
+        person.associations.some((a) => a.workspaceId === activeWorkspace.id))
+        ? activeWorkspace.id
+        : person.associations[0]?.workspaceId ?? person.workspaceId;
 
-    const res = await recordTransactionAction({
-      workspaceId: payTarget.workspaceId,
-      direction: payDirection,
-      amount: Number(payAmount),
-      transactionDate: payDate,
-      purpose: payPurpose,
-      category: payDirection === "in" ? "Receipt" : "Payment",
-      paymentMethod: payMethod,
-      referenceNumber: payReference,
-      status: payProof && r2Configured ? "proof_attached" : "recorded",
-      personId: payTarget.id,
-    });
+    setCopiedUpi(false);
+    setUpiError(null);
+    setNewUpiId("");
+    setNewUpiLabel("");
 
-    if (res.status === "error") {
-      setPaySaving(false);
-      setPayError(res.message ?? "Unable to save transaction.");
+    const intent = buildDirectPersonUpiIntent(person, preferredWsId);
+    if (!intent.ok) {
+      setUpiPrompt({
+        mode: "missing",
+        person,
+        workspaceId: preferredWsId,
+      });
       return;
     }
 
-    if (payProof && r2Configured && res.data?.id) {
-      const up = await uploadDocumentToR2Client({
-        workspaceId: payTarget.workspaceId,
-        category: "payment_proofs",
-        title: `Proof: ${payPurpose}`,
-        file: payProof,
-        personId: payTarget.id,
-        transactionId: res.data.id,
-      });
-      if (!up.ok) {
-        setPaySaving(false);
-        setPayError(`Payment saved, but proof upload failed: ${up.error}`);
-        router.refresh();
-        return;
-      }
+    const activeUpis = (person.upiAccounts ?? []).filter((u) => u.isActive);
+    const launched = launchUpiUri(intent.uri);
+    setUpiPrompt({
+      mode: "launch",
+      person,
+      uri: intent.uri,
+      upiAccount: intent.upiAccount,
+      allActiveUpis: activeUpis.length > 0 ? activeUpis : [intent.upiAccount],
+      launchFailed: !launched,
+    });
+  }
+
+  function handleSelectUpiInPrompt(upiAccountId: string) {
+    if (!upiPrompt || upiPrompt.mode !== "launch") return;
+    const chosen = upiPrompt.allActiveUpis.find((u) => u.id === upiAccountId);
+    if (!chosen) return;
+    const nextUri = buildUpiPaymentUri({
+      upiId: chosen.upiId,
+      payeeName: upiPrompt.person.fullName,
+      currency: "INR",
+    });
+    if (!nextUri) return;
+    setCopiedUpi(false);
+    setUpiPrompt({
+      ...upiPrompt,
+      upiAccount: chosen,
+      uri: nextUri,
+      launchFailed: false,
+    });
+  }
+
+  async function handleCopyUpi(upiId: string) {
+    try {
+      await navigator.clipboard?.writeText(upiId);
+      setCopiedUpi(true);
+      setTimeout(() => setCopiedUpi(false), 2000);
+    } catch {
+      setUpiError("Copy failed — please select and copy the UPI ID manually.");
+    }
+  }
+
+  async function handleSaveMissingUpi(e: React.FormEvent) {
+    e.preventDefault();
+    if (!upiPrompt || upiPrompt.mode !== "missing" || savingUpi) return;
+    setSavingUpi(true);
+    setUpiError(null);
+
+    const { person, workspaceId } = upiPrompt;
+    const res = await addPersonUpiAction({
+      workspaceId,
+      personId: person.id,
+      upiId: newUpiId,
+      label: newUpiLabel,
+      isDefault: true,
+      isActive: true,
+    });
+    setSavingUpi(false);
+
+    if (res.status === "error" || !res.data) {
+      setUpiError(res.message ?? "Unable to save UPI ID.");
+      return;
     }
 
-    setPaySaving(false);
-    setPayTarget(null);
+    const savedUpi: PersonUpiRecord = {
+      id: res.data.id,
+      workspaceId,
+      personId: person.id,
+      upiId: res.data.upiId,
+      displayName: null,
+      label: newUpiLabel.trim() || null,
+      isActive: true,
+      isDefault: true,
+      qrDocumentId: null,
+      createdAt: new Date().toISOString(),
+    };
+    setOptimisticUpis((prev) => ({
+      ...prev,
+      [person.id]: [savedUpi, ...(prev[person.id] ?? [])],
+    }));
+
+    const nextIntent = buildDirectPersonUpiIntent(
+      {
+        fullName: person.fullName,
+        upiAccounts: [savedUpi, ...(person.upiAccounts ?? [])],
+      },
+      workspaceId,
+    );
+    const allActiveUpis = [savedUpi, ...(person.upiAccounts ?? [])].filter(
+      (u) => u.isActive,
+    );
+    const preferred = selectPreferredUpiAccount(allActiveUpis, workspaceId);
+    if (nextIntent.ok) {
+      const launched = launchUpiUri(nextIntent.uri);
+      setUpiPrompt({
+        mode: "launch",
+        person,
+        uri: nextIntent.uri,
+        upiAccount: preferred ?? nextIntent.upiAccount,
+        allActiveUpis,
+        launchFailed: !launched,
+      });
+    } else {
+      setUpiPrompt(null);
+    }
     router.refresh();
   }
 
   const filtered = React.useMemo(() => {
     const q = search.trim().toLowerCase();
-    const list = initialPeople.filter((p) => {
+    const list = localPeople.filter((p) => {
       if (
         workspaceFilter !== "all" &&
         activeWorkspace.kind === "consolidated" &&
@@ -207,7 +335,7 @@ export function PeopleManager({
       return b.createdAt.localeCompare(a.createdAt);
     });
   }, [
-    initialPeople,
+    localPeople,
     search,
     roleFilter,
     workspaceFilter,
@@ -333,12 +461,12 @@ export function PeopleManager({
         <EmptyState
           icon={<Users className="h-5 w-5" />}
           title={
-            initialPeople.length === 0
+            localPeople.length === 0
               ? "No contacts in this workspace yet."
               : "No matching contacts found."
           }
           description={
-            initialPeople.length === 0
+            localPeople.length === 0
               ? "Save customers, contractors, vendors, and suppliers to connect every payment and follow-up."
               : "Try clearing the search query, company, or role filter."
           }
@@ -462,7 +590,7 @@ export function PeopleManager({
                             type="button"
                             size="sm"
                             variant="outline"
-                            onClick={() => openPayModal(p, "out")}
+                            onClick={() => handleDirectPay(p)}
                             className="h-7 px-2 text-[11px]"
                           >
                             <IndianRupee className="h-3 w-3" />
@@ -552,10 +680,10 @@ export function PeopleManager({
                     type="button"
                     size="sm"
                     variant="outline"
-                    onClick={() => openPayModal(p, "out")}
+                    onClick={() => handleDirectPay(p)}
                   >
                     <IndianRupee className="h-3.5 w-3.5" />
-                    Pay / Receive
+                    Pay
                   </Button>
                 </div>
               </Card>
@@ -571,150 +699,244 @@ export function PeopleManager({
           onClose={() => setIsAddOpen(false)}
           workspaces={workspaces}
           activeWorkspace={activeWorkspace}
+          onSaved={(saved) => {
+            const primaryWsId = saved.workspaceId ?? activeWorkspace.id;
+            const primaryWs = workspaces.find((w) => w.id === primaryWsId);
+            const wsIds =
+              saved.workspaceIds && saved.workspaceIds.length > 0
+                ? saved.workspaceIds
+                : [primaryWsId];
+            const optimistic: PersonRecord = {
+              id: saved.id,
+              workspaceId: primaryWsId,
+              workspaceName: primaryWs?.name ?? "Workspace",
+              fullName: saved.fullName,
+              countryCode: "+91",
+              mobile: saved.mobile ?? null,
+              alternatePhone: null,
+              email: saved.email ?? null,
+              roles: saved.roles ?? [],
+              address: null,
+              city: saved.city ?? null,
+              notes: null,
+              generalNotes: null,
+              businessName: saved.businessName ?? null,
+              gstin: null,
+              tags: [],
+              lastContactedAt: null,
+              createdAt: new Date().toISOString(),
+              totalReceived: 0,
+              totalPaid: 0,
+              pendingReceived: 0,
+              pendingPaid: 0,
+              lastTransactionAt: null,
+              associations: wsIds.map((wsId) => {
+                const ws = workspaces.find((w) => w.id === wsId);
+                return {
+                  personId: saved.id,
+                  workspaceId: wsId,
+                  workspaceName: ws?.name ?? "Workspace",
+                  workspaceKind: ws?.kind === "personal" ? "personal" : "company",
+                  roles: saved.roles ?? [],
+                  companyNotes: null,
+                  tags: [],
+                  isActive: true,
+                  associatedAt: new Date().toISOString(),
+                };
+              }),
+              upiAccounts: [],
+            };
+            setOptimisticPeople((prev) =>
+              prev.some((p) => p.id === saved.id) ? prev : [optimistic, ...prev],
+            );
+          }}
         />
       )}
 
-      {/* Quick Record Payment Modal bound to Person & Company */}
+      {/* Direct UPI Initiation / Missing UPI Prompt */}
       <Dialog
-        open={Boolean(payTarget)}
+        open={Boolean(upiPrompt)}
         onOpenChange={(open) => {
-          if (!open) setPayTarget(null);
+          if (!open) {
+            setUpiPrompt(null);
+            setUpiError(null);
+            setCopiedUpi(false);
+          }
         }}
       >
         <DialogContent className="max-w-md">
-          <DialogHeader className="border-b border-[var(--border)] pb-3">
-            <DialogTitle>
-              {payDirection === "in"
-                ? `Money In from ${payTarget?.fullName ?? ""}`
-                : `Money Out to ${payTarget?.fullName ?? ""}`}
-            </DialogTitle>
-            <DialogDescription>
-              Company: {payTarget?.workspaceName} — Updates ledger & person
-              history automatically.
-            </DialogDescription>
-          </DialogHeader>
-          <form onSubmit={handleQuickPay} className="space-y-3.5 p-5 pt-4">
-            <div className="grid grid-cols-2 gap-2">
-              <Button
-                type="button"
-                size="sm"
-                variant={payDirection === "out" ? "default" : "outline"}
-                onClick={() => setPayDirection("out")}
+          {upiPrompt?.mode === "missing" ? (
+            <>
+              <DialogHeader className="border-b border-[var(--border)] pb-3">
+                <DialogTitle className="flex items-center gap-2">
+                  <QrCode className="h-4 w-4 text-[var(--muted-foreground)]" />
+                  Add a UPI ID for {upiPrompt.person.fullName}
+                </DialogTitle>
+                <DialogDescription>
+                  No saved active UPI ID exists for this contact yet. Save their UPI ID first to launch direct UPI payments.
+                </DialogDescription>
+              </DialogHeader>
+              <form
+                onSubmit={handleSaveMissingUpi}
+                className="space-y-3.5 p-5 pt-4"
               >
-                <ArrowUpRight className="h-3.5 w-3.5" />
-                Money Out
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant={payDirection === "in" ? "default" : "outline"}
-                onClick={() => setPayDirection("in")}
-              >
-                <ArrowDownLeft className="h-3.5 w-3.5" />
-                Money In
-              </Button>
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
-                  Amount (₹) *
-                </label>
-                <Input
-                  type="number"
-                  min="1"
-                  step="0.01"
-                  required
-                  autoFocus
-                  value={payAmount}
-                  onChange={(e) => setPayAmount(e.target.value)}
-                />
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
+                    UPI ID *
+                  </label>
+                  <Input
+                    required
+                    autoFocus
+                    value={newUpiId}
+                    onChange={(e) => setNewUpiId(e.target.value)}
+                    placeholder="name@bank"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
+                    Label (optional)
+                  </label>
+                  <Input
+                    value={newUpiLabel}
+                    onChange={(e) => setNewUpiLabel(e.target.value)}
+                    placeholder="Primary, Business, Personal..."
+                  />
+                </div>
+                {upiError && (
+                  <p className="rounded-[12px] border border-[var(--money-out-border)] bg-[var(--money-out-bg)] px-3 py-2 text-xs text-[var(--money-out-text)]">
+                    {upiError}
+                  </p>
+                )}
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-3">
+                  <Link
+                    href={`/people/${upiPrompt.person.id}`}
+                    className={buttonVariants({ variant: "outline", size: "sm" })}
+                  >
+                    Open Profile
+                  </Link>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setUpiPrompt(null)}
+                    >
+                      Close
+                    </Button>
+                    <Button type="submit" size="sm" disabled={savingUpi}>
+                      {savingUpi && (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      )}
+                      Save &amp; Pay via UPI
+                    </Button>
+                  </div>
+                </div>
+              </form>
+            </>
+          ) : upiPrompt?.mode === "launch" ? (
+            <>
+              <DialogHeader className="border-b border-[var(--border)] pb-3">
+                <DialogTitle className="flex items-center gap-2">
+                  <IndianRupee className="h-4 w-4 text-[var(--foreground)]" />
+                  Pay {upiPrompt.person.fullName} via UPI
+                </DialogTitle>
+                <DialogDescription>
+                  Using saved{upiPrompt.upiAccount.isDefault ? " default" : ""} UPI destination
+                  {upiPrompt.upiAccount.label
+                    ? ` (${upiPrompt.upiAccount.label})`
+                    : ""}
+                  .
+                </DialogDescription>
+              </DialogHeader>
+              <div className="space-y-3.5 p-5 pt-4 text-xs">
+                {upiPrompt.allActiveUpis.length > 1 && (
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
+                      Saved UPI Account
+                    </label>
+                    <select
+                      value={upiPrompt.upiAccount.id}
+                      onChange={(e) => handleSelectUpiInPrompt(e.target.value)}
+                      className={SELECT_CONTROL_CLASS}
+                    >
+                      {upiPrompt.allActiveUpis.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.upiId}
+                          {u.displayName ? ` · ${u.displayName}` : ""}
+                          {u.label ? ` (${u.label})` : ""}
+                          {u.isDefault ? " · Preferred" : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                <div className="flex items-center justify-between gap-2 rounded-[12px] border border-[var(--border)] bg-[var(--surface-subtle)]/70 px-3.5 py-2.5">
+                  <div className="min-w-0">
+                    <div className="text-[11px] text-[var(--muted-foreground)]">
+                      Recipient UPI ID
+                    </div>
+                    <div className="truncate font-mono text-sm font-semibold text-[var(--foreground)]">
+                      {upiPrompt.upiAccount.upiId}
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => handleCopyUpi(upiPrompt.upiAccount.upiId)}
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    {copiedUpi ? "Copied" : "Copy UPI ID"}
+                  </Button>
+                </div>
+
+                {upiPrompt.launchFailed && (
+                  <p className="rounded-[12px] border border-[var(--pending-border)] bg-[var(--pending-bg)] px-3 py-2 text-[11px] text-[var(--pending-text)]">
+                    Your browser or device could not open a UPI handler automatically. Copy the UPI ID above and complete payment inside Google Pay, PhonePe, Paytm, or BHIM.
+                  </p>
+                )}
+
+                <p className="text-[11px] leading-relaxed text-[var(--muted-foreground)]">
+                  Supported mobile browsers launch your installed UPI app automatically. On desktop or unsupported browsers, use <strong>Copy UPI ID</strong> and pay via any UPI app. Business OS never marks a payment as paid, completed, or verified until you manually record it in Money Out.
+                </p>
+
+                {upiError && (
+                  <p className="rounded-[12px] border border-[var(--money-out-border)] bg-[var(--money-out-bg)] px-3 py-2 text-xs text-[var(--money-out-text)]">
+                    {upiError}
+                  </p>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-3">
+                  <a
+                    href={upiPrompt.uri}
+                    className={buttonVariants({ size: "sm" })}
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    Open UPI App
+                  </a>
+                  <div className="flex items-center gap-2">
+                    <Link
+                      href="/money?tab=money_out"
+                      className={buttonVariants({
+                        variant: "outline",
+                        size: "sm",
+                      })}
+                    >
+                      Record in Money Out
+                    </Link>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setUpiPrompt(null)}
+                    >
+                      Done
+                    </Button>
+                  </div>
+                </div>
               </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
-                  Date *
-                </label>
-                <Input
-                  type="date"
-                  required
-                  value={payDate}
-                  onChange={(e) => setPayDate(e.target.value)}
-                />
-              </div>
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
-                Purpose *
-              </label>
-              <Input
-                required
-                value={payPurpose}
-                onChange={(e) => setPayPurpose(e.target.value)}
-                placeholder="What was this for?"
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
-                  Method
-                </label>
-                <select
-                  value={payMethod}
-                  onChange={(e) =>
-                    setPayMethod(e.target.value as PaymentMethod)
-                  }
-                  className={SELECT_CONTROL_CLASS}
-                >
-                  {PAYMENT_METHODS.map((m) => (
-                    <option key={m} value={m}>
-                      {m.replace("_", " ").toUpperCase()}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
-                  UPI / Bank Reference
-                </label>
-                <Input
-                  value={payReference}
-                  onChange={(e) => setPayReference(e.target.value)}
-                  placeholder="Enter transaction reference"
-                />
-              </div>
-            </div>
-            {r2Configured && (
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
-                  Payment Proof (optional)
-                </label>
-                <input
-                  type="file"
-                  accept=".pdf,.jpg,.jpeg,.png,.webp,.heic"
-                  onChange={(e) => setPayProof(e.target.files?.[0] ?? null)}
-                  className="block w-full text-xs text-[var(--muted-foreground)] file:mr-2 file:rounded-[10px] file:border file:border-[var(--border)] file:bg-[var(--surface-subtle)] file:px-2.5 file:py-1.5 file:text-xs file:font-medium file:text-[var(--foreground)]"
-                />
-              </div>
-            )}
-            {payError && (
-              <p className="rounded-[12px] border border-[var(--money-out-border)] bg-[var(--money-out-bg)] px-3 py-2 text-xs text-[var(--money-out-text)]">
-                {payError}
-              </p>
-            )}
-            <div className="flex justify-end gap-2 border-t border-[var(--border)] pt-3">
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => setPayTarget(null)}
-              >
-                Cancel
-              </Button>
-              <Button type="submit" size="sm" disabled={paySaving}>
-                {paySaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                Save Transaction
-              </Button>
-            </div>
-          </form>
+            </>
+          ) : null}
         </DialogContent>
       </Dialog>
     </div>

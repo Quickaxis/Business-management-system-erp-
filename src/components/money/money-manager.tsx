@@ -47,6 +47,7 @@ import type {
   ObligationRecord,
   PersonUpiRecord,
   TransactionRecord,
+  WorkspaceCustomCategory,
 } from "@/types/workspace";
 
 function formatShortDate(iso: string): string {
@@ -65,6 +66,7 @@ export function MoneyManager({
   people,
   projects,
   upiAccounts,
+  customCategoriesByWorkspace = {},
   summary,
   schemaPending,
   initialTab = "overview",
@@ -80,12 +82,56 @@ export function MoneyManager({
   }[];
   projects: { id: string; workspaceId: string; name: string }[];
   upiAccounts: PersonUpiRecord[];
+  customCategoriesByWorkspace?: Record<string, WorkspaceCustomCategory[]>;
   summary: MoneyLedgerSummary;
   schemaPending: boolean;
   initialTab?: string;
 }) {
   const router = useRouter();
-  const { workspaces, activeWorkspace, r2Configured } = useWorkspace();
+  const { workspaces, activeWorkspace, scopedWorkspaceIds, r2Configured } =
+    useWorkspace();
+
+  const [optimisticTransactions, setOptimisticTransactions] = React.useState<
+    TransactionRecord[]
+  >([]);
+  const localTransactions = React.useMemo(() => {
+    const scopeSet = new Set(scopedWorkspaceIds);
+    const existingIds = new Set(transactions.map((t) => t.id));
+    return [
+      ...optimisticTransactions.filter(
+        (t) => !existingIds.has(t.id) && scopeSet.has(t.workspaceId),
+      ),
+      ...transactions,
+    ];
+  }, [transactions, optimisticTransactions, scopedWorkspaceIds]);
+
+  const localObligations = obligations;
+
+  const [optimisticCategories, setOptimisticCategories] = React.useState<
+    WorkspaceCustomCategory[]
+  >([]);
+  const localCategoriesMap = React.useMemo(() => {
+    const merged: Record<string, WorkspaceCustomCategory[]> = {
+      ...customCategoriesByWorkspace,
+    };
+    for (const cat of optimisticCategories) {
+      const existing = merged[cat.workspaceId] ?? [];
+      if (!existing.some((c) => c.id === cat.id)) {
+        merged[cat.workspaceId] = [cat, ...existing];
+      }
+    }
+    return merged;
+  }, [customCategoriesByWorkspace, optimisticCategories]);
+
+  React.useEffect(() => {
+    function handleMutated() {
+      router.refresh();
+    }
+    window.addEventListener("business-os:record-mutated", handleMutated);
+    return () => {
+      window.removeEventListener("business-os:record-mutated", handleMutated);
+    };
+  }, [router]);
 
   const [tab, setTab] = React.useState(
     initialTab === "all" ? "transactions" : initialTab,
@@ -186,7 +232,7 @@ export function MoneyManager({
 
   const filteredTx = React.useMemo(() => {
     const q = search.trim().toLowerCase();
-    return transactions.filter((tx) => {
+    return localTransactions.filter((tx) => {
       if (tab === "money_in" && tx.direction !== "in") return false;
       if (tab === "money_out" && tx.direction !== "out") return false;
       if (
@@ -208,7 +254,7 @@ export function MoneyManager({
       );
     });
   }, [
-    transactions,
+    localTransactions,
     tab,
     workspaceFilter,
     activeWorkspace.kind,
@@ -217,8 +263,8 @@ export function MoneyManager({
     search,
   ]);
 
-  const receivables = obligations.filter((o) => o.direction === "receivable");
-  const payables = obligations.filter((o) => o.direction === "payable");
+  const receivables = localObligations.filter((o) => o.direction === "receivable");
+  const payables = localObligations.filter((o) => o.direction === "payable");
 
   return (
     <div className="space-y-5">
@@ -685,8 +731,19 @@ export function MoneyManager({
           r2Configured={r2Configured}
           people={people}
           projects={projects}
-          obligations={obligations}
+          obligations={localObligations}
           upiAccounts={upiAccounts}
+          customCategoriesByWorkspace={localCategoriesMap}
+          onCategoryCreated={(cat) => {
+            setOptimisticCategories((prev) =>
+              prev.some((c) => c.id === cat.id) ? prev : [cat, ...prev],
+            );
+          }}
+          onSaved={(newTx) => {
+            setOptimisticTransactions((prev) =>
+              prev.some((t) => t.id === newTx.id) ? prev : [newTx, ...prev],
+            );
+          }}
         />
       )}
 

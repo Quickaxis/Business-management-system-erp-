@@ -37,7 +37,31 @@ export function ProjectsManager({
   schemaPending: boolean;
 }) {
   const router = useRouter();
-  const { activeWorkspace } = useWorkspace();
+  const { workspaces, activeWorkspace, scopedWorkspaceIds } = useWorkspace();
+
+  const [optimisticProjects, setOptimisticProjects] = React.useState<
+    ProjectRecord[]
+  >([]);
+  const localProjects = React.useMemo(() => {
+    const scopeSet = new Set(scopedWorkspaceIds);
+    const existingIds = new Set(initialProjects.map((p) => p.id));
+    return [
+      ...optimisticProjects.filter(
+        (p) => !existingIds.has(p.id) && scopeSet.has(p.workspaceId),
+      ),
+      ...initialProjects,
+    ];
+  }, [initialProjects, optimisticProjects, scopedWorkspaceIds]);
+
+  React.useEffect(() => {
+    function handleMutated() {
+      router.refresh();
+    }
+    window.addEventListener("business-os:record-mutated", handleMutated);
+    return () => {
+      window.removeEventListener("business-os:record-mutated", handleMutated);
+    };
+  }, [router]);
 
   const [addOpen, setAddOpen] = React.useState(false);
   const [targetWorkspaceId, setTargetWorkspaceId] = React.useState("");
@@ -84,6 +108,30 @@ export function ProjectsManager({
       setErr(res.message ?? "Unable to save project.");
       return;
     }
+    const targetWs = workspaces.find((w) => w.id === targetWorkspaceId);
+    const optimisticId =
+      (res.data as { id?: string } | undefined)?.id ?? `temp-${Date.now()}`;
+    setOptimisticProjects((prev) => [
+      {
+        id: optimisticId,
+        workspaceId: targetWorkspaceId,
+        workspaceName: targetWs?.name ?? "Workspace",
+        name: name.trim(),
+        location: location.trim() || null,
+        description: description.trim() || null,
+        status,
+        startDate: startDate || null,
+        expectedCompletionDate: expectedCompletionDate || null,
+        budget: budget ? Number(budget) : null,
+        totalInflow: 0,
+        totalOutflow: 0,
+        pendingInflow: 0,
+        pendingOutflow: 0,
+        taskCount: 0,
+        createdAt: new Date().toISOString(),
+      },
+      ...prev,
+    ]);
     setName("");
     setLocation("");
     setBudget("");
@@ -111,7 +159,7 @@ export function ProjectsManager({
               <h1 className="text-xl sm:text-2xl font-semibold tracking-[-0.02em] text-[var(--foreground)]">
                 Projects
               </h1>
-              <Badge variant="info">{initialProjects.length}</Badge>
+              <Badge variant="info">{localProjects.length}</Badge>
             </div>
             <p className="mt-1 text-xs sm:text-sm text-[var(--muted-foreground)]">
               Track project budgets against actual linked transactions in{" "}
@@ -128,7 +176,7 @@ export function ProjectsManager({
 
       {schemaPending && <SchemaPendingNotice moduleName="Projects" />}
 
-      {initialProjects.length === 0 ? (
+      {localProjects.length === 0 ? (
         <EmptyState
           icon={<FolderKanban className="h-5 w-5" />}
           title="No projects in this workspace yet."
@@ -138,7 +186,7 @@ export function ProjectsManager({
         />
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          {initialProjects.map((p) => (
+          {localProjects.map((p) => (
             <Card key={p.id} className="p-5 space-y-3.5">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">

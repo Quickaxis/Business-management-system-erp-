@@ -19,32 +19,22 @@ import {
 import { SELECT_CONTROL_CLASS } from "@/lib/theme/palette";
 
 const INPUT_CONTROL_CLASS =
-  "h-9 w-full rounded-[12px] border border-[var(--border)] bg-[var(--surface)] px-3 text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:border-[var(--charcoal)] focus:outline-none";
+  "h-9 w-full rounded-[12px] border border-[var(--border)] bg-[var(--surface)] px-3 text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:border-[var(--primary)] focus:outline-none";
 const TEXTAREA_CONTROL_CLASS =
-  "w-full rounded-[12px] border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:border-[var(--charcoal)] focus:outline-none";
+  "w-full rounded-[12px] border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:border-[var(--primary)] focus:outline-none";
 const PRIMARY_BUTTON_CLASS =
-  "inline-flex h-9 items-center justify-center gap-1.5 rounded-[12px] bg-[var(--charcoal)] px-4 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer";
+  "inline-flex h-9 items-center justify-center gap-1.5 rounded-[12px] bg-[var(--primary)] px-4 text-xs font-semibold text-[var(--primary-foreground)] shadow-sm transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer";
 const SECONDARY_BUTTON_CLASS =
   "inline-flex h-9 items-center justify-center gap-1.5 rounded-[12px] border border-[var(--border)] bg-[var(--surface)] px-4 text-xs font-medium text-[var(--foreground)] transition-colors hover:bg-[var(--surface-subtle)] cursor-pointer";
 import { cn } from "@/lib/utils";
 import {
   normalizeMobileNumber,
+  PERSON_ROLE_LABELS,
   PERSON_ROLES,
 } from "@/lib/validation/business-schemas";
 import type { PersonRole, Workspace } from "@/types/workspace";
 
-const ROLE_LABELS: Record<PersonRole, string> = {
-  customer: "Customer",
-  vendor: "Vendor",
-  contractor: "Contractor",
-  employee: "Employee",
-  supplier: "Supplier",
-  property_owner: "Property Owner",
-  broker: "Broker",
-  labour: "Labour",
-  business_partner: "Business Partner",
-  other: "Other",
-};
+const ROLE_LABELS = PERSON_ROLE_LABELS;
 
 const COUNTRY_CODES = ["+91", "+971", "+1", "+44", "+65", "+61"] as const;
 
@@ -62,7 +52,17 @@ interface AddPersonModalProps {
   onClose: () => void;
   workspaces: Workspace[];
   activeWorkspace: Workspace;
-  onSaved?: (person: { id: string; fullName: string }) => void;
+  onSaved?: (person: {
+    id: string;
+    fullName: string;
+    workspaceId?: string;
+    mobile?: string | null;
+    email?: string | null;
+    city?: string | null;
+    businessName?: string | null;
+    roles?: PersonRole[];
+    workspaceIds?: string[];
+  }) => void;
 }
 
 export function AddPersonModal({
@@ -232,6 +232,11 @@ export function AddPersonModal({
     if (saving) return;
     setError(null);
 
+    if (fullName.trim().length < 2) {
+      setError("Full name must be at least 2 characters.");
+      return;
+    }
+
     if (selectedWorkspaceIds.length === 0) {
       setError("Select at least one company or Personal workspace.");
       return;
@@ -251,14 +256,22 @@ export function AddPersonModal({
       .map((t) => t.trim())
       .filter(Boolean);
 
+    const savedFullName = fullName.trim();
+    const savedMobile = mobile.trim() || null;
+    const savedEmail = email.trim() || null;
+    const savedCity = city.trim() || null;
+    const savedBusinessName = businessName.trim() || null;
+    const savedRoles = [...roles];
+    const savedWorkspaceIds = [...selectedWorkspaceIds];
+
     const res = await createPersonAction({
       workspaceId: primaryWorkspaceId,
-      fullName,
+      fullName: savedFullName,
       countryCode,
       mobile,
       alternatePhone,
       email,
-      roles,
+      roles: savedRoles,
       address,
       city,
       notes: companyNotes || generalNotes,
@@ -267,9 +280,9 @@ export function AddPersonModal({
       gstin,
       tags: parsedTags,
       confirmDifferentPerson,
-      associations: selectedWorkspaceIds.map((wsId) => ({
+      associations: savedWorkspaceIds.map((wsId) => ({
         workspaceId: wsId,
-        roles,
+        roles: savedRoles,
         companyNotes: companyNotes || null,
         tags: parsedTags,
         isActive: true,
@@ -284,14 +297,23 @@ export function AddPersonModal({
     }
 
     resetForm();
-    onSaved?.(res.data);
+    onSaved?.({
+      ...res.data,
+      workspaceId: primaryWorkspaceId,
+      mobile: savedMobile,
+      email: savedEmail,
+      city: savedCity,
+      businessName: savedBusinessName,
+      roles: savedRoles,
+      workspaceIds: savedWorkspaceIds,
+    });
     onClose();
     router.refresh();
   }
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-[var(--charcoal)]/55 p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-[var(--primary)]/55 p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="add-person-title"
@@ -300,7 +322,7 @@ export function AddPersonModal({
         {/* Sticky Header */}
         <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--surface)] px-5 py-4">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-[12px] bg-[var(--charcoal)] text-white">
+            <div className="flex h-9 w-9 items-center justify-center rounded-[12px] bg-[var(--primary)] text-[var(--primary-foreground)]">
               <UserPlus className="h-4 w-4" />
             </div>
             <div>
@@ -363,7 +385,7 @@ export function AddPersonModal({
                           type="button"
                           disabled={saving}
                           onClick={() => handleLinkExisting(match)}
-                          className="inline-flex items-center gap-1 rounded-full bg-[var(--charcoal)] px-3 py-1.5 text-[11px] font-semibold text-white hover:opacity-90 cursor-pointer disabled:opacity-50"
+                          className="inline-flex items-center gap-1 rounded-full bg-[var(--primary)] px-3 py-1.5 text-[11px] font-semibold text-[var(--primary-foreground)] hover:opacity-90 cursor-pointer disabled:opacity-50"
                         >
                           <Link2 className="h-3 w-3" />
                           Link existing
@@ -517,7 +539,7 @@ export function AddPersonModal({
                         className={cn(
                           "flex items-center justify-between rounded-[12px] border px-3 py-2 text-left text-xs font-medium transition-colors cursor-pointer",
                           checked
-                            ? "border-[var(--charcoal)] bg-[var(--charcoal)] text-white"
+                            ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
                             : "border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--foreground)] hover:bg-[var(--surface)]",
                         )}
                       >
@@ -564,7 +586,7 @@ export function AddPersonModal({
                         className={cn(
                           "rounded-full border px-3 py-1 text-xs font-medium transition-colors cursor-pointer",
                           selected
-                            ? "border-[var(--charcoal)] bg-[var(--charcoal)] text-white"
+                            ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
                             : "border-[var(--border)] bg-[var(--surface)] text-[var(--foreground)] hover:bg-[var(--surface-subtle)]",
                         )}
                       >

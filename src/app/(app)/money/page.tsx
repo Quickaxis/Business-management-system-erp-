@@ -27,6 +27,7 @@ async function MoneyContent({
       people={res.data.people}
       projects={res.data.projects}
       upiAccounts={res.data.upiAccounts}
+      customCategoriesByWorkspace={res.data.customCategoriesByWorkspace}
       summary={res.data.summary}
       schemaPending={res.schemaPending}
       initialTab={params.tab ?? "overview"}

@@ -6,6 +6,10 @@ import {
   toPaise,
 } from "@/lib/finance/financial-rules";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import {
+  decodeRolesAndTags,
+  parseCustomCategoriesFromSettings,
+} from "@/lib/validation/business-schemas";
 import type {
   AuditLogItem,
   DateRangePreset,
@@ -24,6 +28,7 @@ import type {
   TaskRecord,
   TransactionRecord,
   Workspace,
+  WorkspaceCustomCategory,
 } from "@/types/workspace";
 
 export { resolveDateBounds };
@@ -74,7 +79,7 @@ export async function getPeopleList(
   const supabase = await createSupabaseServerClient();
   const wsMap = workspaceLookup(workspaces);
 
-  const [peopleRes, linksRes, totalsRes] = await Promise.all([
+  const [peopleRes, linksRes, totalsRes, upiRes] = await Promise.all([
     supabase
       .from("people")
       .select("*")
@@ -86,6 +91,15 @@ export async function getPeopleList(
     supabase.rpc("get_people_financial_totals", {
       p_workspace_ids: scopedWorkspaceIds,
     }),
+    supabase
+      .from("person_upi_accounts")
+      .select(
+        "id, workspace_id, person_id, upi_id, display_name, label, is_active, is_default, qr_document_id, created_at",
+      )
+      .in("workspace_id", scopedWorkspaceIds)
+      .eq("is_active", true)
+      .order("is_default", { ascending: false })
+      .order("created_at", { ascending: false }),
   ]);
 
   if (
@@ -107,9 +121,30 @@ export async function getPeopleList(
   const linksByPerson = new Map<string, PersonWorkspaceAssociation[]>();
   const linksSupported = !linksRes.error;
 
+  const upisByPerson = new Map<string, PersonUpiRecord[]>();
+  if (!upiRes.error) {
+    for (const u of upiRes.data ?? []) {
+      const list = upisByPerson.get(u.person_id) ?? [];
+      list.push({
+        id: u.id,
+        workspaceId: u.workspace_id,
+        personId: u.person_id,
+        upiId: u.upi_id,
+        displayName: (u as { display_name?: string | null }).display_name ?? null,
+        label: u.label,
+        isActive: u.is_active,
+        isDefault: u.is_default,
+        qrDocumentId: u.qr_document_id,
+        createdAt: u.created_at,
+      });
+      upisByPerson.set(u.person_id, list);
+    }
+  }
+
   if (linksSupported) {
     for (const link of linksRes.data ?? []) {
       const ws = wsMap.get(link.workspace_id);
+      const decodedLink = decodeRolesAndTags(link.roles, link.tags);
       const list = linksByPerson.get(link.person_id) ?? [];
       list.push({
         id: link.id,
@@ -117,9 +152,9 @@ export async function getPeopleList(
         workspaceId: link.workspace_id,
         workspaceName: ws?.name ?? "Workspace",
         workspaceKind: ws?.kind === "personal" ? "personal" : "company",
-        roles: (link.roles ?? []) as PersonRole[],
+        roles: decodedLink.roles as PersonRole[],
         companyNotes: link.company_notes ?? null,
-        tags: link.tags ?? [],
+        tags: decodedLink.tags,
         isActive: link.is_active ?? true,
         associatedAt: link.associated_at ?? link.created_at,
       });
@@ -171,6 +206,7 @@ export async function getPeopleList(
     if (!belongsToScope) continue;
 
     const fallbackWs = wsMap.get(p.workspace_id);
+    const decodedPrimary = decodeRolesAndTags(p.roles, p.tags);
     const associations: PersonWorkspaceAssociation[] =
       linksSupported && activeLinks.length > 0
         ? activeLinks
@@ -181,20 +217,21 @@ export async function getPeopleList(
               workspaceName: fallbackWs?.name ?? "Workspace",
               workspaceKind:
                 fallbackWs?.kind === "personal" ? "personal" : "company",
-              roles: (p.roles ?? []) as PersonRole[],
+              roles: decodedPrimary.roles as PersonRole[],
               companyNotes: p.notes ?? null,
-              tags: p.tags ?? [],
+              tags: decodedPrimary.tags,
               isActive: true,
               associatedAt: p.created_at,
             },
           ];
 
     const combinedRoles = Array.from(
-      new Set(
-        linksSupported && activeLinks.length > 0
+      new Set([
+        ...(linksSupported && activeLinks.length > 0
           ? activeLinks.flatMap((a) => a.roles)
-          : ((p.roles ?? []) as PersonRole[]),
-      ),
+          : decodedPrimary.roles),
+        ...(decodedPrimary.roles.includes("friend") ? (["friend"] as PersonRole[]) : []),
+      ]),
     );
 
     const agg = totals.get(p.id) ?? {
@@ -221,7 +258,7 @@ export async function getPeopleList(
       generalNotes: (p as { general_notes?: string | null }).general_notes ?? p.notes ?? null,
       businessName: (p as { business_name?: string | null }).business_name ?? null,
       gstin: (p as { gstin?: string | null }).gstin ?? null,
-      tags: p.tags ?? [],
+      tags: decodedPrimary.tags,
       lastContactedAt: p.last_contacted_at,
       createdAt: p.created_at,
       totalReceived: agg.received,
@@ -230,6 +267,7 @@ export async function getPeopleList(
       pendingPaid: agg.pendingPaid,
       lastTransactionAt: agg.lastTx,
       associations,
+      upiAccounts: upisByPerson.get(p.id) ?? [],
     });
   }
 
@@ -344,6 +382,22 @@ export async function getPersonDetail(
 
   const ws = wsMap.get(personRow.workspace_id);
 
+  const txDocsMap = new Map<
+    string,
+    { id: string; title: string; fileName: string; fileSizeBytes: number }[]
+  >();
+  for (const d of docRes.data ?? []) {
+    if (!d.transaction_id) continue;
+    const list = txDocsMap.get(d.transaction_id) ?? [];
+    list.push({
+      id: d.id,
+      title: d.title,
+      fileName: d.file_name,
+      fileSizeBytes: Number(d.file_size_bytes),
+    });
+    txDocsMap.set(d.transaction_id, list);
+  }
+
   const transactions: TransactionRecord[] = (txRes.data ?? []).map((tx) => {
     const txWs = wsMap.get(tx.workspace_id);
     const amt = toExactRupees(tx.amount);
@@ -368,25 +422,31 @@ export async function getPersonDetail(
       referenceNumber: tx.reference_number,
       status: tx.status,
       notes: tx.notes,
+      documents: txDocsMap.get(tx.id) ?? [],
       createdAt: tx.created_at,
     };
   });
 
   const txSummary = summarizeTransactions(transactions);
+  const decodedPersonPrimary = decodeRolesAndTags(
+    personRow.roles,
+    personRow.tags,
+  );
 
   const associations: PersonWorkspaceAssociation[] =
     linksSupported && scopedLinks.length > 0
       ? scopedLinks.map((link) => {
           const lWs = wsMap.get(link.workspace_id);
+          const decodedLink = decodeRolesAndTags(link.roles, link.tags);
           return {
             id: link.id,
             personId: link.person_id,
             workspaceId: link.workspace_id,
             workspaceName: lWs?.name ?? "Workspace",
             workspaceKind: lWs?.kind === "personal" ? "personal" : "company",
-            roles: (link.roles ?? []) as PersonRole[],
+            roles: decodedLink.roles as PersonRole[],
             companyNotes: link.company_notes ?? null,
-            tags: link.tags ?? [],
+            tags: decodedLink.tags,
             isActive: link.is_active ?? true,
             associatedAt: link.associated_at ?? link.created_at,
           };
@@ -398,9 +458,9 @@ export async function getPersonDetail(
               workspaceId: personRow.workspace_id,
               workspaceName: ws?.name ?? "Workspace",
               workspaceKind: ws?.kind === "personal" ? "personal" : "company",
-              roles: (personRow.roles ?? []) as PersonRole[],
+              roles: decodedPersonPrimary.roles as PersonRole[],
               companyNotes: personRow.notes ?? null,
-              tags: personRow.tags ?? [],
+              tags: decodedPersonPrimary.tags,
               isActive: true,
               associatedAt: personRow.created_at,
             },
@@ -433,11 +493,14 @@ export async function getPersonDetail(
     });
 
   const combinedRoles = Array.from(
-    new Set(
-      linksSupported && scopedLinks.length > 0
+    new Set([
+      ...(linksSupported && scopedLinks.length > 0
         ? associations.flatMap((a) => a.roles)
-        : ((personRow.roles ?? []) as PersonRole[]),
-    ),
+        : decodedPersonPrimary.roles),
+      ...(decodedPersonPrimary.roles.includes("friend")
+        ? (["friend"] as PersonRole[])
+        : []),
+    ]),
   );
 
   const person: PersonRecord = {
@@ -460,7 +523,7 @@ export async function getPersonDetail(
     businessName:
       (personRow as { business_name?: string | null }).business_name ?? null,
     gstin: (personRow as { gstin?: string | null }).gstin ?? null,
-    tags: personRow.tags ?? [],
+    tags: decodedPersonPrimary.tags,
     lastContactedAt: personRow.last_contacted_at,
     createdAt: personRow.created_at,
     totalReceived: txSummary.actualIn,
@@ -583,6 +646,27 @@ export interface MoneyLedgerSummary {
   pendingCount: number;
 }
 
+export async function getWorkspaceCustomCategoriesMap(
+  workspaceIds: string[],
+): Promise<Record<string, WorkspaceCustomCategory[]>> {
+  const result: Record<string, WorkspaceCustomCategory[]> = {};
+  if (workspaceIds.length === 0) return result;
+
+  const supabase = await createSupabaseServerClient();
+  const { data } = await supabase
+    .from("workspace_settings")
+    .select("workspace_id, settings")
+    .in("workspace_id", workspaceIds);
+
+  for (const row of data ?? []) {
+    result[row.workspace_id] = parseCustomCategoriesFromSettings(
+      row.workspace_id,
+      row.settings,
+    );
+  }
+  return result;
+}
+
 export async function getMoneyData(
   scopedWorkspaceIds: string[],
   workspaces: Workspace[],
@@ -599,6 +683,7 @@ export async function getMoneyData(
     }[];
     projects: { id: string; workspaceId: string; name: string }[];
     upiAccounts: PersonUpiRecord[];
+    customCategoriesByWorkspace: Record<string, WorkspaceCustomCategory[]>;
     summary: MoneyLedgerSummary;
   }>
 > {
@@ -616,6 +701,7 @@ export async function getMoneyData(
     people: [],
     projects: [],
     upiAccounts: [],
+    customCategoriesByWorkspace: {},
     summary: emptySummary,
   };
 
@@ -626,7 +712,7 @@ export async function getMoneyData(
   const supabase = await createSupabaseServerClient();
   const wsMap = workspaceLookup(workspaces);
 
-  const [aggRes, txRes, obRes, peopleRes, linksRes, projRes, upiRes] =
+  const [aggRes, txRes, obRes, peopleRes, linksRes, projRes, upiRes, settingsRes] =
     await Promise.all([
       supabase.rpc("get_dashboard_financial_summary", {
         p_workspace_ids: scopedWorkspaceIds,
@@ -666,6 +752,10 @@ export async function getMoneyData(
         .eq("is_active", true)
         .order("is_default", { ascending: false })
         .order("created_at", { ascending: false }),
+      supabase
+        .from("workspace_settings")
+        .select("workspace_id, settings")
+        .in("workspace_id", scopedWorkspaceIds),
     ]);
 
   if (
@@ -805,6 +895,12 @@ export async function getMoneyData(
         qrDocumentId: u.qr_document_id,
         createdAt: u.created_at,
       })),
+      customCategoriesByWorkspace: Object.fromEntries(
+        (settingsRes.data ?? []).map((row) => [
+          row.workspace_id,
+          parseCustomCategoriesFromSettings(row.workspace_id, row.settings),
+        ]),
+      ),
       summary,
     },
   };

@@ -10,8 +10,29 @@ export const PERSON_ROLES = [
   "broker",
   "labour",
   "business_partner",
+  "friend",
   "other",
 ] as const;
+
+export const PERSON_ROLE_LABELS: Record<(typeof PERSON_ROLES)[number], string> = {
+  customer: "Customer",
+  vendor: "Vendor",
+  contractor: "Contractor",
+  employee: "Employee",
+  supplier: "Supplier",
+  property_owner: "Property Owner",
+  broker: "Broker",
+  labour: "Labour",
+  business_partner: "Business Partner",
+  friend: "Friend",
+  other: "Other",
+};
+
+/**
+ * Internal fallback tags used only if a pre-008 database rejects empty roles or 'friend'.
+ */
+export const ROLE_FRIEND_FALLBACK_TAG = "role:friend";
+export const ROLE_NONE_FALLBACK_TAG = "role:none";
 
 export const PAYMENT_METHODS = [
   "upi",
@@ -151,13 +172,27 @@ const optionalTrimmed = (max: number) =>
     .string()
     .trim()
     .max(max)
-    .optional()
-    .or(z.literal(""))
+    .nullish()
+    .transform((v) => (v && v.length > 0 ? v : null));
+
+const optionalEmail = (message: string) =>
+  z
+    .union([z.string().trim().email(message), z.literal("")])
+    .nullish()
+    .transform((v) => (v && v.length > 0 ? v : null));
+
+const optionalUuid = (message?: string) =>
+  z
+    .union([
+      message ? z.string().uuid(message) : z.string().uuid(),
+      z.literal(""),
+    ])
+    .nullish()
     .transform((v) => (v && v.length > 0 ? v : null));
 
 const optionalPositiveMoney = z
   .union([z.number(), z.string()])
-  .optional()
+  .nullish()
   .transform((v) => {
     if (v === undefined || v === null || v === "") return null;
     const n = typeof v === "number" ? v : Number(v);
@@ -166,6 +201,28 @@ const optionalPositiveMoney = z
   .refine((v) => v === null || (Number.isFinite(v) && v >= 0), {
     message: "Amount must be zero or positive.",
   });
+
+/**
+ * Formats Zod validation issues into clear, field-specific user messages.
+ */
+export function formatZodError(
+  error: z.ZodError,
+  fallback = "Please check the highlighted fields and try again.",
+): string {
+  const first = error.issues[0];
+  if (!first) return fallback;
+  const field = first.path.length > 0 ? String(first.path[0]) : "";
+  if (first.message && !/^invalid input/i.test(first.message)) {
+    return first.message;
+  }
+  if (field) {
+    const label = field
+      .replace(/([A-Z])/g, " $1")
+      .replace(/^./, (c) => c.toUpperCase());
+    return `${label}: please provide a valid value.`;
+  }
+  return fallback;
+}
 
 export const personWorkspaceAssociationInputSchema = z.object({
   workspaceId: z.string().uuid("Select a valid company or Personal workspace."),
@@ -191,13 +248,7 @@ export const personCreateSchema = z.object({
     .default("+91"),
   mobile: optionalTrimmed(30),
   alternatePhone: optionalTrimmed(30),
-  email: z
-    .string()
-    .trim()
-    .email("Enter a valid email address.")
-    .optional()
-    .or(z.literal(""))
-    .transform((v) => (v && v.length > 0 ? v : null)),
+  email: optionalEmail("Enter a valid email address."),
   roles: z.array(z.enum(PERSON_ROLES)).default([]),
   address: optionalTrimmed(400),
   city: optionalTrimmed(80),
@@ -208,14 +259,13 @@ export const personCreateSchema = z.object({
     .string()
     .trim()
     .max(20)
-    .optional()
-    .or(z.literal(""))
+    .nullish()
     .transform((v) => (v && v.length > 0 ? v.toUpperCase() : null))
     .refine(
       (v) => v === null || /^[0-9A-Z]{15}$/.test(v),
       "GSTIN must be a valid 15-character alphanumeric code.",
     ),
-  tags: z.array(z.string().trim().min(1).max(40)).optional().default([]),
+  tags: z.array(z.string().trim().min(1).max(40)).nullish().transform((v) => v ?? []),
   associations: z.array(personWorkspaceAssociationInputSchema).optional(),
   confirmDifferentPerson: z.boolean().optional().default(false),
 });
@@ -241,6 +291,7 @@ export const upiAccountSchema = z.object({
   label: optionalTrimmed(60),
   isDefault: z.boolean().default(false),
   isActive: z.boolean().default(true),
+  qrDocumentId: optionalUuid("Invalid QR document ID."),
 });
 
 export const upiAccountUpdateSchema = upiAccountSchema.extend({
@@ -271,27 +322,15 @@ export const transactionCreateSchema = z
     referenceNumber: optionalTrimmed(120),
     status: z.enum(PAYMENT_STATUSES).default("recorded"),
     notes: optionalTrimmed(2000),
-    personId: z
-      .string()
-      .uuid()
-      .optional()
-      .or(z.literal(""))
-      .transform((v) => (v && v.length > 0 ? v : null)),
+    personId: optionalUuid("Select a valid contact."),
     newPersonName: optionalTrimmed(120),
     newPersonMobile: optionalTrimmed(30),
-    newPersonRole: z.enum(PERSON_ROLES).optional().default("other"),
-    projectId: z
-      .string()
-      .uuid()
-      .optional()
-      .or(z.literal(""))
+    newPersonRole: z
+      .union([z.enum(PERSON_ROLES), z.literal("")])
+      .nullish()
       .transform((v) => (v && v.length > 0 ? v : null)),
-    obligationId: z
-      .string()
-      .uuid()
-      .optional()
-      .or(z.literal(""))
-      .transform((v) => (v && v.length > 0 ? v : null)),
+    projectId: optionalUuid("Select a valid project."),
+    obligationId: optionalUuid("Select a valid payment obligation."),
   })
   .refine((d) => !(d.personId && d.newPersonName), {
     message: "Choose either an existing person or enter a new person name.",
@@ -321,18 +360,8 @@ export const obligationCreateSchema = z.object({
     .positive("Expected amount must be greater than zero.")
     .max(1_000_000_000),
   dueDate: optionalTrimmed(30),
-  personId: z
-    .string()
-    .uuid()
-    .optional()
-    .or(z.literal(""))
-    .transform((v) => (v && v.length > 0 ? v : null)),
-  projectId: z
-    .string()
-    .uuid()
-    .optional()
-    .or(z.literal(""))
-    .transform((v) => (v && v.length > 0 ? v : null)),
+  personId: optionalUuid(),
+  projectId: optionalUuid(),
   notes: optionalTrimmed(2000),
 });
 
@@ -340,13 +369,7 @@ export const leadCreateSchema = z.object({
   workspaceId: z.string().uuid("Select a target company or workspace."),
   leadName: z.string().trim().min(2, "Lead name is required.").max(120),
   mobile: optionalTrimmed(30),
-  email: z
-    .string()
-    .trim()
-    .email("Enter a valid email.")
-    .optional()
-    .or(z.literal(""))
-    .transform((v) => (v && v.length > 0 ? v : null)),
+  email: optionalEmail("Enter a valid email."),
   source: z.enum(LEAD_SOURCES).default("phone"),
   interest: optionalTrimmed(160),
   requirements: optionalTrimmed(2000),
@@ -380,24 +403,9 @@ export const taskCreateSchema = z.object({
   dueAt: optionalTrimmed(40),
   priority: z.enum(TASK_PRIORITIES).default("medium"),
   status: z.enum(TASK_STATUSES).default("pending"),
-  personId: z
-    .string()
-    .uuid()
-    .optional()
-    .or(z.literal(""))
-    .transform((v) => (v && v.length > 0 ? v : null)),
-  leadId: z
-    .string()
-    .uuid()
-    .optional()
-    .or(z.literal(""))
-    .transform((v) => (v && v.length > 0 ? v : null)),
-  projectId: z
-    .string()
-    .uuid()
-    .optional()
-    .or(z.literal(""))
-    .transform((v) => (v && v.length > 0 ? v : null)),
+  personId: optionalUuid(),
+  leadId: optionalUuid(),
+  projectId: optionalUuid(),
 });
 
 export const projectCreateSchema = z.object({
@@ -415,24 +423,9 @@ export const noteCreateSchema = z.object({
   workspaceId: z.string().uuid("Select a target workspace."),
   title: optionalTrimmed(160),
   content: z.string().trim().min(1, "Note content cannot be empty.").max(5000),
-  personId: z
-    .string()
-    .uuid()
-    .optional()
-    .or(z.literal(""))
-    .transform((v) => (v && v.length > 0 ? v : null)),
-  leadId: z
-    .string()
-    .uuid()
-    .optional()
-    .or(z.literal(""))
-    .transform((v) => (v && v.length > 0 ? v : null)),
-  projectId: z
-    .string()
-    .uuid()
-    .optional()
-    .or(z.literal(""))
-    .transform((v) => (v && v.length > 0 ? v : null)),
+  personId: optionalUuid(),
+  leadId: optionalUuid(),
+  projectId: optionalUuid(),
 });
 
 export const noteUpdateSchema = noteCreateSchema.extend({
@@ -462,4 +455,139 @@ export const documentMetadataCreateSchema = documentUploadRequestSchema.extend({
       "Storage key contains invalid path segments.",
     ),
 });
+
+export const workspaceCategoryCreateSchema = z.object({
+  workspaceId: z.string().uuid("Select a valid company or Personal workspace."),
+  direction: z.enum(["in", "out"]),
+  name: z
+    .string()
+    .trim()
+    .min(2, "Category name must be at least 2 characters.")
+    .max(60, "Category name must be 60 characters or fewer."),
+});
+
+export const workspaceCategoryUpdateSchema = z.object({
+  workspaceId: z.string().uuid("Select a valid workspace."),
+  categoryId: z.string().trim().min(1, "Invalid category ID.").max(80),
+  name: z
+    .string()
+    .trim()
+    .min(2, "Category name must be at least 2 characters.")
+    .max(60, "Category name must be 60 characters or fewer."),
+});
+
+export const workspaceCategoryArchiveSchema = z.object({
+  workspaceId: z.string().uuid("Select a valid workspace."),
+  categoryId: z.string().trim().min(1, "Invalid category ID.").max(80),
+  archived: z.boolean(),
+});
+
+export const workspaceCategoryDeleteSchema = z.object({
+  workspaceId: z.string().uuid("Select a valid workspace."),
+  categoryId: z.string().trim().min(1, "Invalid category ID.").max(80),
+});
+
+export interface StoredWorkspaceCategory {
+  id: string;
+  name: string;
+  direction: "in" | "out";
+  archived: boolean;
+  createdAt: string;
+}
+
+/**
+ * Extracts per-workspace custom Money In / Money Out categories from workspace_settings.settings JSONB.
+ */
+export function parseCustomCategoriesFromSettings(
+  workspaceId: string,
+  settings: unknown,
+): {
+  id: string;
+  workspaceId: string;
+  name: string;
+  direction: "in" | "out";
+  archived: boolean;
+  createdAt: string;
+}[] {
+  if (!settings || typeof settings !== "object") return [];
+  const raw = (settings as { transactionCategories?: unknown }).transactionCategories;
+  if (!Array.isArray(raw)) return [];
+
+  const result: {
+    id: string;
+    workspaceId: string;
+    name: string;
+    direction: "in" | "out";
+    archived: boolean;
+    createdAt: string;
+  }[] = [];
+
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Partial<StoredWorkspaceCategory>;
+    if (
+      typeof obj.id !== "string" ||
+      !obj.id.trim() ||
+      typeof obj.name !== "string" ||
+      !obj.name.trim() ||
+      (obj.direction !== "in" && obj.direction !== "out")
+    ) {
+      continue;
+    }
+    result.push({
+      id: obj.id,
+      workspaceId,
+      name: obj.name.trim(),
+      direction: obj.direction,
+      archived: Boolean(obj.archived),
+      createdAt:
+        typeof obj.createdAt === "string" && obj.createdAt
+          ? obj.createdAt
+          : new Date(0).toISOString(),
+    });
+  }
+
+  return result;
+}
+
+/**
+ * Restores zero-role or 'friend' selections if persisted via fallback tags before SQL migration 008,
+ * and filters internal fallback tags from display tag lists.
+ */
+export function decodeRolesAndTags(
+  rawRoles: readonly string[] | null | undefined,
+  rawTags: readonly string[] | null | undefined,
+): {
+  roles: (typeof PERSON_ROLES)[number][];
+  tags: string[];
+} {
+  const tags = (rawTags ?? []).filter(
+    (t) => t !== ROLE_FRIEND_FALLBACK_TAG && t !== ROLE_NONE_FALLBACK_TAG,
+  );
+  const hasFriendTag = (rawTags ?? []).includes(ROLE_FRIEND_FALLBACK_TAG);
+  const hasNoneTag = (rawTags ?? []).includes(ROLE_NONE_FALLBACK_TAG);
+  const validRoleSet = new Set<string>(PERSON_ROLES);
+  const roleSet = new Set<(typeof PERSON_ROLES)[number]>();
+
+  for (const r of rawRoles ?? []) {
+    if (validRoleSet.has(r)) {
+      roleSet.add(r as (typeof PERSON_ROLES)[number]);
+    }
+  }
+  if (hasNoneTag && !hasFriendTag) {
+    roleSet.delete("other");
+  }
+  if (hasFriendTag) {
+    roleSet.add("friend");
+    // Remove auto-placeholder 'other' if 'friend' was the only intended role
+    if (roleSet.size > 1 && roleSet.has("other")) {
+      roleSet.delete("other");
+    }
+  }
+
+  return {
+    roles: Array.from(roleSet),
+    tags,
+  };
+}
 

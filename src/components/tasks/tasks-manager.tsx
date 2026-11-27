@@ -62,8 +62,47 @@ export function TasksManager({
   schemaPending: boolean;
 }) {
   const router = useRouter();
-  const { activeWorkspace } = useWorkspace();
+  const { workspaces, activeWorkspace, scopedWorkspaceIds } = useWorkspace();
   const isConsolidated = activeWorkspace.kind === "consolidated";
+
+  const [optimisticTasks, setOptimisticTasks] = React.useState<TaskRecord[]>(
+    [],
+  );
+  const [statusOverrides, setStatusOverrides] = React.useState<
+    Record<string, { fromStatus: TaskStatus; nextStatus: TaskStatus }>
+  >({});
+
+  const localTasks = React.useMemo(() => {
+    const scopeSet = new Set(scopedWorkspaceIds);
+    const existingIds = new Set(initialTasks.map((t) => t.id));
+    return [
+      ...optimisticTasks.filter(
+        (t) => !existingIds.has(t.id) && scopeSet.has(t.workspaceId),
+      ),
+      ...initialTasks,
+    ].map((t) => {
+      const ov = statusOverrides[t.id];
+      if (ov && t.status === ov.fromStatus) {
+        return {
+          ...t,
+          status: ov.nextStatus,
+          completedAt:
+            ov.nextStatus === "completed" ? new Date().toISOString() : null,
+        };
+      }
+      return t;
+    });
+  }, [initialTasks, optimisticTasks, statusOverrides, scopedWorkspaceIds]);
+
+  React.useEffect(() => {
+    function handleMutated() {
+      router.refresh();
+    }
+    window.addEventListener("business-os:record-mutated", handleMutated);
+    return () => {
+      window.removeEventListener("business-os:record-mutated", handleMutated);
+    };
+  }, [router]);
 
   const [filter, setFilter] = React.useState<TaskFilter>("all");
   const [addOpen, setAddOpen] = React.useState(false);
@@ -127,6 +166,34 @@ export function TasksManager({
       return;
     }
 
+    const targetWs = workspaces.find((w) => w.id === targetWorkspaceId);
+    const optimisticId =
+      (res.data as { id?: string } | undefined)?.id ?? `temp-${Date.now()}`;
+    setOptimisticTasks((prev) => [
+      {
+        id: optimisticId,
+        workspaceId: targetWorkspaceId,
+        workspaceName: targetWs?.name ?? "Workspace",
+        title: title.trim(),
+        description: description.trim() || null,
+        dueAt: dueAt || null,
+        priority,
+        status,
+        completedAt: status === "completed" ? new Date().toISOString() : null,
+        personId: personId || null,
+        personName:
+          people.find((p) => p.id === personId)?.fullName ?? null,
+        leadId: leadId || null,
+        leadName:
+          leads.find((l) => l.id === leadId)?.leadName ?? null,
+        projectId: projectId || null,
+        projectName:
+          projects.find((p) => p.id === projectId)?.name ?? null,
+        createdAt: new Date().toISOString(),
+      },
+      ...prev,
+    ]);
+
     setTitle("");
     setDescription("");
     setDueAt("");
@@ -140,6 +207,10 @@ export function TasksManager({
   }
 
   async function handleStatusChange(t: TaskRecord, nextStatus: TaskStatus) {
+    setStatusOverrides((prev) => ({
+      ...prev,
+      [t.id]: { fromStatus: t.status, nextStatus },
+    }));
     await updateTaskStatusAction(t.id, t.workspaceId, nextStatus);
     router.refresh();
   }
@@ -184,14 +255,14 @@ export function TasksManager({
     );
 
     const c: Record<TaskFilter, number> = {
-      all: initialTasks.length,
+      all: localTasks.length,
       today: 0,
       overdue: 0,
       upcoming: 0,
       completed: 0,
     };
 
-    for (const t of initialTasks) {
+    for (const t of localTasks) {
       if (t.status === "completed") {
         c.completed += 1;
         continue;
@@ -206,7 +277,7 @@ export function TasksManager({
       else c.upcoming += 1;
     }
     return c;
-  }, [initialTasks]);
+  }, [localTasks]);
 
   const filtered = React.useMemo(() => {
     const now = new Date();
@@ -225,7 +296,7 @@ export function TasksManager({
       999,
     );
 
-    return initialTasks.filter((t) => {
+    return localTasks.filter((t) => {
       if (filter === "completed") return t.status === "completed";
       if (filter === "all") return true;
       if (t.status === "completed") return false;
@@ -236,7 +307,7 @@ export function TasksManager({
       if (filter === "upcoming") return due > todayEnd;
       return true;
     });
-  }, [initialTasks, filter]);
+  }, [localTasks, filter]);
 
   return (
     <div className="space-y-4 sm:space-y-5">
@@ -256,7 +327,7 @@ export function TasksManager({
               <h1 className="text-xl sm:text-2xl font-semibold tracking-[-0.02em] text-[var(--foreground)]">
                 Tasks
               </h1>
-              <Badge variant="positive">{initialTasks.length}</Badge>
+              <Badge variant="positive">{localTasks.length}</Badge>
               {isConsolidated && (
                 <Badge variant="yellow">
                   <Layers className="h-3 w-3" />

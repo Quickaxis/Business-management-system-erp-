@@ -99,9 +99,61 @@ export function DocumentsManager({
   initialTab?: "documents" | "notes";
 }) {
   const router = useRouter();
-  const { workspaces, activeWorkspace, setActiveWorkspaceId } = useWorkspace();
+  const {
+    workspaces,
+    activeWorkspace,
+    scopedWorkspaceIds,
+    setActiveWorkspaceId,
+  } = useWorkspace();
   const isConsolidated = activeWorkspace.kind === "consolidated";
   const personalWorkspace = workspaces.find((w) => w.kind === "personal");
+
+  const [optimisticDocs, setOptimisticDocs] = React.useState<
+    DocumentMetadataRecord[]
+  >([]);
+  const localDocuments = React.useMemo(() => {
+    const scopeSet = new Set(scopedWorkspaceIds);
+    const existingKeys = new Set(documents.map((d) => d.r2ObjectKey));
+    return [
+      ...optimisticDocs.filter(
+        (d) => !existingKeys.has(d.r2ObjectKey) && scopeSet.has(d.workspaceId),
+      ),
+      ...documents,
+    ];
+  }, [documents, optimisticDocs, scopedWorkspaceIds]);
+
+  const [optimisticNotes, setOptimisticNotes] = React.useState<NoteRecord[]>(
+    [],
+  );
+  const [noteEdits, setNoteEdits] = React.useState<
+    Record<string, Partial<NoteRecord> & { baseContent: string }>
+  >({});
+  const localNotes = React.useMemo(() => {
+    const scopeSet = new Set(scopedWorkspaceIds);
+    const existingIds = new Set(notes.map((n) => n.id));
+    return [
+      ...optimisticNotes.filter(
+        (n) => !existingIds.has(n.id) && scopeSet.has(n.workspaceId),
+      ),
+      ...notes,
+    ].map((n) => {
+      const ov = noteEdits[n.id];
+      if (ov && n.content === ov.baseContent) {
+        return { ...n, ...ov };
+      }
+      return n;
+    });
+  }, [notes, optimisticNotes, noteEdits, scopedWorkspaceIds]);
+
+  React.useEffect(() => {
+    function handleMutated() {
+      router.refresh();
+    }
+    window.addEventListener("business-os:record-mutated", handleMutated);
+    return () => {
+      window.removeEventListener("business-os:record-mutated", handleMutated);
+    };
+  }, [router]);
 
   const [tab, setTab] = React.useState<"documents" | "notes">(initialTab);
 
@@ -207,7 +259,7 @@ export function DocumentsManager({
 
   const filteredNotes = React.useMemo(() => {
     const q = noteSearch.trim().toLowerCase();
-    return notes.filter((n) => {
+    return localNotes.filter((n) => {
       if (
         isConsolidated &&
         noteWorkspaceFilter !== "all" &&
@@ -225,7 +277,7 @@ export function DocumentsManager({
         n.workspaceName.toLowerCase().includes(q)
       );
     });
-  }, [notes, noteSearch, noteWorkspaceFilter, isConsolidated]);
+  }, [localNotes, noteSearch, noteWorkspaceFilter, isConsolidated]);
 
   function openCreateNoteModal() {
     setEditingNote(null);
@@ -285,6 +337,49 @@ export function DocumentsManager({
     if (res.status === "error") {
       setNoteErr(res.message ?? "Unable to save note.");
       return;
+    }
+
+    const targetWs = workspaces.find((w) => w.id === noteWorkspaceId);
+    if (editingNote) {
+      setNoteEdits((prev) => ({
+        ...prev,
+        [editingNote.id]: {
+          baseContent: editingNote.content,
+          title: noteTitle.trim() || null,
+          content: noteContent.trim(),
+          personId: notePersonId || null,
+          personName:
+            people.find((p) => p.id === notePersonId)?.fullName ?? null,
+          leadId: noteLeadId || null,
+          leadName:
+            leads.find((l) => l.id === noteLeadId)?.leadName ?? null,
+          projectId: noteProjectId || null,
+          projectName:
+            projects.find((p) => p.id === noteProjectId)?.name ?? null,
+        },
+      }));
+    } else {
+      const optimisticId =
+        (res.data as { id?: string } | undefined)?.id ?? `temp-${Date.now()}`;
+      setOptimisticNotes((prev) => [
+        {
+          id: optimisticId,
+          workspaceId: noteWorkspaceId,
+          workspaceName: targetWs?.name ?? "Workspace",
+          title: noteTitle.trim() || null,
+          content: noteContent.trim(),
+          personId: notePersonId || null,
+          personName:
+            people.find((p) => p.id === notePersonId)?.fullName ?? null,
+          leadId: noteLeadId || null,
+          leadName: leads.find((l) => l.id === noteLeadId)?.leadName ?? null,
+          projectId: noteProjectId || null,
+          projectName:
+            projects.find((p) => p.id === noteProjectId)?.name ?? null,
+          createdAt: new Date().toISOString(),
+        },
+        ...prev,
+      ]);
     }
 
     setNoteModalOpen(false);
@@ -363,6 +458,27 @@ export function DocumentsManager({
         setUploadErr(metaRes.message ?? "Failed to record metadata.");
       } else {
         setUploadMsg("File uploaded privately to document storage.");
+        const targetWs = workspaces.find((w) => w.id === docWorkspaceId);
+        setOptimisticDocs((prev) => [
+          {
+            id: `temp-${Date.now()}`,
+            workspaceId: docWorkspaceId,
+            workspaceName: targetWs?.name ?? "Workspace",
+            category,
+            title: title.trim() || selectedFile.name,
+            fileName: selectedFile.name,
+            mimeType: selectedFile.type || "application/octet-stream",
+            fileSizeBytes: selectedFile.size,
+            r2ObjectKey: intentData.objectKey,
+            personId: docPersonId || null,
+            personName:
+              people.find((p) => p.id === docPersonId)?.fullName ?? null,
+            transactionId: docTransactionId || null,
+            projectId: docProjectId || null,
+            createdAt: new Date().toISOString(),
+          },
+          ...prev,
+        ]);
         setTitle("");
         setDocLinks({
           workspaceId: docWorkspaceId,
@@ -438,9 +554,9 @@ export function DocumentsManager({
       >
         <TabsList>
           <TabsTrigger value="documents">
-            Documents ({documents.length})
+            Documents ({localDocuments.length})
           </TabsTrigger>
-          <TabsTrigger value="notes">Notes ({notes.length})</TabsTrigger>
+          <TabsTrigger value="notes">Notes ({localNotes.length})</TabsTrigger>
         </TabsList>
 
         {/* DOCUMENTS TAB */}
@@ -705,7 +821,7 @@ export function DocumentsManager({
             </Card>
           )}
 
-          {documents.length === 0 ? (
+          {localDocuments.length === 0 ? (
             <EmptyState
               icon={<FileText className="h-4 w-4" />}
               title="Your document vault is empty."
@@ -721,7 +837,7 @@ export function DocumentsManager({
             />
           ) : (
             <Card className="divide-y divide-[var(--border)]">
-              {documents.map((doc) => (
+              {localDocuments.map((doc) => (
                 <div
                   key={doc.id}
                   className="flex flex-wrap items-center justify-between gap-3 p-4 transition-colors hover:bg-[var(--surface-subtle)]/50"

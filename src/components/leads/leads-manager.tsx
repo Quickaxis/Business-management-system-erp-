@@ -79,7 +79,37 @@ export function LeadsManager({
   schemaPending: boolean;
 }) {
   const router = useRouter();
-  const { workspaces, activeWorkspace } = useWorkspace();
+  const { workspaces, activeWorkspace, scopedWorkspaceIds } = useWorkspace();
+
+  const [optimisticLeads, setOptimisticLeads] = React.useState<LeadRecord[]>([]);
+  const [stageOverrides, setStageOverrides] = React.useState<
+    Record<string, { fromStage: LeadStage; nextStage: LeadStage }>
+  >({});
+
+  const localLeads = React.useMemo(() => {
+    const scopeSet = new Set(scopedWorkspaceIds);
+    const existingIds = new Set(initialLeads.map((l) => l.id));
+    const pending = optimisticLeads.filter(
+      (l) => !existingIds.has(l.id) && scopeSet.has(l.workspaceId),
+    );
+    return [...pending, ...initialLeads].map((l) => {
+      const ov = stageOverrides[l.id];
+      if (ov && l.stage === ov.fromStage) {
+        return { ...l, stage: ov.nextStage };
+      }
+      return l;
+    });
+  }, [initialLeads, optimisticLeads, stageOverrides, scopedWorkspaceIds]);
+
+  React.useEffect(() => {
+    function handleMutated() {
+      router.refresh();
+    }
+    window.addEventListener("business-os:record-mutated", handleMutated);
+    return () => {
+      window.removeEventListener("business-os:record-mutated", handleMutated);
+    };
+  }, [router]);
 
   const [viewMode, setViewMode] = React.useState<"kanban" | "list">("list");
   const [followUpFilter, setFollowUpFilter] =
@@ -142,6 +172,33 @@ export function LeadsManager({
       setErr(res.message ?? "Unable to save lead.");
       return;
     }
+    const targetWs = workspaces.find((w) => w.id === targetWorkspaceId);
+    const optimisticId =
+      (res.data as { id?: string } | undefined)?.id ?? `temp-${Date.now()}`;
+    setOptimisticLeads((prev) => [
+      {
+        id: optimisticId,
+        workspaceId: targetWorkspaceId,
+        workspaceName: targetWs?.name ?? "Workspace",
+        linkedPersonId: null,
+        leadName: leadName.trim(),
+        mobile: mobile.trim() || null,
+        email: email.trim() || null,
+        source,
+        interest: interest.trim() || null,
+        requirements: requirements.trim() || null,
+        location: location.trim() || null,
+        budget: budget ? Number(budget) : null,
+        expectedValue: expectedValue ? Number(expectedValue) : null,
+        priority,
+        stage,
+        nextFollowUpAt: nextFollowUpAt || null,
+        notes: null,
+        convertedAt: null,
+        createdAt: new Date().toISOString(),
+      },
+      ...prev,
+    ]);
     setLeadName("");
     setMobile("");
     setEmail("");
@@ -160,6 +217,13 @@ export function LeadsManager({
     workspaceId: string,
     nextStage: LeadStage,
   ) {
+    const current = localLeads.find((l) => l.id === leadId)?.stage;
+    if (current) {
+      setStageOverrides((prev) => ({
+        ...prev,
+        [leadId]: { fromStage: current, nextStage },
+      }));
+    }
     await updateLeadStageAction(leadId, workspaceId, nextStage);
     router.refresh();
   }
@@ -184,7 +248,7 @@ export function LeadsManager({
     const weekEnd = new Date(todayEnd);
     weekEnd.setDate(weekEnd.getDate() + 7);
 
-    return initialLeads.filter((l) => {
+    return localLeads.filter((l) => {
       if (
         workspaceFilter !== "all" &&
         activeWorkspace.kind === "consolidated" &&
@@ -212,9 +276,9 @@ export function LeadsManager({
       if (followUpFilter === "upcoming") return fu > todayEnd;
       return true;
     });
-  }, [initialLeads, search, followUpFilter, workspaceFilter, activeWorkspace.kind]);
+  }, [localLeads, search, followUpFilter, workspaceFilter, activeWorkspace.kind]);
 
-  const convertedCount = initialLeads.filter(
+  const convertedCount = localLeads.filter(
     (l) => l.stage === "converted",
   ).length;
 
@@ -235,11 +299,11 @@ export function LeadsManager({
               <h1 className="text-xl sm:text-2xl font-semibold tracking-[-0.02em] text-[var(--foreground)]">
                 Leads & Follow-ups
               </h1>
-              <Badge variant="pink">{initialLeads.length}</Badge>
-              {initialLeads.length > 0 && (
+              <Badge variant="pink">{localLeads.length}</Badge>
+              {localLeads.length > 0 && (
                 <Badge variant="positive">
                   {convertedCount} converted (
-                  {Math.round((convertedCount / initialLeads.length) * 100)}%)
+                  {Math.round((convertedCount / localLeads.length) * 100)}%)
                 </Badge>
               )}
             </div>
