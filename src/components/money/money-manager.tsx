@@ -1,0 +1,919 @@
+"use client";
+
+import * as React from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import {
+  ArrowDownLeft,
+  ArrowRight,
+  ArrowUpRight,
+  IndianRupee,
+  Loader2,
+  Plus,
+  Search,
+} from "lucide-react";
+import { RecordTransactionModal } from "@/components/money/record-transaction-modal";
+import { SchemaPendingNotice } from "@/components/feedback/schema-pending-notice";
+import { EmptyState } from "@/components/feedback/status-states";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
+import { useWorkspace } from "@/context/workspace-context";
+import { WorkspaceDestinationField } from "@/components/workspace/workspace-destination-field";
+import { createObligationAction } from "@/lib/actions/business-actions";
+import type { MoneyLedgerSummary } from "@/lib/data/business-queries";
+import { formatCurrency } from "@/lib/format";
+import {
+  getObligationStatusBadgeVariant,
+  getTransactionStatusBadgeVariant,
+  SELECT_CONTROL_CLASS,
+} from "@/lib/theme/palette";
+import { cn } from "@/lib/utils";
+import {
+  PAYMENT_METHODS,
+  PAYMENT_STATUSES,
+} from "@/lib/validation/business-schemas";
+import type {
+  ObligationRecord,
+  PersonUpiRecord,
+  TransactionRecord,
+} from "@/types/workspace";
+
+function formatShortDate(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  return new Intl.DateTimeFormat("en-IN", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  }).format(d);
+}
+
+export function MoneyManager({
+  transactions,
+  obligations,
+  people,
+  projects,
+  upiAccounts,
+  summary,
+  schemaPending,
+  initialTab = "overview",
+}: {
+  transactions: TransactionRecord[];
+  obligations: ObligationRecord[];
+  people: {
+    id: string;
+    workspaceId: string;
+    fullName: string;
+    mobile: string | null;
+    associatedWorkspaceIds: string[];
+  }[];
+  projects: { id: string; workspaceId: string; name: string }[];
+  upiAccounts: PersonUpiRecord[];
+  summary: MoneyLedgerSummary;
+  schemaPending: boolean;
+  initialTab?: string;
+}) {
+  const router = useRouter();
+  const { workspaces, activeWorkspace, r2Configured } = useWorkspace();
+
+  const [tab, setTab] = React.useState(
+    initialTab === "all" ? "transactions" : initialTab,
+  );
+  const [search, setSearch] = React.useState("");
+  const [workspaceFilter, setWorkspaceFilter] = React.useState("all");
+  const [methodFilter, setMethodFilter] = React.useState("all");
+  const [statusFilter, setStatusFilter] = React.useState("all");
+
+  // Record Money In / Out modal
+  const [txModalOpen, setTxModalOpen] = React.useState(false);
+  const [direction, setDirection] = React.useState<"in" | "out">("out");
+  const [prefillObligation, setPrefillObligation] =
+    React.useState<ObligationRecord | null>(null);
+
+  // Create Obligation modal
+  const [obModalOpen, setObModalOpen] = React.useState(false);
+  const [obDirection, setObDirection] = React.useState<
+    "receivable" | "payable"
+  >("receivable");
+  const [obWorkspaceId, setObWorkspaceId] = React.useState("");
+  const [obPersonId, setObPersonId] = React.useState("");
+  const [obTitle, setObTitle] = React.useState("");
+  const [obAmount, setObAmount] = React.useState("");
+  const [obDueDate, setObDueDate] = React.useState("");
+  const [obNotes, setObNotes] = React.useState("");
+  const [savingOb, setSavingOb] = React.useState(false);
+  const [obError, setObError] = React.useState<string | null>(null);
+
+  function openTxModal(
+    dir: "in" | "out",
+    obligation?: ObligationRecord,
+  ) {
+    setDirection(dir);
+    setPrefillObligation(obligation ?? null);
+    setTxModalOpen(true);
+  }
+
+  function openObModal(dir: "receivable" | "payable") {
+    setObDirection(dir);
+    setObWorkspaceId(
+      activeWorkspace.kind === "consolidated" ? "" : activeWorkspace.id,
+    );
+    setObPersonId("");
+    setObTitle("");
+    setObAmount("");
+    setObDueDate("");
+    setObNotes("");
+    setObError(null);
+    setObModalOpen(true);
+  }
+
+  async function handleSaveObligation(e: React.FormEvent) {
+    e.preventDefault();
+    if (!obWorkspaceId) {
+      setObError("Select a company or Personal workspace.");
+      return;
+    }
+
+    setSavingOb(true);
+    setObError(null);
+
+    const res = await createObligationAction({
+      workspaceId: obWorkspaceId,
+      direction: obDirection,
+      title: obTitle,
+      expectedAmount: Number(obAmount),
+      dueDate: obDueDate,
+      personId: obPersonId,
+      notes: obNotes,
+    });
+
+    setSavingOb(false);
+    if (res.status === "error") {
+      setObError(res.message ?? "Unable to save obligation.");
+      return;
+    }
+
+    setObModalOpen(false);
+    router.refresh();
+  }
+
+  const obWorkspacePeople = React.useMemo(
+    () =>
+      obWorkspaceId
+        ? people.filter(
+            (p) =>
+              p.workspaceId === obWorkspaceId ||
+              p.associatedWorkspaceIds.includes(obWorkspaceId),
+          )
+        : [],
+    [people, obWorkspaceId],
+  );
+
+  const totalIn = summary.actualIn;
+  const totalOut = summary.actualOut;
+  const netCashFlow = summary.netCashFlow;
+
+  const filteredTx = React.useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return transactions.filter((tx) => {
+      if (tab === "money_in" && tx.direction !== "in") return false;
+      if (tab === "money_out" && tx.direction !== "out") return false;
+      if (
+        workspaceFilter !== "all" &&
+        activeWorkspace.kind === "consolidated" &&
+        tx.workspaceId !== workspaceFilter
+      ) {
+        return false;
+      }
+      if (methodFilter !== "all" && tx.paymentMethod !== methodFilter)
+        return false;
+      if (statusFilter !== "all" && tx.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        tx.purpose.toLowerCase().includes(q) ||
+        (tx.personName ?? "").toLowerCase().includes(q) ||
+        (tx.referenceNumber ?? "").toLowerCase().includes(q) ||
+        tx.category.toLowerCase().includes(q)
+      );
+    });
+  }, [
+    transactions,
+    tab,
+    workspaceFilter,
+    activeWorkspace.kind,
+    methodFilter,
+    statusFilter,
+    search,
+  ]);
+
+  const receivables = obligations.filter((o) => o.direction === "receivable");
+  const payables = obligations.filter((o) => o.direction === "payable");
+
+  return (
+    <div className="space-y-5">
+      {/* Header */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-xl sm:text-2xl font-semibold tracking-[-0.02em] text-[var(--foreground)]">
+              Money
+            </h1>
+            <Badge variant="neutral">{activeWorkspace.name}</Badge>
+          </div>
+          <p className="mt-1 text-xs sm:text-sm text-[var(--muted-foreground)]">
+            Track money received, money paid, receivables, and payables.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => openTxModal("in")}
+          >
+            <ArrowDownLeft className="h-4 w-4 text-[var(--money-in-accent)]" />
+            Record Money In
+          </Button>
+          <Button size="sm" onClick={() => openTxModal("out")}>
+            <ArrowUpRight className="h-4 w-4" />
+            Record Money Out
+          </Button>
+        </div>
+      </div>
+
+      {schemaPending && <SchemaPendingNotice moduleName="Money Ledger" />}
+
+      {/* Summary Strip (database-aggregated settled payments only) */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <Card tone="sage" className="p-4">
+          <div className="text-xs font-medium text-[var(--money-in-text)]/80">
+            Actual Money In
+          </div>
+          <div className="mt-1.5 text-xl font-semibold tabular-nums text-[var(--money-in-text)]">
+            {formatCurrency(totalIn)}
+          </div>
+          <div className="mt-0.5 text-[11px] text-[var(--money-in-text)]/75">
+            Recorded, proof attached & reconciled
+          </div>
+        </Card>
+        <Card tone="coral" className="p-4">
+          <div className="text-xs font-medium text-[var(--money-out-text)]/80">
+            Actual Money Out
+          </div>
+          <div className="mt-1.5 text-xl font-semibold tabular-nums text-[var(--money-out-text)]">
+            {formatCurrency(totalOut)}
+          </div>
+          <div className="mt-0.5 text-[11px] text-[var(--money-out-text)]/75">
+            Completed outgoing payments only
+          </div>
+        </Card>
+        <Card tone="blue" className="p-4">
+          <div className="text-xs font-medium text-[var(--net-text)]/80">
+            Actual Net Cash Flow
+          </div>
+          <div className="mt-1.5 text-xl font-semibold tabular-nums text-[var(--net-text)]">
+            {formatCurrency(netCashFlow)}
+          </div>
+          <div className="mt-0.5 text-[11px] text-[var(--net-text)]/75">
+            Excludes pending & cancelled entries
+          </div>
+        </Card>
+      </div>
+
+      {(summary.pendingCount > 0 ||
+        summary.pendingIn > 0 ||
+        summary.pendingOut > 0) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--pending-border)] bg-[var(--pending-bg)] px-4 py-2.5 text-xs text-[var(--pending-text)]">
+          <span>
+            <strong className="font-semibold">
+              Pending Payments ({summary.pendingCount})
+            </strong>{" "}
+            — Initiated or pending entries shown separately; not included in
+            actual cash flow or settled obligations.
+          </span>
+          <span className="tabular-nums font-medium">
+            Pending In: {formatCurrency(summary.pendingIn)} · Pending Out:{" "}
+            {formatCurrency(summary.pendingOut)}
+          </span>
+        </div>
+      )}
+
+      {/* Tabs */}
+      <Tabs value={tab} onValueChange={setTab} className="space-y-4">
+        <TabsList className="flex h-auto w-full flex-wrap justify-start gap-1">
+          <TabsTrigger value="overview">Overview</TabsTrigger>
+          <TabsTrigger value="transactions">Transactions</TabsTrigger>
+          <TabsTrigger value="money_in">Money In</TabsTrigger>
+          <TabsTrigger value="money_out">Money Out</TabsTrigger>
+          <TabsTrigger value="receivables">
+            Receivables ({receivables.length})
+          </TabsTrigger>
+          <TabsTrigger value="payables">
+            Payables ({payables.length})
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="overview" className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <Card>
+              <CardHeader className="flex flex-row items-center justify-between border-b border-[var(--border)] bg-[var(--money-in-bg)]/45 pb-3">
+                <div>
+                  <CardTitle className="text-[var(--money-in-text)]">
+                    Recent Money In
+                  </CardTitle>
+                  <CardDescription>
+                    Incoming receipts & customer payments
+                  </CardDescription>
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => openTxModal("in")}
+                >
+                  <ArrowDownLeft className="h-3.5 w-3.5 text-[var(--money-in-accent)]" />
+                  Money In
+                </Button>
+              </CardHeader>
+              <CardContent className="pt-3 divide-y divide-[var(--border)] text-xs">
+                {transactions.filter((t) => t.direction === "in").length === 0 ? (
+                  <p className="py-6 text-center text-[var(--muted-foreground)]">
+                    No incoming receipts recorded yet.
+                  </p>
+                ) : (
+                  transactions
+                    .filter((t) => t.direction === "in")
+                    .slice(0, 5)
+                    .map((tx) => (
+                      <Link
+                        key={tx.id}
+                        href={`/money/${tx.id}`}
+                        className="flex items-center justify-between gap-2 rounded-[10px] px-1.5 -mx-1.5 py-2.5 transition-colors hover:bg-[var(--surface-subtle)]"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate font-semibold text-[var(--foreground)]">
+                            {tx.purpose}
+                          </div>
+                          <div className="text-[11px] text-[var(--muted-foreground)]">
+                            {tx.personName ?? tx.workspaceName} ·{" "}
+                            {formatShortDate(tx.transactionDate)}
+                          </div>
+                        </div>
+                        <span className="shrink-0 font-semibold tabular-nums text-[var(--money-in-text)]">
+                          +{formatCurrency(tx.amount)}
+                        </span>
+                      </Link>
+                    ))
+                )}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="flex flex-row items-center justify-between border-b border-[var(--border)] bg-[var(--money-out-bg)]/45 pb-3">
+                <div>
+                  <CardTitle className="text-[var(--money-out-text)]">
+                    Recent Money Out
+                  </CardTitle>
+                  <CardDescription>
+                    Contractor, vendor & supplier payouts
+                  </CardDescription>
+                </div>
+                <Button size="sm" onClick={() => openTxModal("out")}>
+                  <ArrowUpRight className="h-3.5 w-3.5" />
+                  Money Out
+                </Button>
+              </CardHeader>
+              <CardContent className="pt-3 divide-y divide-[var(--border)] text-xs">
+                {transactions.filter((t) => t.direction === "out").length === 0 ? (
+                  <p className="py-6 text-center text-[var(--muted-foreground)]">
+                    No outgoing payments recorded yet.
+                  </p>
+                ) : (
+                  transactions
+                    .filter((t) => t.direction === "out")
+                    .slice(0, 5)
+                    .map((tx) => (
+                      <Link
+                        key={tx.id}
+                        href={`/money/${tx.id}`}
+                        className="flex items-center justify-between gap-2 rounded-[10px] px-1.5 -mx-1.5 py-2.5 transition-colors hover:bg-[var(--surface-subtle)]"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate font-semibold text-[var(--foreground)]">
+                            {tx.purpose}
+                          </div>
+                          <div className="text-[11px] text-[var(--muted-foreground)]">
+                            {tx.personName ?? tx.workspaceName} ·{" "}
+                            {formatShortDate(tx.transactionDate)}
+                          </div>
+                        </div>
+                        <span className="shrink-0 font-semibold tabular-nums text-[var(--money-out-text)]">
+                          -{formatCurrency(tx.amount)}
+                        </span>
+                      </Link>
+                    ))
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        </TabsContent>
+
+        {(tab === "transactions" ||
+          tab === "money_in" ||
+          tab === "money_out") && (
+          <div className="space-y-4">
+            {/* Search & Filters */}
+            <Card>
+              <CardContent className="p-3.5 grid grid-cols-1 gap-2.5 sm:grid-cols-12">
+                <div
+                  className={cn(
+                    "relative",
+                    activeWorkspace.kind === "consolidated"
+                      ? "sm:col-span-4"
+                      : "sm:col-span-6",
+                  )}
+                >
+                  <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[var(--muted-foreground)]" />
+                  <Input
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Search person, purpose, category, or reference..."
+                    className="pl-9"
+                  />
+                </div>
+                {activeWorkspace.kind === "consolidated" && (
+                  <div className="sm:col-span-3">
+                    <select
+                      value={workspaceFilter}
+                      onChange={(e) => setWorkspaceFilter(e.target.value)}
+                      className={SELECT_CONTROL_CLASS}
+                    >
+                      <option value="all">All companies</option>
+                      {workspaces
+                        .filter((w) => w.kind === "company")
+                        .map((w) => (
+                          <option key={w.id} value={w.id}>
+                            {w.name}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                )}
+                <div
+                  className={cn(
+                    activeWorkspace.kind === "consolidated"
+                      ? "sm:col-span-2"
+                      : "sm:col-span-3",
+                  )}
+                >
+                  <select
+                    value={methodFilter}
+                    onChange={(e) => setMethodFilter(e.target.value)}
+                    className={SELECT_CONTROL_CLASS}
+                  >
+                    <option value="all">All methods</option>
+                    {PAYMENT_METHODS.map((m) => (
+                      <option key={m} value={m}>
+                        {m.replace("_", " ").toUpperCase()}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="sm:col-span-3">
+                  <select
+                    value={statusFilter}
+                    onChange={(e) => setStatusFilter(e.target.value)}
+                    className={SELECT_CONTROL_CLASS}
+                  >
+                    <option value="all">All statuses</option>
+                    {PAYMENT_STATUSES.map((s) => (
+                      <option key={s} value={s}>
+                        {s.replace("_", " ")}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </CardContent>
+            </Card>
+
+            {filteredTx.length === 0 ? (
+              <EmptyState
+                icon={<IndianRupee className="h-5 w-5" />}
+                title="Your ledger is ready."
+                description="Record money received or money paid to track cash flow, references, and payment proof in this workspace."
+                actionLabel="Record Money Out"
+                onAction={() => openTxModal("out")}
+                secondaryLabel="Record Money In"
+                onSecondaryAction={() => openTxModal("in")}
+              />
+            ) : (
+              <>
+                {/* Desktop Ledger Table */}
+                <Card className="hidden md:block overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b border-[var(--border)] bg-[var(--surface-subtle)] text-[11px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">
+                        <tr>
+                          <th className="px-4 py-3">Date</th>
+                          <th className="px-4 py-3">Person</th>
+                          <th className="px-4 py-3">Purpose & Category</th>
+                          <th className="px-4 py-3">Workspace</th>
+                          <th className="px-4 py-3">Method</th>
+                          <th className="px-4 py-3">Status</th>
+                          <th className="px-4 py-3 text-right">Amount</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--border)]">
+                        {filteredTx.map((tx) => (
+                          <tr
+                            key={tx.id}
+                            className="transition-colors hover:bg-[var(--surface-subtle)]/70"
+                          >
+                            <td className="px-4 py-3 whitespace-nowrap text-[var(--muted-foreground)] tabular-nums">
+                              {formatShortDate(tx.transactionDate)}
+                            </td>
+                            <td className="px-4 py-3 font-medium text-[var(--foreground)]">
+                              {tx.personId ? (
+                                <Link
+                                  href={`/people/${tx.personId}`}
+                                  className="hover:text-[var(--net-text)] hover:underline"
+                                >
+                                  {tx.personName}
+                                </Link>
+                              ) : (
+                                <span className="text-[var(--muted-foreground)]">—</span>
+                              )}
+                            </td>
+                            <td className="px-4 py-3">
+                              <Link
+                                href={`/money/${tx.id}`}
+                                className="font-semibold text-[var(--foreground)] hover:text-[var(--net-text)] hover:underline"
+                              >
+                                {tx.purpose}
+                              </Link>
+                              <div className="text-[11px] text-[var(--muted-foreground)]">
+                                {tx.category}
+                                {tx.referenceNumber
+                                  ? ` · Ref: ${tx.referenceNumber}`
+                                  : ""}
+                              </div>
+                            </td>
+                            <td className="px-4 py-3 text-[var(--muted-foreground)]">
+                              {tx.workspaceName}
+                            </td>
+                            <td className="px-4 py-3 uppercase text-[var(--muted-foreground)]">
+                              {tx.paymentMethod.replace("_", " ")}
+                            </td>
+                            <td className="px-4 py-3">
+                              <Badge
+                                variant={getTransactionStatusBadgeVariant(tx.status)}
+                              >
+                                {tx.status.replace("_", " ")}
+                              </Badge>
+                            </td>
+                            <td
+                              className={cn(
+                                "px-4 py-3 text-right font-semibold tabular-nums whitespace-nowrap",
+                                tx.direction === "in"
+                                  ? "text-[var(--money-in-text)]"
+                                  : "text-[var(--money-out-text)]",
+                              )}
+                            >
+                              <Link href={`/money/${tx.id}`}>
+                                {tx.direction === "in" ? "+" : "-"}
+                                {formatCurrency(tx.amount)}
+                              </Link>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </Card>
+
+                {/* Mobile Cards */}
+                <div className="space-y-2.5 md:hidden">
+                  {filteredTx.map((tx) => (
+                    <Link
+                      key={tx.id}
+                      href={`/money/${tx.id}`}
+                      className="block"
+                    >
+                      <Card className="p-4 active:bg-[var(--surface-subtle)]">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="truncate text-sm font-semibold text-[var(--foreground)]">
+                              {tx.purpose}
+                            </div>
+                            <div className="mt-0.5 text-xs text-[var(--muted-foreground)]">
+                              {tx.personName ?? "Unlinked"} ·{" "}
+                              {tx.workspaceName}
+                            </div>
+                          </div>
+                          <span
+                            className={cn(
+                              "shrink-0 text-sm font-semibold tabular-nums",
+                              tx.direction === "in"
+                                ? "text-[var(--money-in-text)]"
+                                : "text-[var(--money-out-text)]",
+                            )}
+                          >
+                            {tx.direction === "in" ? "+" : "-"}
+                            {formatCurrency(tx.amount)}
+                          </span>
+                        </div>
+                        <div className="mt-2.5 flex items-center justify-between border-t border-[var(--border)] pt-2 text-[11px] text-[var(--muted-foreground)]">
+                          <span>
+                            {formatShortDate(tx.transactionDate)} ·{" "}
+                            {tx.paymentMethod.replace("_", " ").toUpperCase()}
+                          </span>
+                          <Badge
+                            variant={getTransactionStatusBadgeVariant(tx.status)}
+                          >
+                            {tx.status.replace("_", " ")}
+                          </Badge>
+                        </div>
+                      </Card>
+                    </Link>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        <TabsContent value="receivables">
+          <ObligationsPanel
+            title="Receivables"
+            direction="receivable"
+            items={receivables}
+            onAdd={() => openObModal("receivable")}
+            onRecordInstallment={(ob) => openTxModal("in", ob)}
+          />
+        </TabsContent>
+
+        <TabsContent value="payables">
+          <ObligationsPanel
+            title="Payables"
+            direction="payable"
+            items={payables}
+            onAdd={() => openObModal("payable")}
+            onRecordInstallment={(ob) => openTxModal("out", ob)}
+          />
+        </TabsContent>
+      </Tabs>
+
+      {/* Record Money In / Out Modal */}
+      {txModalOpen && (
+        <RecordTransactionModal
+          open={txModalOpen}
+          onClose={() => setTxModalOpen(false)}
+          initialDirection={direction}
+          prefillObligation={prefillObligation}
+          workspaces={workspaces}
+          activeWorkspace={activeWorkspace}
+          r2Configured={r2Configured}
+          people={people}
+          projects={projects}
+          obligations={obligations}
+          upiAccounts={upiAccounts}
+        />
+      )}
+
+      {/* Create Receivable / Payable Obligation Modal */}
+      <Dialog open={obModalOpen} onOpenChange={setObModalOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader className="border-b border-[var(--border)] pb-3">
+            <DialogTitle>
+              Add {obDirection === "receivable" ? "Receivable" : "Payable"}
+            </DialogTitle>
+            <DialogDescription>
+              Track an expected amount and record partial installments against
+              it.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleSaveObligation} className="space-y-3.5 p-5 pt-4">
+            <WorkspaceDestinationField
+              id="money-ob-workspace"
+              label="Workspace *"
+              value={obWorkspaceId}
+              onChange={(id) => {
+                setObWorkspaceId(id);
+                setObPersonId("");
+              }}
+            />
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
+                Title *
+              </label>
+              <Input
+                required
+                value={obTitle}
+                onChange={(e) => setObTitle(e.target.value)}
+                placeholder="e.g. Plot #14 balance or Steel supplier bill"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
+                  Expected Amount (₹) *
+                </label>
+                <Input
+                  type="number"
+                  min="1"
+                  step="0.01"
+                  required
+                  value={obAmount}
+                  onChange={(e) => setObAmount(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
+                  Due Date
+                </label>
+                <Input
+                  type="date"
+                  value={obDueDate}
+                  onChange={(e) => setObDueDate(e.target.value)}
+                />
+              </div>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
+                Person (optional)
+              </label>
+              <select
+                value={obPersonId}
+                onChange={(e) => setObPersonId(e.target.value)}
+                className={SELECT_CONTROL_CLASS}
+                disabled={!obWorkspaceId}
+              >
+                <option value="">None</option>
+                {obWorkspacePeople.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.fullName}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <Textarea
+              rows={2}
+              placeholder="Notes"
+              value={obNotes}
+              onChange={(e) => setObNotes(e.target.value)}
+            />
+            {obError && (
+              <p className="rounded-[12px] border border-[var(--money-out-border)] bg-[var(--money-out-bg)] px-3 py-2 text-xs text-[var(--money-out-text)]">
+                {obError}
+              </p>
+            )}
+            <div className="flex justify-end gap-2 border-t border-[var(--border)] pt-3">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setObModalOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" size="sm" disabled={savingOb}>
+                {savingOb && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                Save
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+function ObligationsPanel({
+  title,
+  direction,
+  items,
+  onAdd,
+  onRecordInstallment,
+}: {
+  title: string;
+  direction: "receivable" | "payable";
+  items: ObligationRecord[];
+  onAdd: () => void;
+  onRecordInstallment: (ob: ObligationRecord) => void;
+}) {
+  const isReceivable = direction === "receivable";
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between">
+        <h2 className="text-sm font-semibold text-[var(--foreground)]">{title}</h2>
+        <Button size="sm" variant="outline" onClick={onAdd}>
+          <Plus className="h-3.5 w-3.5" />
+          Add {isReceivable ? "Receivable" : "Payable"}
+        </Button>
+      </div>
+
+      {items.length === 0 ? (
+        <EmptyState
+          icon={<ArrowRight className="h-5 w-5" />}
+          title={`No ${title.toLowerCase()} recorded`}
+          description="Create an obligation to track expected amounts, due dates, and partial installments."
+          actionLabel={`Add ${isReceivable ? "Receivable" : "Payable"}`}
+          onAction={onAdd}
+        />
+      ) : (
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          {items.map((ob) => (
+            <Card key={ob.id} className="p-4 space-y-3">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="truncate text-sm font-semibold text-[var(--foreground)]">
+                    {ob.title}
+                  </div>
+                  <div className="text-xs text-[var(--muted-foreground)]">
+                    {ob.personName ?? ob.workspaceName}
+                    {ob.dueDate ? ` · Due ${ob.dueDate}` : ""}
+                  </div>
+                </div>
+                <Badge variant={getObligationStatusBadgeVariant(ob.status)}>
+                  {ob.status}
+                </Badge>
+              </div>
+
+              <div
+                className={cn(
+                  "grid grid-cols-3 gap-2 rounded-xl border p-2.5 text-xs tabular-nums",
+                  isReceivable
+                    ? "border-[var(--receivable-border)] bg-[var(--receivable-bg)]/55"
+                    : "border-[var(--payable-border)] bg-[var(--payable-bg)]/55",
+                )}
+              >
+                <div>
+                  <div className="text-[10px] text-[var(--muted-foreground)]">Original</div>
+                  <div className="font-semibold text-[var(--foreground)]">
+                    {formatCurrency(ob.expectedAmount)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-[var(--muted-foreground)]">Settled</div>
+                  <div className="font-semibold text-[var(--money-in-text)]">
+                    {formatCurrency(ob.settledAmount)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-[var(--muted-foreground)]">Remaining</div>
+                  <div
+                    className={cn(
+                      "font-semibold",
+                      isReceivable
+                        ? "text-[var(--receivable-text)]"
+                        : "text-[var(--payable-text)]",
+                    )}
+                  >
+                    {formatCurrency(ob.remainingAmount)}
+                  </div>
+                </div>
+              </div>
+
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-subtle)]">
+                <div
+                  className="h-full rounded-full bg-[var(--money-in-accent)] transition-all"
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      ob.expectedAmount > 0
+                        ? Math.round((ob.settledAmount / ob.expectedAmount) * 100)
+                        : 0,
+                    )}%`,
+                  }}
+                />
+              </div>
+
+              {ob.status !== "settled" && ob.status !== "cancelled" && (
+                <div className="flex justify-end">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => onRecordInstallment(ob)}
+                  >
+                    Record Installment
+                  </Button>
+                </div>
+              )}
+            </Card>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+

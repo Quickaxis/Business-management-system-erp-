@@ -30,8 +30,28 @@ yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
 
-# env files (can opt-in for committing if needed)
+# env files (exclude all .env files and secrets from Git)
 .env*
+*.key
+*.p12
+*.pfx
+*.jwk
+*.secret
+
+# supabase cli local temp & branch state
+/supabase/.temp/
+/supabase/.branches/
+
+# private database backups & logical dumps
+/backups/
+/*-backups/
+/BusinessOS-Backups/
+*.dump
+*.bak
+pre*-schema.sql
+pre*-roles.sql
+pre*-data.sql
+backup-manifest.txt
 
 # vercel
 .vercel

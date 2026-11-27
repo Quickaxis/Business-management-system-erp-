@@ -1,0 +1,1465 @@
+"use client";
+
+import * as React from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import {
+  ArrowDownLeft,
+  ArrowLeft,
+  ArrowUpRight,
+  Building2,
+  Download,
+  Edit3,
+  Link2,
+  Loader2,
+  Lock,
+  Mail,
+  MapPin,
+  MessageCircle,
+  Phone,
+  Plus,
+  QrCode,
+  StickyNote,
+} from "lucide-react";
+import { useWorkspace } from "@/context/workspace-context";
+import { WorkspaceDestinationField } from "@/components/workspace/workspace-destination-field";
+import { uploadDocumentToR2Client } from "@/lib/r2/upload-proof-client";
+import { Badge } from "@/components/ui/badge";
+import { Button, buttonVariants } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  addPersonUpiAction,
+  createNoteAction,
+  linkPersonToWorkspaceAction,
+  recordTransactionAction,
+  updatePersonAction,
+  updatePersonUpiAction,
+} from "@/lib/actions/business-actions";
+import { formatCurrency } from "@/lib/format";
+import {
+  getTransactionStatusBadgeVariant,
+  SELECT_CONTROL_CLASS,
+} from "@/lib/theme/palette";
+import { cn } from "@/lib/utils";
+import {
+  PAYMENT_METHODS,
+  PERSON_ROLES,
+} from "@/lib/validation/business-schemas";
+import type {
+  DocumentMetadataRecord,
+  LeadRecord,
+  NoteRecord,
+  ObligationRecord,
+  PaymentMethod,
+  PersonRecord,
+  PersonRole,
+  PersonUpiRecord,
+  PersonWorkspaceFinancialBreakdown,
+  TransactionRecord,
+} from "@/types/workspace";
+
+const ROLE_LABELS: Record<PersonRole, string> = {
+  customer: "Customer",
+  vendor: "Vendor",
+  contractor: "Contractor",
+  employee: "Employee",
+  supplier: "Supplier",
+  property_owner: "Property Owner",
+  broker: "Broker",
+  labour: "Labour",
+  business_partner: "Partner",
+  other: "Other",
+};
+
+function whatsappHref(phone: string | null): string | null {
+  if (!phone) return null;
+  const digits = phone.replace(/\D+/g, "");
+  if (!digits) return null;
+  const withCountry = digits.length === 10 ? `91${digits}` : digits;
+  return `https://wa.me/${withCountry}`;
+}
+
+function formatDate(iso: string | null): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  return new Intl.DateTimeFormat("en-IN", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  }).format(d);
+}
+
+export function PersonDetailView({
+  person,
+  transactions,
+  obligations,
+  leads,
+  upiAccounts,
+  notes,
+  documents,
+  workspaceBreakdown,
+}: {
+  person: PersonRecord;
+  transactions: TransactionRecord[];
+  obligations: ObligationRecord[];
+  leads: LeadRecord[];
+  upiAccounts: PersonUpiRecord[];
+  notes: NoteRecord[];
+  documents: DocumentMetadataRecord[];
+  workspaceBreakdown: PersonWorkspaceFinancialBreakdown[];
+}) {
+  const router = useRouter();
+  const { workspaces, activeWorkspace, r2Configured } = useWorkspace();
+  const waUrl = whatsappHref(person.mobile);
+
+  // Payment History filters
+  const [txWorkspaceFilter, setTxWorkspaceFilter] = React.useState("all");
+  const [txFromDate, setTxFromDate] = React.useState("");
+  const [txToDate, setTxToDate] = React.useState("");
+
+  // Manage Associations modal
+  const [assocOpen, setAssocOpen] = React.useState(false);
+  const [assocWorkspaceId, setAssocWorkspaceId] = React.useState(
+    person.workspaceId,
+  );
+  const [assocRoles, setAssocRoles] = React.useState<PersonRole[]>([]);
+  const [assocNotes, setAssocNotes] = React.useState("");
+  const [assocIsActive, setAssocIsActive] = React.useState(true);
+  const [assocSaving, setAssocSaving] = React.useState(false);
+  const [assocError, setAssocError] = React.useState<string | null>(null);
+
+  // Edit UPI state
+  const [editingUpi, setEditingUpi] = React.useState<PersonUpiRecord | null>(
+    null,
+  );
+  const [upiDisplayName, setUpiDisplayName] = React.useState("");
+  const [upiActive, setUpiActive] = React.useState(true);
+
+  // Payment modal
+  const [payOpen, setPayOpen] = React.useState(false);
+  const [payWorkspaceId, setPayWorkspaceId] = React.useState(() =>
+    activeWorkspace.kind === "consolidated"
+      ? (person.associations.find((a) => a.isActive)?.workspaceId ?? "")
+      : activeWorkspace.id,
+  );
+  const [payDirection, setPayDirection] = React.useState<"in" | "out">("out");
+  const [amount, setAmount] = React.useState("");
+  const [purpose, setPurpose] = React.useState("");
+  const [category, setCategory] = React.useState("General");
+  const [method, setMethod] = React.useState<PaymentMethod>("upi");
+  const [refNumber, setRefNumber] = React.useState("");
+  const [txDate, setTxDate] = React.useState(() =>
+    new Date().toISOString().slice(0, 10),
+  );
+  const [payNotes, setPayNotes] = React.useState("");
+  const [proofFile, setProofFile] = React.useState<File | null>(null);
+  const [paySaving, setPaySaving] = React.useState(false);
+  const [payError, setPayError] = React.useState<string | null>(null);
+
+  // Edit person modal
+  const [editOpen, setEditOpen] = React.useState(false);
+  const [fullName, setFullName] = React.useState(person.fullName);
+  const [mobile, setMobile] = React.useState(person.mobile ?? "");
+  const [altPhone, setAltPhone] = React.useState(person.alternatePhone ?? "");
+  const [email, setEmail] = React.useState(person.email ?? "");
+  const [city, setCity] = React.useState(person.city ?? "");
+  const [address, setAddress] = React.useState(person.address ?? "");
+  const [personNotes, setPersonNotes] = React.useState(person.notes ?? "");
+  const [roles, setRoles] = React.useState<PersonRole[]>(person.roles);
+  const [editSaving, setEditSaving] = React.useState(false);
+  const [editError, setEditError] = React.useState<string | null>(null);
+
+  // Note inline form
+  const [noteOpen, setNoteOpen] = React.useState(false);
+  const [noteContent, setNoteContent] = React.useState("");
+  const [noteSaving, setNoteSaving] = React.useState(false);
+
+  // UPI modal
+  const [upiOpen, setUpiOpen] = React.useState(false);
+  const [upiId, setUpiId] = React.useState("");
+  const [upiLabel, setUpiLabel] = React.useState("");
+  const [upiDefault, setUpiDefault] = React.useState(upiAccounts.length === 0);
+  const [upiSaving, setUpiSaving] = React.useState(false);
+  const [upiError, setUpiError] = React.useState<string | null>(null);
+
+  async function handleSavePayment(e: React.FormEvent) {
+    e.preventDefault();
+    if (paySaving) return;
+    if (!payWorkspaceId) {
+      setPayError("Choose a company or Personal workspace before recording.");
+      return;
+    }
+    setPaySaving(true);
+    setPayError(null);
+    const res = await recordTransactionAction({
+      workspaceId: payWorkspaceId,
+      direction: payDirection,
+      amount: Number(amount),
+      transactionDate: txDate,
+      purpose,
+      category,
+      paymentMethod: method,
+      referenceNumber: refNumber,
+      status: proofFile && r2Configured ? "proof_attached" : "recorded",
+      notes: payNotes,
+      personId: person.id,
+    });
+    if (res.status === "error") {
+      setPaySaving(false);
+      setPayError(res.message ?? "Unable to save payment.");
+      return;
+    }
+    if (proofFile && r2Configured && res.data?.id) {
+      const up = await uploadDocumentToR2Client({
+        workspaceId: payWorkspaceId,
+        category: "payment_proofs",
+        title: `Proof: ${purpose}`,
+        file: proofFile,
+        personId: person.id,
+        transactionId: res.data.id,
+      });
+      if (!up.ok) {
+        setPaySaving(false);
+        setPayError(`Payment saved, but proof upload failed: ${up.error}`);
+        router.refresh();
+        return;
+      }
+    }
+    setPaySaving(false);
+    setAmount("");
+    setPurpose("");
+    setRefNumber("");
+    setPayNotes("");
+    setProofFile(null);
+    setPayOpen(false);
+    router.refresh();
+  }
+
+  async function handleDownloadDoc(docId: string) {
+    const res = await fetch("/api/documents/download-url", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ documentId: docId }),
+    });
+    const data = await res.json();
+    if (res.ok && data.downloadUrl) {
+      window.open(data.downloadUrl, "_blank", "noopener,noreferrer");
+    }
+  }
+
+  async function handleUpdatePerson(e: React.FormEvent) {
+    e.preventDefault();
+    setEditSaving(true);
+    setEditError(null);
+    const res = await updatePersonAction({
+      personId: person.id,
+      workspaceId: person.workspaceId,
+      fullName,
+      mobile,
+      alternatePhone: altPhone,
+      email,
+      roles,
+      city,
+      address,
+      notes: personNotes,
+      tags: person.tags,
+    });
+    setEditSaving(false);
+    if (res.status === "error") {
+      setEditError(res.message ?? "Unable to update contact.");
+      return;
+    }
+    setEditOpen(false);
+    router.refresh();
+  }
+
+  async function handleAddNote(e: React.FormEvent) {
+    e.preventDefault();
+    if (!noteContent.trim()) return;
+    setNoteSaving(true);
+    await createNoteAction({
+      workspaceId: person.workspaceId,
+      content: noteContent,
+      personId: person.id,
+    });
+    setNoteSaving(false);
+    setNoteContent("");
+    setNoteOpen(false);
+    router.refresh();
+  }
+
+  async function handleAddUpi(e: React.FormEvent) {
+    e.preventDefault();
+    if (upiSaving) return;
+    setUpiSaving(true);
+    setUpiError(null);
+    const res = editingUpi
+      ? await updatePersonUpiAction({
+          upiAccountId: editingUpi.id,
+          workspaceId: editingUpi.workspaceId,
+          personId: person.id,
+          upiId,
+          displayName: upiDisplayName,
+          label: upiLabel,
+          isDefault: upiDefault,
+          isActive: upiActive,
+        })
+      : await addPersonUpiAction({
+          workspaceId: person.workspaceId,
+          personId: person.id,
+          upiId,
+          displayName: upiDisplayName,
+          label: upiLabel,
+          isDefault: upiDefault,
+          isActive: true,
+        });
+    setUpiSaving(false);
+    if (res.status === "error") {
+      setUpiError(res.message ?? "Unable to save UPI ID.");
+      return;
+    }
+    setEditingUpi(null);
+    setUpiId("");
+    setUpiDisplayName("");
+    setUpiLabel("");
+    setUpiDefault(false);
+    setUpiActive(true);
+    setUpiOpen(false);
+    router.refresh();
+  }
+
+  async function handleSaveAssociation(e: React.FormEvent) {
+    e.preventDefault();
+    if (assocSaving || !assocWorkspaceId) return;
+    setAssocSaving(true);
+    setAssocError(null);
+    const res = await linkPersonToWorkspaceAction({
+      personId: person.id,
+      workspaceId: assocWorkspaceId,
+      roles: assocRoles,
+      companyNotes: assocNotes,
+      isActive: assocIsActive,
+    });
+    setAssocSaving(false);
+    if (res.status === "error") {
+      setAssocError(res.message ?? "Unable to save company association.");
+      return;
+    }
+    setAssocOpen(false);
+    router.refresh();
+  }
+
+  async function handleQuickToggleUpiDefault(u: PersonUpiRecord) {
+    await updatePersonUpiAction({
+      upiAccountId: u.id,
+      workspaceId: u.workspaceId,
+      personId: person.id,
+      upiId: u.upiId,
+      displayName: u.displayName ?? "",
+      label: u.label ?? "",
+      isDefault: true,
+      isActive: true,
+    });
+    router.refresh();
+  }
+
+  async function handleQuickToggleUpiActive(u: PersonUpiRecord) {
+    await updatePersonUpiAction({
+      upiAccountId: u.id,
+      workspaceId: u.workspaceId,
+      personId: person.id,
+      upiId: u.upiId,
+      displayName: u.displayName ?? "",
+      label: u.label ?? "",
+      isDefault: u.isActive ? false : u.isDefault,
+      isActive: !u.isActive,
+    });
+    router.refresh();
+  }
+
+  const filteredTransactions = React.useMemo(() => {
+    return transactions.filter((tx) => {
+      if (txWorkspaceFilter !== "all" && tx.workspaceId !== txWorkspaceFilter) {
+        return false;
+      }
+      const txDay = tx.transactionDate.slice(0, 10);
+      if (txFromDate && txDay < txFromDate) return false;
+      if (txToDate && txDay > txToDate) return false;
+      return true;
+    });
+  }, [transactions, txWorkspaceFilter, txFromDate, txToDate]);
+
+  const selectableWorkspaces = React.useMemo(
+    () => workspaces.filter((w) => w.kind !== "consolidated"),
+    [workspaces],
+  );
+
+  const netAmount = person.totalReceived - person.totalPaid;
+
+  return (
+    <div className="space-y-5">
+      {/* Breadcrumb & Actions */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <Link
+            href="/people"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--muted-foreground)] transition-colors hover:text-[var(--foreground)]"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            People Directory
+          </Link>
+          <div className="mt-1.5 flex flex-wrap items-center gap-2">
+            <h1 className="text-xl sm:text-2xl font-semibold tracking-[-0.02em] text-[var(--foreground)]">
+              {person.fullName}
+            </h1>
+            {(person.associations.length > 0
+              ? person.associations
+              : [{ workspaceId: person.workspaceId, workspaceName: person.workspaceName }]
+            ).map((a) => (
+              <Badge key={a.workspaceId} variant="outline">
+                {a.workspaceName}
+              </Badge>
+            ))}
+            {person.roles.map((r) => (
+              <Badge key={r} variant="pink">
+                {ROLE_LABELS[r]}
+              </Badge>
+            ))}
+          </div>
+          {(person.businessName || person.gstin) && (
+            <p className="mt-1 text-xs text-[var(--muted-foreground)]">
+              {[person.businessName, person.gstin ? `GSTIN: ${person.gstin}` : null]
+                .filter(Boolean)
+                .join(" · ")}
+            </p>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {person.mobile && (
+            <a
+              href={`tel:${person.mobile}`}
+              className={buttonVariants({ variant: "outline", size: "sm" })}
+            >
+              <Phone className="h-3.5 w-3.5" />
+              Call
+            </a>
+          )}
+          {waUrl && (
+            <a
+              href={waUrl}
+              target="_blank"
+              rel="noreferrer"
+              className={buttonVariants({ variant: "outline", size: "sm" })}
+            >
+              <MessageCircle className="h-3.5 w-3.5 text-[var(--money-in-accent)]" />
+              WhatsApp
+            </a>
+          )}
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setNoteOpen(true)}
+          >
+            <StickyNote className="h-3.5 w-3.5" />
+            Add Note
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              const firstAssoc = person.associations[0];
+              setAssocWorkspaceId(firstAssoc?.workspaceId ?? person.workspaceId);
+              setAssocRoles(firstAssoc?.roles ?? person.roles);
+              setAssocNotes(firstAssoc?.companyNotes ?? "");
+              setAssocIsActive(firstAssoc?.isActive ?? true);
+              setAssocError(null);
+              setAssocOpen(true);
+            }}
+          >
+            <Link2 className="h-3.5 w-3.5" />
+            Companies
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setEditOpen(true)}
+          >
+            <Edit3 className="h-3.5 w-3.5" />
+            Edit
+          </Button>
+          <Button
+            size="sm"
+            onClick={() => {
+              setPayDirection("out");
+              setPayError(null);
+              setPayOpen(true);
+            }}
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Add Payment
+          </Button>
+        </div>
+      </div>
+
+      {/* Financial Summary Strip */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <Card tone="sage" className="p-4">
+          <div className="text-xs font-medium text-[var(--money-in-text)]/80">
+            Actual Received
+          </div>
+          <div className="mt-1.5 text-lg font-semibold tabular-nums text-[var(--money-in-text)]">
+            {formatCurrency(person.totalReceived)}
+          </div>
+          {person.pendingReceived > 0 && (
+            <div className="mt-1 text-[11px] font-medium text-[var(--pending-text)] tabular-nums">
+              Pending in: {formatCurrency(person.pendingReceived)}
+            </div>
+          )}
+        </Card>
+        <Card tone="coral" className="p-4">
+          <div className="text-xs font-medium text-[var(--money-out-text)]/80">
+            Actual Paid
+          </div>
+          <div className="mt-1.5 text-lg font-semibold tabular-nums text-[var(--money-out-text)]">
+            {formatCurrency(person.totalPaid)}
+          </div>
+          {person.pendingPaid > 0 && (
+            <div className="mt-1 text-[11px] font-medium text-[var(--pending-text)] tabular-nums">
+              Pending out: {formatCurrency(person.pendingPaid)}
+            </div>
+          )}
+        </Card>
+        <Card tone="blue" className="p-4">
+          <div className="text-xs font-medium text-[var(--net-text)]/80">
+            Net Cash Flow
+          </div>
+          <div className="mt-1.5 text-lg font-semibold tabular-nums text-[var(--net-text)]">
+            {formatCurrency(netAmount)}
+          </div>
+        </Card>
+        <Card tone="pink" className="p-4">
+          <div className="text-xs font-medium text-[#6E2E4E]/80">
+            Last Settled Payment
+          </div>
+          <div className="mt-1.5 text-sm font-semibold text-[#6E2E4E]">
+            {formatDate(person.lastTransactionAt)}
+          </div>
+        </Card>
+      </div>
+
+      {/* Company-wise & Personal Breakdown */}
+      {workspaceBreakdown.length > 0 && (
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between border-b border-[var(--border)] pb-3">
+            <div>
+              <CardTitle>Company-wise & Personal Breakdown</CardTitle>
+              <CardDescription>
+                Completed cash flow by workspace (excludes pending & cancelled)
+              </CardDescription>
+            </div>
+          </CardHeader>
+          <CardContent className="pt-4">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {workspaceBreakdown.map((wb) => (
+                <div
+                  key={wb.workspaceId}
+                  className="rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)]/55 p-3 text-xs space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 font-semibold text-[var(--foreground)]">
+                      {wb.workspaceKind === "personal" ? (
+                        <Lock className="h-3.5 w-3.5 text-[var(--net-accent)]" />
+                      ) : (
+                        <Building2 className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+                      )}
+                      {wb.workspaceName}
+                    </span>
+                    <Badge variant="neutral">{wb.txCount} tx</Badge>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 tabular-nums">
+                    <div>
+                      <div className="text-[10px] text-[var(--muted-foreground)]">
+                        Received
+                      </div>
+                      <div className="font-semibold text-[var(--money-in-text)]">
+                        {formatCurrency(wb.totalReceived)}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-[var(--muted-foreground)]">
+                        Paid
+                      </div>
+                      <div className="font-semibold text-[var(--money-out-text)]">
+                        {formatCurrency(wb.totalPaid)}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Contact Info & UPI Details */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        <Card>
+          <CardHeader className="border-b border-[var(--border)] pb-3">
+            <CardTitle>Contact Details</CardTitle>
+          </CardHeader>
+          <CardContent className="pt-4 space-y-2.5 text-xs">
+            <div className="flex items-center gap-2 text-[var(--foreground)]">
+              <Phone className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+              <span className="tabular-nums">
+                {person.mobile ?? "No primary mobile"}
+              </span>
+            </div>
+            {person.alternatePhone && (
+              <div className="flex items-center gap-2 text-[var(--foreground)]">
+                <Phone className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+                <span className="tabular-nums">
+                  Alt: {person.alternatePhone}
+                </span>
+              </div>
+            )}
+            {person.email && (
+              <div className="flex items-center gap-2 text-[var(--foreground)]">
+                <Mail className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+                <span>{person.email}</span>
+              </div>
+            )}
+            {(person.city || person.address) && (
+              <div className="flex items-start gap-2 text-[var(--foreground)]">
+                <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--muted-foreground)]" />
+                <span>
+                  {[person.address, person.city].filter(Boolean).join(", ")}
+                </span>
+              </div>
+            )}
+            {person.notes && (
+              <div className="mt-2 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-2.5 text-[var(--foreground)] leading-relaxed">
+                {person.notes}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        {/* UPI Accounts */}
+        <Card className="lg:col-span-2">
+          <CardHeader className="flex flex-row items-center justify-between border-b border-[var(--border)] pb-3">
+            <div>
+              <CardTitle>UPI & Payment Destinations</CardTitle>
+              <CardDescription>
+                Manually recorded UPI IDs (QR uploads require R2 storage).
+              </CardDescription>
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setEditingUpi(null);
+                setUpiId("");
+                setUpiDisplayName("");
+                setUpiLabel("");
+                setUpiDefault(upiAccounts.length === 0);
+                setUpiActive(true);
+                setUpiError(null);
+                setUpiOpen(true);
+              }}
+            >
+              <QrCode className="h-3.5 w-3.5" />
+              Add UPI ID
+            </Button>
+          </CardHeader>
+          <CardContent className="pt-4">
+            {upiAccounts.length === 0 ? (
+              <p className="py-4 text-center text-xs text-[var(--muted-foreground)]">
+                No UPI IDs saved for {person.fullName} yet.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {upiAccounts.map((u) => (
+                  <div
+                    key={u.id}
+                    className={cn(
+                      "flex flex-col justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)]/55 px-3 py-2.5 text-xs",
+                      !u.isActive && "opacity-60",
+                    )}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="truncate font-mono font-medium text-[var(--foreground)]">
+                          {u.upiId}
+                        </div>
+                        <div className="text-[11px] text-[var(--muted-foreground)]">
+                          {[u.displayName, u.label ?? "UPI"]
+                            .filter(Boolean)
+                            .join(" · ")}{" "}
+                          · Added {formatDate(u.createdAt)}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        {u.isDefault && <Badge variant="info">Default</Badge>}
+                        {!u.isActive && <Badge variant="neutral">Inactive</Badge>}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border)]/60 pt-2 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingUpi(u);
+                          setUpiId(u.upiId);
+                          setUpiDisplayName(u.displayName ?? "");
+                          setUpiLabel(u.label ?? "");
+                          setUpiDefault(u.isDefault);
+                          setUpiActive(u.isActive);
+                          setUpiError(null);
+                          setUpiOpen(true);
+                        }}
+                        className="font-medium text-[var(--foreground)] hover:underline cursor-pointer"
+                      >
+                        Edit
+                      </button>
+                      {!u.isDefault && u.isActive && (
+                        <button
+                          type="button"
+                          onClick={() => handleQuickToggleUpiDefault(u)}
+                          className="font-medium text-[var(--net-text)] hover:underline cursor-pointer"
+                        >
+                          Set default
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleQuickToggleUpiActive(u)}
+                        className="font-medium text-[var(--muted-foreground)] hover:underline cursor-pointer"
+                      >
+                        {u.isActive ? "Deactivate" : "Reactivate"}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Payment History */}
+      <Card>
+        <CardHeader className="flex flex-col gap-3 border-b border-[var(--border)] pb-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <CardTitle>Payment History</CardTitle>
+            <CardDescription>
+              Filterable across {person.fullName}&apos;s associated workspaces
+            </CardDescription>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Filter by workspace"
+              value={txWorkspaceFilter}
+              onChange={(e) => setTxWorkspaceFilter(e.target.value)}
+              className={cn(SELECT_CONTROL_CLASS, "w-40")}
+            >
+              <option value="all">All workspaces</option>
+              {workspaceBreakdown.map((wb) => (
+                <option key={wb.workspaceId} value={wb.workspaceId}>
+                  {wb.workspaceName}
+                </option>
+              ))}
+            </select>
+            <Input
+              type="date"
+              aria-label="From date"
+              value={txFromDate}
+              onChange={(e) => setTxFromDate(e.target.value)}
+              className="w-36"
+            />
+            <Input
+              type="date"
+              aria-label="To date"
+              value={txToDate}
+              onChange={(e) => setTxToDate(e.target.value)}
+              className="w-36"
+            />
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setPayDirection("in");
+                setPayOpen(true);
+              }}
+            >
+              <ArrowDownLeft className="h-3.5 w-3.5 text-[var(--money-in-accent)]" />
+              Money In
+            </Button>
+            <Button
+              size="sm"
+              onClick={() => {
+                setPayDirection("out");
+                setPayOpen(true);
+              }}
+            >
+              <ArrowUpRight className="h-3.5 w-3.5" />
+              Money Out
+            </Button>
+          </div>
+        </CardHeader>
+        <CardContent className="pt-3 divide-y divide-[var(--border)]">
+          {filteredTransactions.length === 0 ? (
+            <p className="py-6 text-center text-xs text-[var(--muted-foreground)]">
+              No payments match the selected filters for {person.fullName}.
+            </p>
+          ) : (
+            filteredTransactions.map((tx) => (
+              <Link
+                key={tx.id}
+                href={`/money/${tx.id}`}
+                className="flex items-center justify-between gap-3 rounded-xl px-2 -mx-2 py-3 transition-colors hover:bg-[var(--surface-subtle)]"
+              >
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="truncate text-xs font-semibold text-[var(--foreground)]">
+                      {tx.purpose}
+                    </span>
+                    <Badge variant="neutral">{tx.workspaceName}</Badge>
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-[var(--muted-foreground)]">
+                    {formatDate(tx.transactionDate)} ·{" "}
+                    {tx.paymentMethod.replace("_", " ").toUpperCase()} ·{" "}
+                    {tx.category}
+                    {tx.projectName ? ` · ${tx.projectName}` : ""}
+                  </div>
+                </div>
+                <div className="shrink-0 text-right">
+                  <div
+                    className={cn(
+                      "text-xs font-semibold tabular-nums",
+                      tx.direction === "in"
+                        ? "text-[var(--money-in-text)]"
+                        : "text-[var(--money-out-text)]",
+                    )}
+                  >
+                    {tx.direction === "in" ? "+" : "-"}
+                    {formatCurrency(tx.amount)}
+                  </div>
+                  <Badge
+                    variant={getTransactionStatusBadgeVariant(tx.status)}
+                    className="mt-0.5 text-[10px]"
+                  >
+                    {tx.status.replace("_", " ")}
+                  </Badge>
+                </div>
+              </Link>
+            ))
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Notes, Obligations, Leads & Documents */}
+      {(notes.length > 0 ||
+        obligations.length > 0 ||
+        leads.length > 0 ||
+        documents.length > 0) && (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          {notes.length > 0 && (
+            <Card>
+              <CardHeader className="border-b border-[var(--border)] pb-3">
+                <CardTitle>Notes</CardTitle>
+              </CardHeader>
+              <CardContent className="pt-3 space-y-2.5">
+                {notes.map((n) => (
+                  <div
+                    key={n.id}
+                    className="rounded-xl border border-[#F4C39B] bg-[#FCE6D2]/40 p-3 text-xs"
+                  >
+                    {n.title && (
+                      <div className="font-semibold text-[var(--foreground)]">
+                        {n.title}
+                      </div>
+                    )}
+                    <p className="mt-1 text-[var(--foreground)] whitespace-pre-wrap">
+                      {n.content}
+                    </p>
+                    <div className="mt-1.5 text-[10px] text-[var(--muted-foreground)]">
+                      {formatDate(n.createdAt)}
+                    </div>
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+          )}
+
+          {(leads.length > 0 || documents.length > 0 || obligations.length > 0) && (
+            <Card>
+              <CardHeader className="border-b border-[var(--border)] pb-3">
+                <CardTitle>Linked Records</CardTitle>
+              </CardHeader>
+              <CardContent className="pt-3 space-y-2 text-xs">
+                {obligations.map((ob) => (
+                  <div
+                    key={ob.id}
+                    className="flex items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)]/50 p-2.5"
+                  >
+                    <span className="font-medium text-[var(--foreground)]">{ob.title}</span>
+                    <Badge variant="warning">
+                      Remaining: {formatCurrency(ob.remainingAmount)}
+                    </Badge>
+                  </div>
+                ))}
+                {leads.map((l) => (
+                  <Link
+                    key={l.id}
+                    href={`/leads/${l.id}`}
+                    className="flex items-center justify-between rounded-xl border border-[var(--border)] p-2.5 transition-colors hover:bg-[var(--surface-subtle)]"
+                  >
+                    <span className="font-medium text-[var(--foreground)]">Lead: {l.leadName}</span>
+                    <Badge variant="pink">{l.stage}</Badge>
+                  </Link>
+                ))}
+                {documents.map((d) => (
+                  <div
+                    key={d.id}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] p-2.5"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate font-medium text-[var(--foreground)]">
+                        {d.title}
+                      </div>
+                      <div className="text-[11px] text-[var(--muted-foreground)]">
+                        {d.category.replace("_", " ")}
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => handleDownloadDoc(d.id)}
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Open
+                    </Button>
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+          )}
+        </div>
+      )}
+
+      {/* Add Payment Modal */}
+      <Dialog open={payOpen} onOpenChange={setPayOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader className="border-b border-[var(--border)] pb-3">
+            <DialogTitle>
+              {payDirection === "in"
+                ? `Money In from ${person.fullName}`
+                : `Money Out to ${person.fullName}`}
+            </DialogTitle>
+            <DialogDescription>
+              Workspace: {person.workspaceName}
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleSavePayment} className="space-y-3.5 p-5 pt-4">
+            <WorkspaceDestinationField
+              id="person-detail-pay-workspace"
+              label="Workspace *"
+              value={payWorkspaceId}
+              onChange={setPayWorkspaceId}
+            />
+            <div className="grid grid-cols-2 gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant={payDirection === "out" ? "default" : "outline"}
+                onClick={() => setPayDirection("out")}
+              >
+                Money Out
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={payDirection === "in" ? "default" : "outline"}
+                onClick={() => setPayDirection("in")}
+              >
+                Money In
+              </Button>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
+                  Amount (₹) *
+                </label>
+                <Input
+                  type="number"
+                  min="1"
+                  step="0.01"
+                  required
+                  value={amount}
+                  onChange={(e) => setAmount(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
+                  Date *
+                </label>
+                <Input
+                  type="date"
+                  required
+                  value={txDate}
+                  onChange={(e) => setTxDate(e.target.value)}
+                />
+              </div>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
+                Purpose *
+              </label>
+              <Input
+                required
+                value={purpose}
+                onChange={(e) => setPurpose(e.target.value)}
+                placeholder="Reason for payment"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
+                  Method
+                </label>
+                <select
+                  value={method}
+                  onChange={(e) => setMethod(e.target.value as PaymentMethod)}
+                  className={SELECT_CONTROL_CLASS}
+                >
+                  {PAYMENT_METHODS.map((m) => (
+                    <option key={m} value={m}>
+                      {m.replace("_", " ").toUpperCase()}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
+                  Category
+                </label>
+                <Input
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value)}
+                />
+              </div>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
+                Reference (optional)
+              </label>
+              <Input
+                value={refNumber}
+                onChange={(e) => setRefNumber(e.target.value)}
+                placeholder="UTR / Cheque / Receipt #"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
+                Notes
+              </label>
+              <Textarea
+                rows={2}
+                value={payNotes}
+                onChange={(e) => setPayNotes(e.target.value)}
+              />
+            </div>
+            {r2Configured ? (
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
+                  Payment Proof (optional)
+                </label>
+                <input
+                  type="file"
+                  accept=".pdf,.jpg,.jpeg,.png,.webp,.heic"
+                  onChange={(e) => setProofFile(e.target.files?.[0] ?? null)}
+                  className="block w-full text-xs text-[var(--muted-foreground)] file:mr-2 file:rounded-[10px] file:border file:border-[var(--border)] file:bg-[var(--surface-subtle)] file:px-2.5 file:py-1.5 file:text-xs file:font-medium file:text-[var(--foreground)]"
+                />
+              </div>
+            ) : (
+              <p className="text-[11px] text-[var(--muted-foreground)]">
+                Optional receipt/proof attachment activates once Cloudflare R2 storage is configured.
+              </p>
+            )}
+            {payError && (
+              <p className="rounded-[12px] border border-[var(--money-out-border)] bg-[var(--money-out-bg)] px-3 py-2 text-xs text-[var(--money-out-text)]">
+                {payError}
+              </p>
+            )}
+            <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border)]">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setPayOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" size="sm" disabled={paySaving}>
+                {paySaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                Record Payment
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Edit Person Modal */}
+      <Dialog open={editOpen} onOpenChange={setEditOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader className="border-b border-[var(--border)] pb-3">
+            <DialogTitle>Edit Contact</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={handleUpdatePerson} className="space-y-3.5 p-5 pt-4">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
+                  Full name *
+                </label>
+                <Input
+                  required
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
+                  Mobile
+                </label>
+                <Input
+                  value={mobile}
+                  onChange={(e) => setMobile(e.target.value)}
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {PERSON_ROLES.map((r) => (
+                <button
+                  key={r}
+                  type="button"
+                  onClick={() =>
+                    setRoles((prev) =>
+                      prev.includes(r)
+                        ? prev.length > 1
+                          ? prev.filter((x) => x !== r)
+                          : prev
+                        : [...prev, r],
+                    )
+                  }
+                  className={cn(
+                    "rounded-[10px] border px-2 py-1 text-[11px] font-medium cursor-pointer transition-colors",
+                    roles.includes(r)
+                      ? "border-[#25231F] bg-[#25231F] text-[#FFFCF6]"
+                      : "border-[var(--border)] bg-[var(--surface)] text-[var(--muted-foreground)] hover:bg-[var(--surface-subtle)]",
+                  )}
+                >
+                  {ROLE_LABELS[r]}
+                </button>
+              ))}
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Input
+                placeholder="Alternate phone"
+                value={altPhone}
+                onChange={(e) => setAltPhone(e.target.value)}
+              />
+              <Input
+                placeholder="Email"
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+              />
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Input
+                placeholder="City"
+                value={city}
+                onChange={(e) => setCity(e.target.value)}
+              />
+              <Input
+                placeholder="Address"
+                value={address}
+                onChange={(e) => setAddress(e.target.value)}
+              />
+            </div>
+            <Textarea
+              rows={2}
+              placeholder="Notes"
+              value={personNotes}
+              onChange={(e) => setPersonNotes(e.target.value)}
+            />
+            {editError && (
+              <p className="rounded-[12px] border border-[var(--money-out-border)] bg-[var(--money-out-bg)] px-3 py-2 text-xs text-[var(--money-out-text)]">
+                {editError}
+              </p>
+            )}
+            <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border)]">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setEditOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" size="sm" disabled={editSaving}>
+                {editSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                Save
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Add Note Modal */}
+      <Dialog open={noteOpen} onOpenChange={setNoteOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader className="border-b border-[var(--border)] pb-3">
+            <DialogTitle>Add Note for {person.fullName}</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={handleAddNote} className="space-y-3.5 p-5 pt-4">
+            <Textarea
+              rows={4}
+              required
+              value={noteContent}
+              onChange={(e) => setNoteContent(e.target.value)}
+              placeholder="Write note..."
+              autoFocus
+            />
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setNoteOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" size="sm" disabled={noteSaving}>
+                {noteSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                Save Note
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Add / Edit UPI Modal */}
+      <Dialog open={upiOpen} onOpenChange={setUpiOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader className="border-b border-[var(--border)] pb-3">
+            <DialogTitle>{editingUpi ? "Edit UPI Account" : "Add UPI ID"}</DialogTitle>
+            <DialogDescription>
+              Store a UPI payment destination for {person.fullName}.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleAddUpi} className="space-y-3.5 p-5 pt-4">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
+                UPI ID *
+              </label>
+              <Input
+                required
+                value={upiId}
+                onChange={(e) => setUpiId(e.target.value)}
+                placeholder="name@bank"
+              />
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
+                  Display / Account Name
+                </label>
+                <Input
+                  value={upiDisplayName}
+                  onChange={(e) => setUpiDisplayName(e.target.value)}
+                  placeholder="e.g. Rajesh Traders"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
+                  Label
+                </label>
+                <Input
+                  value={upiLabel}
+                  onChange={(e) => setUpiLabel(e.target.value)}
+                  placeholder="e.g. Primary Business"
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-4">
+              <label className="flex items-center gap-2 text-xs text-[var(--foreground)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={upiDefault}
+                  onChange={(e) => setUpiDefault(e.target.checked)}
+                />
+                Set as default destination
+              </label>
+              {editingUpi && (
+                <label className="flex items-center gap-2 text-xs text-[var(--foreground)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={upiActive}
+                    onChange={(e) => setUpiActive(e.target.checked)}
+                  />
+                  Active
+                </label>
+              )}
+            </div>
+            {upiError && (
+              <p className="rounded-[12px] border border-[var(--money-out-border)] bg-[var(--money-out-bg)] px-3 py-2 text-xs text-[var(--money-out-text)]">
+                {upiError}
+              </p>
+            )}
+            <div className="flex justify-end gap-2 border-t border-[var(--border)] pt-3">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setUpiOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" size="sm" disabled={upiSaving}>
+                {upiSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {editingUpi ? "Update UPI" : "Save UPI ID"}
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Manage Company Associations Modal */}
+      <Dialog open={assocOpen} onOpenChange={setAssocOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader className="border-b border-[var(--border)] pb-3">
+            <DialogTitle>Manage Company Associations</DialogTitle>
+            <DialogDescription>
+              Link {person.fullName} to any company or Personal workspace with specific roles.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleSaveAssociation} className="space-y-3.5 p-5 pt-4">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
+                Workspace *
+              </label>
+              <select
+                value={assocWorkspaceId}
+                onChange={(e) => {
+                  const wsId = e.target.value;
+                  setAssocWorkspaceId(wsId);
+                  const existing = person.associations.find(
+                    (a) => a.workspaceId === wsId,
+                  );
+                  setAssocRoles(existing?.roles ?? []);
+                  setAssocNotes(existing?.companyNotes ?? "");
+                  setAssocIsActive(existing?.isActive ?? true);
+                }}
+                className={SELECT_CONTROL_CLASS}
+              >
+                {selectableWorkspaces.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <label className="flex items-center gap-2 text-xs text-[var(--foreground)] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={assocIsActive}
+                onChange={(e) => setAssocIsActive(e.target.checked)}
+              />
+              Active association (deactivating keeps all historical transactions)
+            </label>
+            <div>
+              <label className="mb-1.5 block text-xs font-medium text-[var(--foreground)]">
+                Roles in this workspace
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {PERSON_ROLES.map((role) => {
+                  const selected = assocRoles.includes(role);
+                  return (
+                    <button
+                      key={role}
+                      type="button"
+                      onClick={() =>
+                        setAssocRoles((prev) =>
+                          prev.includes(role)
+                            ? prev.filter((r) => r !== role)
+                            : [...prev, role],
+                        )
+                      }
+                      className={cn(
+                        "rounded-full border px-2.5 py-1 text-[11px] font-medium cursor-pointer",
+                        selected
+                          ? "border-[var(--charcoal)] bg-[var(--charcoal)] text-white"
+                          : "border-[var(--border)] bg-[var(--surface)] text-[var(--foreground)]",
+                      )}
+                    >
+                      {ROLE_LABELS[role]}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
+                Company-Specific Notes
+              </label>
+              <Textarea
+                rows={2}
+                value={assocNotes}
+                onChange={(e) => setAssocNotes(e.target.value)}
+                placeholder="Terms or notes for this company"
+              />
+            </div>
+            {assocError && (
+              <p className="rounded-[12px] border border-[var(--money-out-border)] bg-[var(--money-out-bg)] px-3 py-2 text-xs text-[var(--money-out-text)]">
+                {assocError}
+              </p>
+            )}
+            <div className="flex justify-end gap-2 border-t border-[var(--border)] pt-3">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setAssocOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" size="sm" disabled={assocSaving}>
+                {assocSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                Save Association
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+

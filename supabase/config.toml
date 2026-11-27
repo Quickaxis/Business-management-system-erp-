@@ -1,0 +1,7 @@
+# Minimal Supabase project configuration for Business OS
+# Only declared properties are managed; undeclared remote settings remain unchanged.
+project_id = "putvhowtkzsiunazkseh"
+
+[auth]
+enable_signup = false
+

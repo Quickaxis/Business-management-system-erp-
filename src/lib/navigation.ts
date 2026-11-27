@@ -1,0 +1,57 @@
+import {
+  Building2,
+  CheckSquare,
+  FileText,
+  FolderKanban,
+  Home,
+  IndianRupee,
+  LayoutDashboard,
+  PieChart,
+  Settings,
+  Target,
+  User,
+  Users,
+  type LucideIcon,
+} from "lucide-react";
+
+export interface NavItem {
+  id: string;
+  label: string;
+  href: string;
+  icon: LucideIcon;
+}
+
+export const DESKTOP_PRIMARY_NAV: NavItem[] = [
+  { id: "overview", label: "Overview", href: "/", icon: LayoutDashboard },
+  { id: "companies", label: "Companies", href: "/companies", icon: Building2 },
+  { id: "people", label: "People", href: "/people", icon: Users },
+  { id: "money", label: "Money", href: "/money", icon: IndianRupee },
+  { id: "leads", label: "Leads", href: "/leads", icon: Target },
+  { id: "projects", label: "Projects", href: "/projects", icon: FolderKanban },
+  { id: "tasks", label: "Tasks", href: "/tasks", icon: CheckSquare },
+  { id: "documents", label: "Documents", href: "/documents", icon: FileText },
+  { id: "reports", label: "Reports", href: "/reports", icon: PieChart },
+];
+
+export const DESKTOP_BOTTOM_NAV: NavItem[] = [
+  { id: "settings", label: "Settings", href: "/settings", icon: Settings },
+];
+
+export const MOBILE_PRIMARY_NAV: NavItem[] = [
+  { id: "home", label: "Home", href: "/", icon: Home },
+  { id: "people", label: "People", href: "/people", icon: Users },
+  // Center slot is the raised Quick Add action button
+  { id: "money", label: "Money", href: "/money", icon: IndianRupee },
+  // Rightmost slot opens the More drawer
+];
+
+export const MOBILE_MORE_NAV: NavItem[] = [
+  { id: "companies", label: "Companies", href: "/companies", icon: Building2 },
+  { id: "personal", label: "Personal", href: "/personal", icon: User },
+  { id: "leads", label: "Leads", href: "/leads", icon: Target },
+  { id: "projects", label: "Projects", href: "/projects", icon: FolderKanban },
+  { id: "tasks", label: "Tasks", href: "/tasks", icon: CheckSquare },
+  { id: "documents", label: "Documents", href: "/documents", icon: FileText },
+  { id: "reports", label: "Reports", href: "/reports", icon: PieChart },
+  { id: "settings", label: "Settings", href: "/settings", icon: Settings },
+];

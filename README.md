@@ -1,36 +1,56 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Private Multi-Business Management OS
 
-## Getting Started
+A private command centre for running multiple companies alongside an isolated personal workspace.
 
-First, run the development server:
+---
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+## Tech Stack
+
+- **Framework**: Next.js 16 (App Router, Turbopack, Cache Components, `proxy.ts`)
+- **Language**: TypeScript + Zod
+- **UI**: Tailwind CSS v4 + Radix UI + Lucide Icons
+- **Backend & Auth**: Supabase (Invite-Only Auth, PostgreSQL, Row Level Security)
+- **File Storage**: Cloudflare R2 (server-side presigned URLs; optional until credentials are added)
+
+---
+
+## Environment Configuration
+
+Copy `.env.example` to `.env.local`:
+
+```env
+NEXT_PUBLIC_SUPABASE_URL=https://your-project-ref.supabase.co
+NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=your-publishable-key
+NEXT_PUBLIC_SITE_URL=http://localhost:3000
+
+# Optional Cloudflare R2 private storage (server-only)
+R2_ACCOUNT_ID=
+R2_ACCESS_KEY_ID=
+R2_SECRET_ACCESS_KEY=
+R2_BUCKET_NAME=
+R2_ENDPOINT=
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+---
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Database Migrations
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+- `20261126000001` – `20261126000003`: Core auth/workspace/audit tables & RLS *(applied)*.
+- `20261127000004` – `20261127000006`: People, UPI accounts, Projects, Obligations, Transactions, Leads, Tasks, Notes, Document Metadata & RLS *(created locally; preview with `npx supabase db push --remote --dry-run` before pushing)*.
 
-## Learn More
+---
 
-To learn more about Next.js, take a look at the following resources:
+## Running & Verifying Locally
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+```bash
+npm install
+npm run dev
+```
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+Verification commands:
 
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+```bash
+npx tsc --noEmit
+npm run lint
+npm run build
+```

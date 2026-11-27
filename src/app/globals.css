@@ -1,26 +1,129 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  /* Base Warm Editorial Surfaces & Typography */
+  --background: #f7f2e8;
+  --foreground: #25231f;
+  --surface: #fffcf6;
+  --surface-subtle: #f0e9dc;
+  --surface-hover: #e9e0d0;
+  --border: #e8dece;
+  --border-strong: #d8cbb8;
+  --muted-foreground: #777164;
+
+  /* Primary Charcoal CTA & Active Focus */
+  --primary: #191a17;
+  --primary-hover: #30312b;
+  --primary-foreground: #fffcf6;
+
+  /* Dark Charcoal Sidebar Navigation */
+  --sidebar-bg: #191a17;
+  --sidebar-fg: #f5f0e6;
+  --sidebar-muted: #b8b3a8;
+  --sidebar-hover: #30312b;
+  --sidebar-active: #35372f;
+  --sidebar-accent: #f1b6d2;
+  --sidebar-border: #2c2d27;
+
+  /* Pastel Dashboard Accents */
+  --pastel-yellow: #f5de78;
+  --pastel-pink: #f1b6d2;
+  --pastel-sage: #b7cca5;
+  --pastel-blue: #b8cde8;
+  --pastel-lavender: #d4c7e8;
+  --pastel-peach: #f4c39b;
+
+  /* Semantic Financial Palette */
+  --money-in-bg: #e0eedc;
+  --money-in-accent: #397451;
+  --money-in-text: #24583b;
+  --money-in-border: #b7cca5;
+
+  --money-out-bg: #f9e1de;
+  --money-out-accent: #cb655d;
+  --money-out-text: #923f3a;
+  --money-out-border: #ebbbb5;
+
+  --net-bg: #dce9f4;
+  --net-accent: #547fa5;
+  --net-text: #315a78;
+  --net-border: #b8cde8;
+
+  --receivable-bg: #faedc5;
+  --receivable-accent: #af842b;
+  --receivable-text: #79591c;
+  --receivable-border: #f5de78;
+
+  --payable-bg: #e9e0f5;
+  --payable-accent: #8066a6;
+  --payable-text: #5a477e;
+  --payable-border: #d4c7e8;
+
+  --pending-bg: #f8ebcf;
+  --pending-accent: #ac8035;
+  --pending-text: #79591c;
+  --pending-border: #ebd19a;
+
+  --cancelled-bg: #f0e8e4;
+  --cancelled-accent: #89756c;
+  --cancelled-text: #5f514b;
+  --cancelled-border: #ddd0c9;
+
+  --radius-card: 14px;
+  --radius-control: 10px;
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-surface: var(--surface);
+  --color-surface-subtle: var(--surface-subtle);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-pastel-yellow: var(--pastel-yellow);
+  --color-pastel-pink: var(--pastel-pink);
+  --color-pastel-sage: var(--pastel-sage);
+  --color-pastel-blue: var(--pastel-blue);
+  --color-pastel-lavender: var(--pastel-lavender);
+  --color-pastel-peach: var(--pastel-peach);
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+* {
+  border-color: var(--border);
 }
 
+html,
 body {
-  background: var(--background);
+  background-color: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-sans);
+  overflow-x: clip;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Warm subtle scrollbar for editorial panels */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #d8cbb8;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #bcae98;
 }
