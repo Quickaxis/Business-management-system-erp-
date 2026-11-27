@@ -30,8 +30,9 @@ yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
 
-# env files (exclude all .env files and secrets from Git)
+# env files (exclude all .env files and secrets from Git, allow template .env.example)
 .env*
+!.env.example
 *.key
 *.p12
 *.pfx
