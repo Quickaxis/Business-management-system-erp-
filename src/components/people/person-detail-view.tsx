@@ -12,6 +12,7 @@ import {
   Download,
   Edit3,
   ExternalLink,
+  FileText,
   IndianRupee,
   Link2,
   Loader2,
@@ -24,7 +25,9 @@ import {
   Plus,
   QrCode,
   StickyNote,
+  X,
 } from "lucide-react";
+import dynamic from "next/dynamic";
 import { useWorkspace } from "@/context/workspace-context";
 import { SchemaPendingNotice } from "@/components/feedback/schema-pending-notice";
 import { WorkspaceDestinationField } from "@/components/workspace/workspace-destination-field";
@@ -85,6 +88,14 @@ import type {
 } from "@/types/workspace";
 
 const ROLE_LABELS = PERSON_ROLE_LABELS;
+
+const PaymentVoucherDialog = dynamic(
+  () =>
+    import("@/components/money/payment-voucher-dialog").then(
+      (mod) => mod.PaymentVoucherDialog,
+    ),
+  { ssr: false },
+);
 
 function whatsappHref(phone: string | null): string | null {
   if (!phone) return null;
@@ -177,6 +188,11 @@ export function PersonDetailView({
   const [proofFile, setProofFile] = React.useState<File | null>(null);
   const [paySaving, setPaySaving] = React.useState(false);
   const [payError, setPayError] = React.useState<string | null>(null);
+  const [recentOutTx, setRecentOutTx] =
+    React.useState<TransactionRecord | null>(null);
+  const [voucherTx, setVoucherTx] = React.useState<TransactionRecord | null>(
+    null,
+  );
 
   // Separate Direct UPI Initiation state (never records a transaction automatically)
   const [directPayPrompt, setDirectPayPrompt] = React.useState<
@@ -353,6 +369,32 @@ export function PersonDetailView({
       setPayError(res.message ?? "Unable to save payment.");
       return;
     }
+    const targetWs = workspaces.find((w) => w.id === payWorkspaceId);
+    const savedTxRecord: TransactionRecord = {
+      id: res.data.id,
+      workspaceId: payWorkspaceId,
+      workspaceName: targetWs?.name ?? "Workspace",
+      workspaceKind: targetWs?.kind === "personal" ? "personal" : "company",
+      personId: person.id,
+      personName: person.fullName,
+      projectId: null,
+      projectName: null,
+      obligationId: null,
+      direction: payDirection,
+      amount: Number(amount),
+      currency: "INR",
+      transactionDate: new Date(txDate).toISOString(),
+      purpose: purpose.trim(),
+      category:
+        category.trim() ||
+        (payDirection === "in" ? "Customer Payment" : "Vendor Payment"),
+      paymentMethod: payMethod,
+      referenceNumber: refNumber.trim() || null,
+      status: "recorded",
+      notes: payNotes.trim() || null,
+      createdAt: new Date().toISOString(),
+    };
+
     if (proofFile && r2Configured && res.data?.id) {
       const up = await uploadDocumentToR2Client({
         workspaceId: payWorkspaceId,
@@ -363,11 +405,19 @@ export function PersonDetailView({
         transactionId: res.data.id,
       });
       if (!up.ok) {
+        if (payDirection === "out") {
+          setRecentOutTx(savedTxRecord);
+        }
         setPaySaving(false);
         setPayError(`Payment saved, but proof upload failed: ${up.error}`);
+        invalidateModulesForDomain("transaction");
         router.refresh();
         return;
       }
+      savedTxRecord.status = "proof_attached";
+    }
+    if (payDirection === "out") {
+      setRecentOutTx(savedTxRecord);
     }
     setPaySaving(false);
     setAmount("");
@@ -1133,6 +1183,32 @@ export function PersonDetailView({
               </div>
             </div>
           )}
+          {recentOutTx && (
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-2 text-xs">
+              <span>
+                <strong className="font-semibold">Money Out saved:</strong>{" "}
+                {recentOutTx.purpose} ({formatCurrency(recentOutTx.amount)})
+              </span>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => setVoucherTx(recentOutTx)}
+                >
+                  <FileText className="h-3.5 w-3.5" />
+                  Generate Payment Voucher
+                </Button>
+                <button
+                  type="button"
+                  aria-label="Dismiss payment voucher notice"
+                  onClick={() => setRecentOutTx(null)}
+                  className="rounded p-1 text-[var(--muted-foreground)] hover:bg-[var(--surface)] cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
           <div className="divide-y divide-[var(--border)]">
           {filteredTransactions.length === 0 ? (
             <p className="py-6 text-center text-xs text-[var(--muted-foreground)]">
@@ -1227,6 +1303,16 @@ export function PersonDetailView({
                     >
                       {tx.status.replace("_", " ")}
                     </Badge>
+                    {tx.direction === "out" && (
+                      <button
+                        type="button"
+                        onClick={() => setVoucherTx(tx)}
+                        className="inline-flex items-center gap-0.5 rounded-[7px] border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--foreground)] hover:bg-[var(--surface-subtle)] cursor-pointer"
+                      >
+                        <FileText className="h-2.5 w-2.5" />
+                        Voucher
+                      </button>
+                    )}
                     <Link
                       href={`/money/${tx.id}`}
                       className="text-[10px] font-medium text-[var(--net-text)] hover:underline"
@@ -2026,6 +2112,15 @@ export function PersonDetailView({
           </form>
         </DialogContent>
       </Dialog>
+
+      {voucherTx && (
+        <PaymentVoucherDialog
+          open={Boolean(voucherTx)}
+          onClose={() => setVoucherTx(null)}
+          transaction={voucherTx}
+          savedDocuments={voucherTx.documents ?? []}
+        />
+      )}
     </div>
   );
 }

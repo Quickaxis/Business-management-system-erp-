@@ -90,7 +90,7 @@ export function createR2PresignedUrl({
   expiresSeconds = 120,
   contentType,
 }: {
-  method: "GET" | "PUT";
+  method: "GET" | "PUT" | "DELETE";
   objectKey: string;
   expiresSeconds?: number;
   contentType?: string;

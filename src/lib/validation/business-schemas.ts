@@ -22,6 +22,7 @@ export {
   MONEY_OUT_CATEGORY_GROUPS,
   normalizeMobileNumber,
   parseCustomCategoriesFromSettings,
+  parseVoucherBrandingFromSettings,
   PAYMENT_METHODS,
   PAYMENT_STATUSES,
   PERSON_ROLE_LABELS,
@@ -352,5 +353,35 @@ export const workspaceCategoryArchiveSchema = z.object({
 export const workspaceCategoryDeleteSchema = z.object({
   workspaceId: z.string().uuid("Select a valid workspace."),
   categoryId: z.string().trim().min(1, "Invalid category ID.").max(80),
+});
+
+export const workspaceVoucherBrandingSchema = z.object({
+  workspaceId: z.string().uuid("Select a valid workspace."),
+  legalOrDisplayName: optionalTrimmed(140),
+  address: optionalTrimmed(400),
+  phone: optionalTrimmed(40),
+  email: optionalEmail("Enter a valid contact email."),
+  gstin: z
+    .string()
+    .trim()
+    .max(20)
+    .nullish()
+    .transform((v) => (v && v.length > 0 ? v.toUpperCase() : null))
+    .refine(
+      (v) => v === null || /^[0-9A-Z]{15}$/.test(v),
+      "GSTIN must be a valid 15-character alphanumeric code.",
+    ),
+  logoDataUrl: z
+    .string()
+    .trim()
+    .max(550_000, "Logo file is too large. Keep uploaded logo under 350 KB.")
+    .nullish()
+    .transform((v) => (v && v.length > 0 ? v : null))
+    .refine(
+      (v) =>
+        v === null ||
+        /^data:image\/(png|jpeg|jpg);base64,[A-Za-z0-9+/=]+$/.test(v),
+      "Logo must be a valid PNG or JPEG image.",
+    ),
 });
 

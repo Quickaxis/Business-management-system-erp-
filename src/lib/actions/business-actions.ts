@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { createR2PresignedUrl, isR2Configured } from "@/lib/r2/client";
 import { createSupabaseActionClient } from "@/lib/supabase/action";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import {
@@ -20,6 +21,7 @@ import {
   noteUpdateSchema,
   obligationCreateSchema,
   parseCustomCategoriesFromSettings,
+  parseVoucherBrandingFromSettings,
   personCreateSchema,
   personUpdateSchema,
   personWorkspaceLinkSchema,
@@ -35,11 +37,16 @@ import {
   workspaceCategoryCreateSchema,
   workspaceCategoryDeleteSchema,
   workspaceCategoryUpdateSchema,
+  workspaceVoucherBrandingSchema,
   LEAD_STAGES,
   TASK_STATUSES,
   type StoredWorkspaceCategory,
 } from "@/lib/validation/business-schemas";
-import type { PersonRole, WorkspaceCustomCategory } from "@/types/workspace";
+import type {
+  PersonRole,
+  WorkspaceCustomCategory,
+  WorkspaceVoucherBranding,
+} from "@/types/workspace";
 
 export interface ActionResult<T = unknown> {
   status: "idle" | "success" | "error";
@@ -1893,6 +1900,134 @@ export async function deleteWorkspaceCategoryAction(
       status: "error",
       message:
         err instanceof Error ? err.message : "Unable to delete category.",
+    };
+  }
+}
+
+export async function updateWorkspaceVoucherBrandingAction(
+  input: unknown,
+): Promise<ActionResult<WorkspaceVoucherBranding>> {
+  const parsed = workspaceVoucherBrandingSchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      status: "error",
+      message: formatZodError(parsed.error, "Invalid voucher branding details."),
+    };
+  }
+
+  try {
+    const { supabase } = await requireAuthedUserAndWorkspace(
+      parsed.data.workspaceId,
+    );
+    const settings = await readWorkspaceSettingsJson(
+      supabase,
+      parsed.data.workspaceId,
+    );
+
+    const nextBranding = {
+      legalOrDisplayName: parsed.data.legalOrDisplayName,
+      address: parsed.data.address,
+      phone: parsed.data.phone,
+      email: parsed.data.email,
+      gstin: parsed.data.gstin,
+      logoDataUrl: parsed.data.logoDataUrl,
+    };
+
+    const { error } = await supabase.from("workspace_settings").upsert(
+      {
+        workspace_id: parsed.data.workspaceId,
+        settings: {
+          ...settings,
+          voucherBranding: nextBranding,
+        },
+      },
+      { onConflict: "workspace_id" },
+    );
+
+    if (error) {
+      return { status: "error", message: formatDbError(error) };
+    }
+
+    revalidateAllModules();
+    revalidatePath("/settings");
+    return {
+      status: "success",
+      message: "Voucher identity branding saved.",
+      data: parseVoucherBrandingFromSettings(parsed.data.workspaceId, {
+        voucherBranding: nextBranding,
+      }),
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message:
+        err instanceof Error ? err.message : "Unable to save voucher branding.",
+    };
+  }
+}
+
+export async function deleteTransactionDocumentAction(
+  documentId: string,
+  workspaceId: string,
+): Promise<ActionResult> {
+  if (!documentId || !workspaceId) {
+    return { status: "error", message: "Invalid document reference." };
+  }
+
+  try {
+    const { supabase } = await requireAuthedUserAndWorkspace(workspaceId);
+
+    const { data: doc, error: fetchErr } = await supabase
+      .from("document_metadata")
+      .select("id, workspace_id, r2_object_key, transaction_id")
+      .eq("id", documentId)
+      .eq("workspace_id", workspaceId)
+      .maybeSingle();
+
+    if (fetchErr || !doc) {
+      return {
+        status: "error",
+        message: "Attachment not found or access denied.",
+      };
+    }
+
+    const { error: deleteErr } = await supabase
+      .from("document_metadata")
+      .delete()
+      .eq("id", documentId)
+      .eq("workspace_id", workspaceId);
+
+    if (deleteErr) {
+      return { status: "error", message: formatDbError(deleteErr) };
+    }
+
+    if (
+      isR2Configured() &&
+      doc.r2_object_key.startsWith(`workspaces/${doc.workspace_id}/`) &&
+      !doc.r2_object_key.includes("..")
+    ) {
+      try {
+        const signedDeleteUrl = createR2PresignedUrl({
+          method: "DELETE",
+          objectKey: doc.r2_object_key,
+          expiresSeconds: 60,
+        });
+        await fetch(signedDeleteUrl, { method: "DELETE" });
+      } catch {
+        // Best-effort storage cleanup after metadata removal
+      }
+    }
+
+    revalidateAllModules();
+    if (doc.transaction_id) {
+      revalidatePath(`/money/${doc.transaction_id}`);
+    }
+    return { status: "success", message: "Attachment removed." };
+  } catch (err) {
+    return {
+      status: "error",
+      message:
+        err instanceof Error ? err.message : "Unable to remove attachment.",
     };
   }
 }

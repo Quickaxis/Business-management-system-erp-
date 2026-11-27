@@ -138,7 +138,9 @@ export function RecordTransactionModal({
     "recorded",
   );
   const [notes, setNotes] = React.useState("");
-  const [proofFile, setProofFile] = React.useState<File | null>(null);
+  const [proofFiles, setProofFiles] = React.useState<File[]>([]);
+  const [savedTxWithoutProof, setSavedTxWithoutProof] =
+    React.useState<TransactionRecord | null>(null);
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [showAddCategory, setShowAddCategory] = React.useState(false);
@@ -325,69 +327,81 @@ export function RecordTransactionModal({
       return;
     }
 
-    let finalStatus: "recorded" | "pending" | "proof_attached" = statusChoice;
-    if (proofFile && r2Configured) {
-      const uploadRes = await uploadDocumentToR2Client({
-        file: proofFile,
-        workspaceId: targetWorkspaceId,
-        category: "payment_proofs",
-        title: `Proof: ${purpose}`,
-        transactionId: res.data.id,
-        personId:
-          res.data.personId ??
-          (recipientMode === "existing" ? personId || null : null),
-        projectId: projectId || null,
-      });
+    if (saving || savedTxWithoutProof) return;
+    const savedRecord: TransactionRecord = {
+      id: res.data.id,
+      workspaceId: targetWorkspaceId,
+      workspaceName: selectedWorkspace?.name ?? "Workspace",
+      workspaceKind:
+        selectedWorkspace?.kind === "personal" ? "personal" : "company",
+      personId:
+        res.data.personId ??
+        (recipientMode === "existing" ? personId || null : null),
+      personName:
+        recipientMode === "existing"
+          ? selectedPerson?.fullName ?? null
+          : recipientMode === "new"
+            ? newPersonName.trim() || null
+            : null,
+      projectId: projectId || null,
+      projectName: projects.find((p) => p.id === projectId)?.name ?? null,
+      obligationId: obligationId || null,
+      direction,
+      amount: Number(trimmedAmount),
+      currency: "INR",
+      transactionDate: new Date(txDate).toISOString(),
+      purpose: purpose.trim(),
+      category: resolvedCategory,
+      paymentMethod,
+      referenceNumber: referenceNumber.trim() || null,
+      status: statusChoice,
+      notes: trimmedNotes || null,
+      createdAt: new Date().toISOString(),
+    };
 
-      if (!uploadRes.ok) {
-        setSaving(false);
-        setError(
-          `Transaction saved, but proof upload failed: ${uploadRes.error}`,
-        );
-        return;
+    const uploadErrors: string[] = [];
+    let uploadedCount = 0;
+    if (proofFiles.length > 0 && r2Configured) {
+      for (const file of proofFiles) {
+        const uploadRes = await uploadDocumentToR2Client({
+          file,
+          workspaceId: targetWorkspaceId,
+          category: "payment_proofs",
+          title: `Proof: ${purpose}`,
+          transactionId: res.data.id,
+          personId: savedRecord.personId,
+          projectId: projectId || null,
+        });
+        if (uploadRes.ok) {
+          uploadedCount += 1;
+        } else {
+          uploadErrors.push(`${file.name}: ${uploadRes.error}`);
+        }
       }
-      finalStatus = "proof_attached";
+      if (uploadedCount > 0) {
+        savedRecord.status = "proof_attached";
+      }
     }
 
     if (selectedWorkspace) {
-      onSaved?.({
-        id: res.data.id,
-        workspaceId: targetWorkspaceId,
-        workspaceName: selectedWorkspace.name,
-        workspaceKind:
-          selectedWorkspace.kind === "personal" ? "personal" : "company",
-        personId:
-          res.data.personId ??
-          (recipientMode === "existing" ? personId || null : null),
-        personName:
-          recipientMode === "existing"
-            ? selectedPerson?.fullName ?? null
-            : recipientMode === "new"
-              ? newPersonName.trim() || null
-              : null,
-        projectId: projectId || null,
-        projectName:
-          projects.find((p) => p.id === projectId)?.name ?? null,
-        obligationId: obligationId || null,
-        direction,
-        amount: Number(trimmedAmount),
-        currency: "INR",
-        transactionDate: new Date(txDate).toISOString(),
-        purpose: purpose.trim(),
-        category: resolvedCategory,
-        paymentMethod,
-        referenceNumber: referenceNumber.trim() || null,
-        status: finalStatus,
-        notes: trimmedNotes || null,
-        createdAt: new Date().toISOString(),
-      });
+      onSaved?.(savedRecord);
     }
 
-    setSaving(false);
     invalidateModulesForDomain("transaction");
     if (recipientMode === "new") {
       invalidateModulesForDomain("person");
     }
+
+    if (uploadErrors.length > 0) {
+      setSavedTxWithoutProof(savedRecord);
+      setSaving(false);
+      setError(
+        `Transaction saved to ledger, but ${uploadErrors.length} proof file(s) failed to upload (${uploadErrors[0]}). You can retry from the transaction detail view.`,
+      );
+      return;
+    }
+
+    setSaving(false);
     onClose();
   }
 
@@ -854,18 +868,28 @@ export function RecordTransactionModal({
             {r2Configured ? (
               <div className="space-y-1.5">
                 <label className="text-xs font-medium text-[var(--foreground)]">
-                  Attach Proof / Receipt (optional)
+                  Attach Proof / Receipts (optional, multiple allowed)
                 </label>
                 <input
                   type="file"
+                  multiple
                   accept=".pdf,.jpg,.jpeg,.png,.webp,.heic"
-                  onChange={(e) => setProofFile(e.target.files?.[0] ?? null)}
+                  onChange={(e) => {
+                    const files = Array.from(e.target.files ?? []);
+                    setProofFiles(files);
+                  }}
                   className="block w-full text-xs text-[var(--muted-foreground)] file:mr-2 file:rounded-[10px] file:border file:border-[var(--border)] file:bg-[var(--surface-subtle)] file:px-2.5 file:py-1.5 file:text-xs file:font-medium file:text-[var(--foreground)]"
                 />
+                {proofFiles.length > 0 && (
+                  <p className="text-[11px] text-[var(--muted-foreground)]">
+                    {proofFiles.length} file{proofFiles.length === 1 ? "" : "s"} selected:{" "}
+                    {proofFiles.map((f) => f.name).join(", ")}
+                  </p>
+                )}
               </div>
             ) : (
               <p className="text-[11px] text-[var(--muted-foreground)]">
-                Receipt attachments activate once Cloudflare R2 storage is configured.
+                Persistent cloud storage (R2) is not configured yet — save first, then attach temporary proof images inside Generate Payment Voucher for PDF export.
               </p>
             )}
 
@@ -910,25 +934,37 @@ export function RecordTransactionModal({
 
           {/* Sticky Footer */}
           <div className="flex items-center justify-end gap-2.5 border-t border-[var(--border)] bg-[var(--surface)] px-5 py-3.5">
-            <button
-              type="button"
-              onClick={onClose}
-              className={SECONDARY_BUTTON_CLASS}
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={saving}
-              className={PRIMARY_BUTTON_CLASS}
-            >
-              {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              {saving
-                ? "Saving..."
-                : direction === "out"
-                  ? "Save Money Out"
-                  : "Save Money In"}
-            </button>
+            {savedTxWithoutProof ? (
+              <button
+                type="button"
+                onClick={onClose}
+                className={PRIMARY_BUTTON_CLASS}
+              >
+                Done
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className={SECONDARY_BUTTON_CLASS}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className={PRIMARY_BUTTON_CLASS}
+                >
+                  {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  {saving
+                    ? "Saving..."
+                    : direction === "out"
+                      ? "Save Money Out"
+                      : "Save Money In"}
+                </button>
+              </>
+            )}
           </div>
         </form>
       </div>

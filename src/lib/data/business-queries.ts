@@ -14,6 +14,7 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
 import {
   decodeRolesAndTags,
   parseCustomCategoriesFromSettings,
+  parseVoucherBrandingFromSettings,
 } from "@/lib/validation/business-schemas";
 import type {
   AuditLogItem,
@@ -34,6 +35,7 @@ import type {
   TransactionRecord,
   Workspace,
   WorkspaceCustomCategory,
+  WorkspaceVoucherBranding,
 } from "@/types/workspace";
 
 export { resolveDateBounds };
@@ -760,6 +762,31 @@ export async function getWorkspaceCustomCategoriesMap(
 
   for (const row of data ?? []) {
     result[row.workspace_id] = parseCustomCategoriesFromSettings(
+      row.workspace_id,
+      row.settings,
+    );
+  }
+  return result;
+}
+
+export async function getWorkspaceVoucherBrandingMap(
+  workspaceIds: string[],
+): Promise<Record<string, WorkspaceVoucherBranding>> {
+  const result: Record<string, WorkspaceVoucherBranding> = {};
+  if (workspaceIds.length === 0) return result;
+
+  const supabase = await createSupabaseServerClient();
+  const { data } = await supabase
+    .from("workspace_settings")
+    .select("workspace_id, settings")
+    .in("workspace_id", workspaceIds);
+
+  for (const wsId of workspaceIds) {
+    result[wsId] = parseVoucherBrandingFromSettings(wsId, null);
+  }
+
+  for (const row of data ?? []) {
+    result[row.workspace_id] = parseVoucherBrandingFromSettings(
       row.workspace_id,
       row.settings,
     );

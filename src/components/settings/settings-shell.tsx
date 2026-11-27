@@ -19,7 +19,11 @@ import {
 } from "@/components/cache/module-cache-bridge";
 import { InlineRoutePendingState } from "@/components/feedback/status-states";
 import { CustomCategoriesCard } from "@/components/settings/custom-categories-card";
-import type { WorkspaceCustomCategory } from "@/types/workspace";
+import { VoucherBrandingCard } from "@/components/settings/voucher-branding-card";
+import type {
+  WorkspaceCustomCategory,
+  WorkspaceVoucherBranding,
+} from "@/types/workspace";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
@@ -55,10 +59,12 @@ export function SettingsShell({
   r2Configured,
   initialTab = "profile",
   customCategoriesByWorkspace = {},
+  voucherBrandingByWorkspace = {},
 }: {
   r2Configured?: boolean;
   initialTab?: "profile" | "workspaces" | "categories" | "security";
   customCategoriesByWorkspace?: Record<string, WorkspaceCustomCategory[]>;
+  voucherBrandingByWorkspace?: Record<string, WorkspaceVoucherBranding>;
 }) {
   const { user, workspaces } = useWorkspace();
 
@@ -198,7 +204,7 @@ export function SettingsShell({
           </Card>
         </TabsContent>
 
-        <TabsContent value="workspaces">
+        <TabsContent value="workspaces" className="space-y-4">
           <Card>
             <CardHeader className="flex flex-row items-center justify-between border-b border-[var(--border)]">
               <div>
@@ -242,6 +248,10 @@ export function SettingsShell({
                 ))}
             </CardContent>
           </Card>
+
+          <VoucherBrandingCard
+            initialBrandingByWorkspace={voucherBrandingByWorkspace}
+          />
         </TabsContent>
 
         <TabsContent value="categories">
@@ -370,11 +380,16 @@ function SecurityRow({
   );
 }
 
+interface CachedSettingsPayload {
+  customCategoriesByWorkspace: Record<string, WorkspaceCustomCategory[]>;
+  voucherBrandingByWorkspace: Record<string, WorkspaceVoucherBranding>;
+}
+
 export function SettingsCacheSync({
   data,
   schemaPending = false,
 }: {
-  data: Record<string, WorkspaceCustomCategory[]>;
+  data: CachedSettingsPayload;
   schemaPending?: boolean;
 }) {
   return (
@@ -393,11 +408,8 @@ export function SettingsCachedFallback({
   r2Configured?: boolean;
   initialTab?: "profile" | "workspaces" | "categories" | "security";
 }) {
-  const cached =
-    useCachedModuleSnapshot<Record<string, WorkspaceCustomCategory[]>>(
-      "settings",
-    );
-  if (!cached) {
+  const cached = useCachedModuleSnapshot<CachedSettingsPayload>("settings");
+  if (!cached || !cached.data?.customCategoriesByWorkspace) {
     return (
       <InlineRoutePendingState
         title="Settings"
@@ -412,7 +424,8 @@ export function SettingsCachedFallback({
         key={initialTab}
         r2Configured={r2Configured}
         initialTab={initialTab}
-        customCategoriesByWorkspace={cached.data}
+        customCategoriesByWorkspace={cached.data.customCategoriesByWorkspace}
+        voucherBrandingByWorkspace={cached.data.voucherBrandingByWorkspace ?? {}}
       />
     </>
   );

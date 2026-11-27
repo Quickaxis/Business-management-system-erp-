@@ -10,6 +10,7 @@ import {
   getReportsData,
   getTasksList,
   getWorkspaceCustomCategoriesMap,
+  getWorkspaceVoucherBrandingMap,
   type QueryResult,
 } from "@/lib/data/business-queries";
 
@@ -105,12 +106,15 @@ export async function GET(request: NextRequest) {
       const realWorkspaceIds = workspaces
         .filter((w) => w.kind !== "consolidated")
         .map((w) => w.id);
-      const customCategoriesByWorkspace =
-        await getWorkspaceCustomCategoriesMap(realWorkspaceIds);
+      const [customCategoriesByWorkspace, voucherBrandingByWorkspace] =
+        await Promise.all([
+          getWorkspaceCustomCategoriesMap(realWorkspaceIds),
+          getWorkspaceVoucherBrandingMap(realWorkspaceIds),
+        ]);
       return NextResponse.json(
         {
           ...payloadMeta,
-          data: customCategoriesByWorkspace,
+          data: { customCategoriesByWorkspace, voucherBrandingByWorkspace },
           schemaPending: false,
         },
         { headers },

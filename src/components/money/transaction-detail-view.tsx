@@ -1,9 +1,19 @@
 "use client";
 
 import * as React from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Loader2, Trash2 } from "lucide-react";
+import {
+  ArrowLeft,
+  Download,
+  Eye,
+  FileDown,
+  FileText,
+  ImagePlus,
+  Loader2,
+  Trash2,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -13,14 +23,27 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { useWorkspace } from "@/context/workspace-context";
 import {
   deleteTransactionAction,
+  deleteTransactionDocumentAction,
   updateTransactionAction,
 } from "@/lib/actions/business-actions";
 import { invalidateModulesForDomain } from "@/lib/cache/module-data-cache";
 import { formatCurrency } from "@/lib/format";
+import {
+  isProofImageMimeOrFileName,
+  validateVoucherProofImageFile,
+} from "@/lib/r2/proof-validation";
+import { uploadDocumentToR2Client } from "@/lib/r2/upload-proof-client";
 import {
   getTransactionStatusBadgeVariant,
   SELECT_CONTROL_CLASS,
@@ -36,7 +59,16 @@ import type {
   PaymentMethod,
   PaymentStatus,
   TransactionRecord,
+  WorkspaceVoucherBranding,
 } from "@/types/workspace";
+
+const PaymentVoucherDialog = dynamic(
+  () =>
+    import("@/components/money/payment-voucher-dialog").then(
+      (mod) => mod.PaymentVoucherDialog,
+    ),
+  { ssr: false },
+);
 
 function formatTimestamp(iso: string): string {
   const d = new Date(iso);
@@ -54,12 +86,16 @@ export function TransactionDetailView({
   transaction,
   auditLogs,
   documents,
+  voucherBrandingByWorkspace = {},
 }: {
   transaction: TransactionRecord;
   auditLogs: AuditLogItem[];
   documents: DocumentMetadataRecord[];
+  voucherBrandingByWorkspace?: Record<string, WorkspaceVoucherBranding>;
 }) {
   const router = useRouter();
+  const { r2Configured } = useWorkspace();
+
   const [purpose, setPurpose] = React.useState(transaction.purpose);
   const [category, setCategory] = React.useState(transaction.category);
   const [method, setMethod] = React.useState<PaymentMethod>(
@@ -77,6 +113,19 @@ export function TransactionDetailView({
   const [message, setMessage] = React.useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
+
+  // Payment Voucher & Proof Management
+  const [voucherOpen, setVoucherOpen] = React.useState(false);
+  const [proofUploading, setProofUploading] = React.useState(false);
+  const [proofMsg, setProofMsg] = React.useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
+  const [removingDocId, setRemovingDocId] = React.useState<string | null>(null);
+  const [previewDoc, setPreviewDoc] =
+    React.useState<DocumentMetadataRecord | null>(null);
+
+  const isMoneyOut = transaction.direction === "out";
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
@@ -117,6 +166,93 @@ export function TransactionDetailView({
     }
   }
 
+  async function handleAttachProof(e: React.ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = "";
+    if (files.length === 0) return;
+
+    setProofMsg(null);
+    for (const file of files) {
+      const check = validateVoucherProofImageFile(file);
+      if (!check.ok) {
+        setProofMsg({
+          type: "error",
+          text: check.error ?? "Unsupported proof file.",
+        });
+        return;
+      }
+    }
+
+    if (!r2Configured) {
+      setProofMsg({
+        type: "error",
+        text: "Persistent Cloudflare R2 storage is not configured yet. Use 'Generate Payment Voucher' to attach temporary proof images directly to your PDF export without storing them permanently.",
+      });
+      return;
+    }
+
+    setProofUploading(true);
+    const uploadedCount = { ok: 0 };
+    const failures: string[] = [];
+
+    for (const file of files) {
+      const up = await uploadDocumentToR2Client({
+        workspaceId: transaction.workspaceId,
+        category: "payment_proofs",
+        title: `Payment Proof: ${transaction.purpose}`,
+        file,
+        personId: transaction.personId,
+        transactionId: transaction.id,
+        projectId: transaction.projectId,
+      });
+      if (up.ok) {
+        uploadedCount.ok += 1;
+      } else {
+        failures.push(`${file.name}: ${up.error ?? "upload failed"}`);
+      }
+    }
+
+    setProofUploading(false);
+    if (uploadedCount.ok > 0) {
+      invalidateModulesForDomain("document");
+      invalidateModulesForDomain("transaction");
+      router.refresh();
+    }
+    if (failures.length > 0) {
+      setProofMsg({
+        type: "error",
+        text: `Some proof uploads failed (${failures.join("; ")}). The saved transaction remains intact.`,
+      });
+    } else if (uploadedCount.ok > 0) {
+      setProofMsg({
+        type: "success",
+        text: `${uploadedCount.ok} payment proof image${uploadedCount.ok === 1 ? "" : "s"} attached.`,
+      });
+    }
+  }
+
+  async function handleRemoveProof(doc: DocumentMetadataRecord) {
+    if (removingDocId) return;
+    setRemovingDocId(doc.id);
+    setProofMsg(null);
+    const res = await deleteTransactionDocumentAction(
+      doc.id,
+      transaction.workspaceId,
+    );
+    setRemovingDocId(null);
+    if (res.status === "error") {
+      setProofMsg({
+        type: "error",
+        text: res.message ?? "Unable to remove attachment.",
+      });
+      return;
+    }
+    invalidateModulesForDomain("document");
+    invalidateModulesForDomain("transaction");
+    setProofMsg({ type: "success", text: "Attachment removed." });
+    router.refresh();
+  }
+
   return (
     <div className="space-y-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -146,16 +282,28 @@ export function TransactionDetailView({
           </div>
         </div>
 
-        <div
-          className={cn(
-            "rounded-2xl border px-4 py-2 text-2xl font-semibold tabular-nums",
-            transaction.direction === "in"
-              ? "border-[var(--money-in-border)] bg-[var(--money-in-bg)] text-[var(--money-in-text)]"
-              : "border-[var(--money-out-border)] bg-[var(--money-out-bg)] text-[var(--money-out-text)]",
+        <div className="flex flex-wrap items-center gap-2.5">
+          {isMoneyOut && (
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => setVoucherOpen(true)}
+            >
+              <FileDown className="h-4 w-4" />
+              Generate Payment Voucher
+            </Button>
           )}
-        >
-          {transaction.direction === "in" ? "+" : "-"}
-          {formatCurrency(transaction.amount)}
+          <div
+            className={cn(
+              "rounded-2xl border px-4 py-2 text-2xl font-semibold tabular-nums",
+              transaction.direction === "in"
+                ? "border-[var(--money-in-border)] bg-[var(--money-in-bg)] text-[var(--money-in-text)]"
+                : "border-[var(--money-out-border)] bg-[var(--money-out-bg)] text-[var(--money-out-text)]",
+            )}
+          >
+            {transaction.direction === "in" ? "+" : "-"}
+            {formatCurrency(transaction.amount)}
+          </div>
         </div>
       </div>
 
@@ -315,7 +463,27 @@ export function TransactionDetailView({
         <div className="space-y-4">
           <Card>
             <CardHeader className="border-b border-[var(--border)] pb-3">
-              <CardTitle>Links & Evidence</CardTitle>
+              <div className="flex items-center justify-between gap-2">
+                <CardTitle>Links &amp; Payment Proof</CardTitle>
+                {isMoneyOut && (
+                  <label className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[10px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[11px] font-medium text-[var(--foreground)] hover:bg-[var(--surface-subtle)]">
+                    {proofUploading ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <ImagePlus className="h-3 w-3" />
+                    )}
+                    Attach Proof
+                    <input
+                      type="file"
+                      multiple
+                      accept=".jpg,.jpeg,.png,.webp"
+                      disabled={proofUploading}
+                      onChange={handleAttachProof}
+                      className="sr-only"
+                    />
+                  </label>
+                )}
+              </div>
             </CardHeader>
             <CardContent className="pt-4 space-y-2.5 text-xs">
               <div className="flex justify-between">
@@ -345,23 +513,120 @@ export function TransactionDetailView({
                   </span>
                 </div>
               )}
-              <div className="pt-2 border-t border-[var(--border)]">
-                <div className="font-medium text-[var(--foreground)] mb-1.5">
-                  Attached Evidence
+
+              <div className="pt-2 border-t border-[var(--border)] space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-medium text-[var(--foreground)]">
+                    Attached Evidence ({documents.length})
+                  </span>
+                  {isMoneyOut && (
+                    <button
+                      type="button"
+                      onClick={() => setVoucherOpen(true)}
+                      className="text-[11px] font-medium text-[var(--net-text)] hover:underline cursor-pointer"
+                    >
+                      Voucher PDF
+                    </button>
+                  )}
                 </div>
+
+                {!r2Configured && isMoneyOut && (
+                  <p className="rounded-xl border border-[var(--pending-border)] bg-[var(--pending-bg)] px-2.5 py-2 text-[11px] leading-relaxed text-[var(--pending-text)]">
+                    Cloudflare R2 storage is not configured yet. To attach proof images onto Page 2 of an exported PDF right now, click{" "}
+                    <strong>Generate Payment Voucher</strong>.
+                  </p>
+                )}
+
+                {proofMsg && (
+                  <p
+                    className={
+                      proofMsg.type === "error"
+                        ? "rounded-xl border border-[var(--money-out-border)] bg-[var(--money-out-bg)] px-2.5 py-2 text-[11px] text-[var(--money-out-text)]"
+                        : "rounded-xl border border-[var(--money-in-border)] bg-[var(--money-in-bg)] px-2.5 py-2 text-[11px] text-[var(--money-in-text)]"
+                    }
+                  >
+                    {proofMsg.text}
+                  </p>
+                )}
+
                 {documents.length === 0 ? (
                   <p className="text-[var(--muted-foreground)]">
-                    No proof files attached yet.
+                    No proof files stored on this transaction yet.
                   </p>
                 ) : (
-                  documents.map((d) => (
-                    <div
-                      key={d.id}
-                      className="rounded-[10px] border border-[var(--border)] bg-[var(--surface-subtle)] px-2.5 py-1.5 text-[var(--foreground)]"
-                    >
-                      {d.title}
-                    </div>
-                  ))
+                  <div className="space-y-2">
+                    {documents.map((d) => {
+                      const isImg = isProofImageMimeOrFileName(
+                        d.mimeType,
+                        d.fileName,
+                      );
+                      return (
+                        <div
+                          key={d.id}
+                          className="flex items-center justify-between gap-2 rounded-[12px] border border-[var(--border)] bg-[var(--surface-subtle)]/70 p-2"
+                        >
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            {isImg && r2Configured ? (
+                              /* eslint-disable-next-line @next/next/no-img-element */
+                              <img
+                                src={`/api/documents/${d.id}/content`}
+                                alt={d.title}
+                                className="h-11 w-11 shrink-0 rounded-lg border border-[var(--border)] bg-white object-contain"
+                              />
+                            ) : (
+                              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--muted-foreground)]">
+                                <FileText className="h-4 w-4" />
+                              </div>
+                            )}
+                            <div className="min-w-0">
+                              <div className="truncate font-medium text-[var(--foreground)]">
+                                {d.title}
+                              </div>
+                              <div className="truncate text-[10px] text-[var(--muted-foreground)]">
+                                {d.fileName}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-1">
+                            {r2Configured && (
+                              <button
+                                type="button"
+                                title={isImg ? "Preview image" : "Open document"}
+                                onClick={() => {
+                                  if (isImg) {
+                                    setPreviewDoc(d);
+                                  } else {
+                                    window.open(
+                                      `/api/documents/${d.id}/content`,
+                                      "_blank",
+                                      "noopener,noreferrer",
+                                    );
+                                  }
+                                }}
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--foreground)] hover:bg-[var(--surface-subtle)] cursor-pointer"
+                              >
+                                <Eye className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              title="Remove attachment"
+                              disabled={removingDocId === d.id}
+                              onClick={() => handleRemoveProof(d)}
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--muted-foreground)] hover:text-[var(--money-out-text)] cursor-pointer disabled:opacity-50"
+                            >
+                              {removingDocId === d.id ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Trash2 className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
             </CardContent>
@@ -391,7 +656,55 @@ export function TransactionDetailView({
           </Card>
         </div>
       </div>
+
+      {/* Proof Lightbox Preview */}
+      <Dialog
+        open={Boolean(previewDoc)}
+        onOpenChange={(open) => {
+          if (!open) setPreviewDoc(null);
+        }}
+      >
+        <DialogContent className="max-w-3xl">
+          <DialogHeader className="border-b border-[var(--border)] pb-3">
+            <DialogTitle className="truncate">
+              {previewDoc?.title || previewDoc?.fileName}
+            </DialogTitle>
+          </DialogHeader>
+          {previewDoc && (
+            <div className="p-4 space-y-3">
+              <div className="flex max-h-[70dvh] items-center justify-center overflow-auto rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-2">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={`/api/documents/${previewDoc.id}/content`}
+                  alt={previewDoc.title}
+                  className="max-h-[65dvh] w-auto object-contain"
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <a
+                  href={`/api/documents/${previewDoc.id}/content`}
+                  download={previewDoc.fileName}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-[10px] border border-[var(--border)] bg-[var(--surface)] px-3 text-xs font-medium text-[var(--foreground)] hover:bg-[var(--surface-subtle)]"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Download Original
+                </a>
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Payment Voucher Modal */}
+      {isMoneyOut && voucherOpen && (
+        <PaymentVoucherDialog
+          open={voucherOpen}
+          onClose={() => setVoucherOpen(false)}
+          transaction={transaction}
+          savedDocuments={documents}
+          initialBrandingByWorkspace={voucherBrandingByWorkspace}
+        />
+      )}
     </div>
   );
 }
-

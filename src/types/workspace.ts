@@ -221,6 +221,16 @@ export interface WorkspaceCustomCategory {
   createdAt: string;
 }
 
+export interface WorkspaceVoucherBranding {
+  workspaceId: string;
+  legalOrDisplayName: string | null;
+  address: string | null;
+  phone: string | null;
+  email: string | null;
+  gstin: string | null;
+  logoDataUrl: string | null;
+}
+
 export interface ObligationRecord {
   id: string;
   workspaceId: string;

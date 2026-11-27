@@ -268,3 +268,65 @@ export function decodeRolesAndTags(
   };
 }
 
+export interface StoredVoucherBranding {
+  legalOrDisplayName?: string | null;
+  address?: string | null;
+  phone?: string | null;
+  email?: string | null;
+  gstin?: string | null;
+  logoDataUrl?: string | null;
+}
+
+/**
+ * Extracts per-workspace voucher identity branding from workspace_settings.settings JSONB.
+ */
+export function parseVoucherBrandingFromSettings(
+  workspaceId: string,
+  settings: unknown,
+): {
+  workspaceId: string;
+  legalOrDisplayName: string | null;
+  address: string | null;
+  phone: string | null;
+  email: string | null;
+  gstin: string | null;
+  logoDataUrl: string | null;
+} {
+  const empty = {
+    workspaceId,
+    legalOrDisplayName: null,
+    address: null,
+    phone: null,
+    email: null,
+    gstin: null,
+    logoDataUrl: null,
+  };
+  if (!settings || typeof settings !== "object") return empty;
+  const raw = (settings as { voucherBranding?: unknown }).voucherBranding;
+  if (!raw || typeof raw !== "object") return empty;
+
+  const obj = raw as StoredVoucherBranding;
+  const strOrNull = (val: unknown, max: number): string | null => {
+    if (typeof val !== "string") return null;
+    const trimmed = val.trim();
+    return trimmed.length > 0 ? trimmed.slice(0, max) : null;
+  };
+
+  const rawLogo = typeof obj.logoDataUrl === "string" ? obj.logoDataUrl.trim() : "";
+  const logoDataUrl =
+    /^data:image\/(png|jpeg|jpg);base64,[A-Za-z0-9+/=]+$/.test(rawLogo) &&
+    rawLogo.length <= 550_000
+      ? rawLogo
+      : null;
+
+  return {
+    workspaceId,
+    legalOrDisplayName: strOrNull(obj.legalOrDisplayName, 140),
+    address: strOrNull(obj.address, 400),
+    phone: strOrNull(obj.phone, 40),
+    email: strOrNull(obj.email, 160),
+    gstin: strOrNull(obj.gstin, 20),
+    logoDataUrl,
+  };
+}
+

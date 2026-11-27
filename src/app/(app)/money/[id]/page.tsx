@@ -1,9 +1,13 @@
 import { Suspense } from "react";
 import { notFound } from "next/navigation";
+import { SchemaPendingNotice } from "@/components/feedback/schema-pending-notice";
 import { InlineRoutePendingState } from "@/components/feedback/status-states";
 import { TransactionDetailView } from "@/components/money/transaction-detail-view";
 import { requireAuthenticatedAppContext } from "@/lib/auth/session";
-import { getTransactionDetail } from "@/lib/data/business-queries";
+import {
+  getTransactionDetail,
+  getWorkspaceVoucherBrandingMap,
+} from "@/lib/data/business-queries";
 
 async function TransactionDetailContent({
   params,
@@ -12,9 +16,25 @@ async function TransactionDetailContent({
 }) {
   const { id } = await params;
   const { workspaces } = await requireAuthenticatedAppContext();
-  const res = await getTransactionDetail(id, workspaces);
+  const realWorkspaceIds = workspaces
+    .filter((w) => w.kind !== "consolidated")
+    .map((w) => w.id);
+
+  const [res, voucherBrandingByWorkspace] = await Promise.all([
+    getTransactionDetail(id, workspaces),
+    getWorkspaceVoucherBrandingMap(realWorkspaceIds),
+  ]);
 
   if (!res.data.transaction) {
+    if (res.schemaPending || res.errorMessage) {
+      return (
+        <SchemaPendingNotice
+          moduleName="Transaction Detail"
+          schemaPending={res.schemaPending}
+          errorMessage={res.errorMessage}
+        />
+      );
+    }
     notFound();
   }
 
@@ -23,6 +43,7 @@ async function TransactionDetailContent({
       transaction={res.data.transaction}
       auditLogs={res.data.auditLogs}
       documents={res.data.documents}
+      voucherBrandingByWorkspace={voucherBrandingByWorkspace}
     />
   );
 }

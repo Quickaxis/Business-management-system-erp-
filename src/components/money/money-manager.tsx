@@ -8,10 +8,12 @@ import {
   ArrowDownLeft,
   ArrowRight,
   ArrowUpRight,
+  FileText,
   IndianRupee,
   Loader2,
   Plus,
   Search,
+  X,
 } from "lucide-react";
 import {
   BackgroundSyncBanner,
@@ -58,6 +60,14 @@ const RecordTransactionModal = dynamic(
   () =>
     import("@/components/money/record-transaction-modal").then(
       (mod) => mod.RecordTransactionModal,
+    ),
+  { ssr: false },
+);
+
+const PaymentVoucherDialog = dynamic(
+  () =>
+    import("@/components/money/payment-voucher-dialog").then(
+      (mod) => mod.PaymentVoucherDialog,
     ),
   { ssr: false },
 );
@@ -181,6 +191,11 @@ export function MoneyManager({
   const [direction, setDirection] = React.useState<"in" | "out">("out");
   const [prefillObligation, setPrefillObligation] =
     React.useState<ObligationRecord | null>(null);
+  const [recentOutTx, setRecentOutTx] =
+    React.useState<TransactionRecord | null>(null);
+  const [voucherTx, setVoucherTx] = React.useState<TransactionRecord | null>(
+    null,
+  );
 
   // Create Obligation modal
   const [obModalOpen, setObModalOpen] = React.useState(false);
@@ -477,6 +492,42 @@ export function MoneyManager({
           errorMessage={errorMessage}
           onRetry={() => router.refresh()}
         />
+      )}
+
+      {recentOutTx && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 shadow-xs">
+          <div className="min-w-0 text-xs text-[var(--foreground)]">
+            <span className="font-semibold">Money Out saved:</span>{" "}
+            <span className="font-medium">{recentOutTx.purpose}</span>{" "}
+            <span className="tabular-nums text-[var(--money-out-text)] font-semibold">
+              ({formatCurrency(recentOutTx.amount)})
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => setVoucherTx(recentOutTx)}
+            >
+              <FileText className="h-3.5 w-3.5" />
+              Generate Payment Voucher
+            </Button>
+            <Link
+              href={`/money/${recentOutTx.id}`}
+              className="text-xs font-medium text-[var(--net-text)] hover:underline px-1.5"
+            >
+              View Transaction
+            </Link>
+            <button
+              type="button"
+              aria-label="Dismiss voucher banner"
+              onClick={() => setRecentOutTx(null)}
+              className="rounded-lg p-1 text-[var(--muted-foreground)] hover:bg-[var(--surface-subtle)] cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
       )}
 
       {/* Summary Strip (database-aggregated settled payments only) */}
@@ -814,10 +865,23 @@ export function MoneyManager({
                                   : "text-[var(--money-out-text)]",
                               )}
                             >
-                              <Link href={`/money/${tx.id}`}>
-                                {tx.direction === "in" ? "+" : "-"}
-                                {formatCurrency(tx.amount)}
-                              </Link>
+                              <div className="inline-flex items-center justify-end gap-2">
+                                {tx.direction === "out" && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setVoucherTx(tx)}
+                                    title="Generate Payment Voucher"
+                                    className="inline-flex items-center gap-1 rounded-[8px] border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[10px] font-medium text-[var(--foreground)] hover:bg-[var(--surface-subtle)] cursor-pointer"
+                                  >
+                                    <FileText className="h-2.5 w-2.5" />
+                                    Voucher
+                                  </button>
+                                )}
+                                <Link href={`/money/${tx.id}`}>
+                                  {tx.direction === "in" ? "+" : "-"}
+                                  {formatCurrency(tx.amount)}
+                                </Link>
+                              </div>
                             </td>
                           </tr>
                         ))}
@@ -829,47 +893,56 @@ export function MoneyManager({
                 {/* Mobile Cards */}
                 <div className="space-y-2.5 md:hidden">
                   {displayedTx.map((tx) => (
-                    <Link
-                      key={tx.id}
-                      href={`/money/${tx.id}`}
-                      className="block"
-                    >
-                      <Card className="p-4 active:bg-[var(--surface-subtle)]">
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="truncate text-sm font-semibold text-[var(--foreground)]">
-                              {tx.purpose}
-                            </div>
-                            <div className="mt-0.5 text-xs text-[var(--muted-foreground)]">
-                              {tx.personName ?? "Unlinked"} ·{" "}
-                              {tx.workspaceName}
-                            </div>
+                    <Card key={tx.id} className="p-4">
+                      <Link
+                        href={`/money/${tx.id}`}
+                        className="flex items-start justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate text-sm font-semibold text-[var(--foreground)]">
+                            {tx.purpose}
                           </div>
-                          <span
-                            className={cn(
-                              "shrink-0 text-sm font-semibold tabular-nums",
-                              tx.direction === "in"
-                                ? "text-[var(--money-in-text)]"
-                                : "text-[var(--money-out-text)]",
-                            )}
-                          >
-                            {tx.direction === "in" ? "+" : "-"}
-                            {formatCurrency(tx.amount)}
-                          </span>
+                          <div className="mt-0.5 text-xs text-[var(--muted-foreground)]">
+                            {tx.personName ?? "Unlinked"} ·{" "}
+                            {tx.workspaceName}
+                          </div>
                         </div>
-                        <div className="mt-2.5 flex items-center justify-between border-t border-[var(--border)] pt-2 text-[11px] text-[var(--muted-foreground)]">
-                          <span>
-                            {formatShortDate(tx.transactionDate)} ·{" "}
-                            {tx.paymentMethod.replace("_", " ").toUpperCase()}
-                          </span>
+                        <span
+                          className={cn(
+                            "shrink-0 text-sm font-semibold tabular-nums",
+                            tx.direction === "in"
+                              ? "text-[var(--money-in-text)]"
+                              : "text-[var(--money-out-text)]",
+                          )}
+                        >
+                          {tx.direction === "in" ? "+" : "-"}
+                          {formatCurrency(tx.amount)}
+                        </span>
+                      </Link>
+                      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-2 text-[11px] text-[var(--muted-foreground)]">
+                        <span>
+                          {formatShortDate(tx.transactionDate)} ·{" "}
+                          {tx.paymentMethod.replace("_", " ").toUpperCase()}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          {tx.direction === "out" && (
+                            <button
+                              type="button"
+                              onClick={() => setVoucherTx(tx)}
+                              className="inline-flex items-center gap-1 rounded-[8px] border border-[var(--border)] bg-[var(--surface-subtle)] px-2 py-0.5 text-[10px] font-medium text-[var(--foreground)] cursor-pointer"
+                            >
+                              <FileText className="h-2.5 w-2.5" />
+                              Voucher
+                            </button>
+                          )}
                           <Badge
                             variant={getTransactionStatusBadgeVariant(tx.status)}
                           >
                             {tx.status.replace("_", " ")}
                           </Badge>
                         </div>
-                      </Card>
-                    </Link>
+                      </div>
+                    </Card>
                   ))}
                 </div>
 
@@ -931,6 +1004,9 @@ export function MoneyManager({
             setOptimisticTransactions((prev) =>
               prev.some((t) => t.id === newTx.id) ? prev : [newTx, ...prev],
             );
+            if (newTx.direction === "out") {
+              setRecentOutTx(newTx);
+            }
             router.refresh();
           }}
         />
@@ -1040,6 +1116,14 @@ export function MoneyManager({
           </form>
         </DialogContent>
       </Dialog>
+
+      {voucherTx && (
+        <PaymentVoucherDialog
+          open={Boolean(voucherTx)}
+          onClose={() => setVoucherTx(null)}
+          transaction={voucherTx}
+        />
+      )}
     </div>
   );
 }
