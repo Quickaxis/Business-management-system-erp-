@@ -19,9 +19,15 @@ import {
   Scale,
   User,
 } from "lucide-react";
+import {
+  BackgroundSyncBanner,
+  ModuleCacheSync,
+  useCachedModuleSnapshot,
+} from "@/components/cache/module-cache-bridge";
 import { CashFlowChart } from "@/components/dashboard/cash-flow-chart";
 import { MetricCard } from "@/components/dashboard/metric-card";
 import { SchemaPendingNotice } from "@/components/feedback/schema-pending-notice";
+import { InlineRoutePendingState } from "@/components/feedback/status-states";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
@@ -34,6 +40,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { useWorkspace } from "@/context/workspace-context";
 import { updateTaskStatusAction } from "@/lib/actions/business-actions";
+import { invalidateModulesForDomain } from "@/lib/cache/module-data-cache";
 import type { DashboardSummaryData } from "@/lib/data/business-queries";
 import { isSettledPaymentStatus } from "@/lib/finance/financial-rules";
 import { formatCurrency, formatHeaderDate, getGreeting } from "@/lib/format";
@@ -76,12 +83,14 @@ function formatShortTimestamp(iso: string): string {
 export function OverviewDashboard({
   summary,
   schemaPending,
+  errorMessage,
   activePreset,
   customFrom,
   customTo,
 }: {
   summary: DashboardSummaryData;
   schemaPending: boolean;
+  errorMessage?: string;
   activePreset: DateRangePreset;
   customFrom: string;
   customTo: string;
@@ -139,6 +148,7 @@ export function OverviewDashboard({
     setTogglingTaskId(taskId);
     const nextStatus = currentStatus === "completed" ? "pending" : "completed";
     await updateTaskStatusAction(taskId, workspaceId, nextStatus);
+    invalidateModulesForDomain("task");
     setTogglingTaskId(null);
   }
 
@@ -199,7 +209,14 @@ export function OverviewDashboard({
         </div>
       </section>
 
-      {schemaPending && <SchemaPendingNotice moduleName="Dashboard & Ledger" />}
+      {(schemaPending || errorMessage) && (
+        <SchemaPendingNotice
+          moduleName="Dashboard & Ledger"
+          schemaPending={schemaPending}
+          errorMessage={errorMessage}
+          onRetry={() => router.refresh()}
+        />
+      )}
 
       {/* Reporting Period Filter */}
       <section className="flex flex-wrap items-center justify-between gap-2.5">
@@ -775,5 +792,63 @@ export function OverviewDashboard({
         </Card>
       </section>
     </div>
+  );
+}
+
+export function DashboardCacheSync({
+  data,
+  schemaPending,
+  errorMessage,
+  variantKey,
+}: {
+  data: DashboardSummaryData;
+  schemaPending: boolean;
+  errorMessage?: string;
+  variantKey: string;
+}) {
+  return (
+    <ModuleCacheSync
+      moduleKey="dashboard"
+      variantKey={variantKey}
+      data={data}
+      schemaPending={schemaPending}
+      errorMessage={errorMessage}
+    />
+  );
+}
+
+export function DashboardCachedFallback({
+  activePreset = "month",
+  customFrom = "",
+  customTo = "",
+}: {
+  activePreset?: DateRangePreset;
+  customFrom?: string;
+  customTo?: string;
+}) {
+  const variantKey = `${activePreset}|${customFrom}|${customTo}`;
+  const cached = useCachedModuleSnapshot<DashboardSummaryData>(
+    "dashboard",
+    variantKey,
+  );
+  if (!cached) {
+    return (
+      <InlineRoutePendingState
+        title="Overview"
+        description="Loading cash flow, obligations, and tasks..."
+      />
+    );
+  }
+  return (
+    <>
+      <BackgroundSyncBanner />
+      <OverviewDashboard
+        summary={cached.data}
+        schemaPending={cached.schemaPending}
+        activePreset={activePreset}
+        customFrom={customFrom}
+        customTo={customTo}
+      />
+    </>
   );
 }

@@ -17,8 +17,17 @@ import {
   UserPlus,
   Users,
 } from "lucide-react";
+import {
+  BackgroundSyncBanner,
+  ModuleCacheSync,
+  useCachedModuleSnapshot,
+} from "@/components/cache/module-cache-bridge";
 import { SchemaPendingNotice } from "@/components/feedback/schema-pending-notice";
-import { EmptyState } from "@/components/feedback/status-states";
+import {
+  EmptyState,
+  ErrorState,
+  InlineRoutePendingState,
+} from "@/components/feedback/status-states";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -33,6 +42,7 @@ import { Input } from "@/components/ui/input";
 import { TablePagination } from "@/components/ui/table-pagination";
 import { useWorkspace } from "@/context/workspace-context";
 import { addPersonUpiAction } from "@/lib/actions/business-actions";
+import { invalidateModulesForDomain } from "@/lib/cache/module-data-cache";
 import {
   buildDirectPersonUpiIntent,
   buildUpiPaymentUri,
@@ -89,12 +99,15 @@ function waHref(phone: string | null): string | null {
 export function PeopleManager({
   initialPeople,
   schemaPending,
+  errorMessage,
 }: {
   initialPeople: PersonRecord[];
   schemaPending: boolean;
+  errorMessage?: string;
 }) {
   const router = useRouter();
   const { workspaces, activeWorkspace, scopedWorkspaceIds } = useWorkspace();
+  const hasLoadError = schemaPending || Boolean(errorMessage);
 
   const [optimisticPeople, setOptimisticPeople] = React.useState<
     PersonRecord[]
@@ -287,6 +300,7 @@ export function PeopleManager({
       ...prev,
       [person.id]: [savedUpi, ...(prev[person.id] ?? [])],
     }));
+    invalidateModulesForDomain("upi");
 
     const nextIntent = buildDirectPersonUpiIntent(
       {
@@ -400,7 +414,14 @@ export function PeopleManager({
         </Button>
       </div>
 
-      {schemaPending && <SchemaPendingNotice moduleName="People Directory" />}
+      {hasLoadError && (
+        <SchemaPendingNotice
+          moduleName="People Directory"
+          schemaPending={schemaPending}
+          errorMessage={errorMessage}
+          onRetry={() => router.refresh()}
+        />
+      )}
 
       {/* Filter Toolbar */}
       <Card>
@@ -480,8 +501,17 @@ export function PeopleManager({
         </CardContent>
       </Card>
 
-      {/* Empty State */}
-      {filtered.length === 0 ? (
+      {/* Empty or Error State */}
+      {hasLoadError && localPeople.length === 0 ? (
+        <ErrorState
+          title="Could not load People Directory"
+          description={
+            errorMessage ??
+            "The server could not fetch your contacts right now. No contacts were modified or deleted."
+          }
+          onRetry={() => router.refresh()}
+        />
+      ) : filtered.length === 0 ? (
         <EmptyState
           icon={<Users className="h-5 w-5" />}
           title={
@@ -782,6 +812,7 @@ export function PeopleManager({
             setOptimisticPeople((prev) =>
               prev.some((p) => p.id === saved.id) ? prev : [optimistic, ...prev],
             );
+            router.refresh();
           }}
         />
       )}
@@ -973,6 +1004,46 @@ export function PeopleManager({
         </DialogContent>
       </Dialog>
     </div>
+  );
+}
+
+export function PeopleCacheSync({
+  data,
+  schemaPending,
+  errorMessage,
+}: {
+  data: PersonRecord[];
+  schemaPending: boolean;
+  errorMessage?: string;
+}) {
+  return (
+    <ModuleCacheSync
+      moduleKey="people"
+      data={data}
+      schemaPending={schemaPending}
+      errorMessage={errorMessage}
+    />
+  );
+}
+
+export function PeopleCachedFallback() {
+  const cached = useCachedModuleSnapshot<PersonRecord[]>("people");
+  if (!cached) {
+    return (
+      <InlineRoutePendingState
+        title="People"
+        description="Loading contacts & balances..."
+      />
+    );
+  }
+  return (
+    <>
+      <BackgroundSyncBanner />
+      <PeopleManager
+        initialPeople={cached.data}
+        schemaPending={cached.schemaPending}
+      />
+    </>
   );
 }
 

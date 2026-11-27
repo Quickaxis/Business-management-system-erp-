@@ -44,6 +44,13 @@ export async function GET(request: NextRequest) {
     status,
   });
 
+  if (result.schemaPending || result.errorMessage) {
+    return NextResponse.json(
+      { error: result.errorMessage ?? "Unable to load transactions." },
+      { status: 503 },
+    );
+  }
+
   return NextResponse.json(result.data);
 }
 

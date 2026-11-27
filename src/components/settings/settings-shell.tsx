@@ -12,6 +12,12 @@ import {
   Tag,
   User,
 } from "lucide-react";
+import {
+  BackgroundSyncBanner,
+  ModuleCacheSync,
+  useCachedModuleSnapshot,
+} from "@/components/cache/module-cache-bridge";
+import { InlineRoutePendingState } from "@/components/feedback/status-states";
 import { CustomCategoriesCard } from "@/components/settings/custom-categories-card";
 import type { WorkspaceCustomCategory } from "@/types/workspace";
 import { Badge } from "@/components/ui/badge";
@@ -26,6 +32,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useWorkspace } from "@/context/workspace-context";
+import { clearAllModuleCache } from "@/lib/cache/module-data-cache";
 import { signOutAction } from "@/lib/auth/actions";
 import {
   updateProfileAction,
@@ -73,7 +80,7 @@ export function SettingsShell({
           </p>
         </div>
 
-        <form action={signOutAction}>
+        <form action={signOutAction} onSubmit={() => clearAllModuleCache()}>
           <Button type="submit" variant="outline" size="sm">
             <LogOut className="h-3.5 w-3.5" />
             Sign out
@@ -360,5 +367,53 @@ function SecurityRow({
       </div>
       <Badge variant={badgeVariant}>{badgeText}</Badge>
     </div>
+  );
+}
+
+export function SettingsCacheSync({
+  data,
+  schemaPending = false,
+}: {
+  data: Record<string, WorkspaceCustomCategory[]>;
+  schemaPending?: boolean;
+}) {
+  return (
+    <ModuleCacheSync
+      moduleKey="settings"
+      data={data}
+      schemaPending={schemaPending}
+    />
+  );
+}
+
+export function SettingsCachedFallback({
+  r2Configured = false,
+  initialTab = "profile",
+}: {
+  r2Configured?: boolean;
+  initialTab?: "profile" | "workspaces" | "categories" | "security";
+}) {
+  const cached =
+    useCachedModuleSnapshot<Record<string, WorkspaceCustomCategory[]>>(
+      "settings",
+    );
+  if (!cached) {
+    return (
+      <InlineRoutePendingState
+        title="Settings"
+        description="Loading profile, companies, and custom categories..."
+      />
+    );
+  }
+  return (
+    <>
+      <BackgroundSyncBanner />
+      <SettingsShell
+        key={initialTab}
+        r2Configured={r2Configured}
+        initialTab={initialTab}
+        customCategoriesByWorkspace={cached.data}
+      />
+    </>
   );
 }

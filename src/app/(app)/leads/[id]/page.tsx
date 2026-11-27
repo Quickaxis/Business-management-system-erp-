@@ -1,6 +1,6 @@
 import { Suspense } from "react";
 import { notFound } from "next/navigation";
-import { DashboardLoadingState } from "@/components/feedback/status-states";
+import { InlineRoutePendingState } from "@/components/feedback/status-states";
 import { LeadDetailView } from "@/components/leads/lead-detail-view";
 import { requireAuthenticatedAppContext } from "@/lib/auth/session";
 import { getLeadDetail } from "@/lib/data/business-queries";
@@ -32,7 +32,14 @@ export default function LeadDetailPage({
   params: Promise<{ id: string }>;
 }) {
   return (
-    <Suspense fallback={<DashboardLoadingState />}>
+    <Suspense
+      fallback={
+        <InlineRoutePendingState
+          title="Lead Detail"
+          description="Loading prospect requirements and follow-up timeline..."
+        />
+      }
+    >
       <LeadDetailContent params={params} />
     </Suspense>
   );

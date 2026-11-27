@@ -3,8 +3,17 @@
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import { FolderKanban, Loader2, MapPin, Plus } from "lucide-react";
+import {
+  BackgroundSyncBanner,
+  ModuleCacheSync,
+  useCachedModuleSnapshot,
+} from "@/components/cache/module-cache-bridge";
 import { SchemaPendingNotice } from "@/components/feedback/schema-pending-notice";
-import { EmptyState } from "@/components/feedback/status-states";
+import {
+  EmptyState,
+  ErrorState,
+  InlineRoutePendingState,
+} from "@/components/feedback/status-states";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -20,6 +29,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useWorkspace } from "@/context/workspace-context";
 import { WorkspaceDestinationField } from "@/components/workspace/workspace-destination-field";
 import { createProjectAction } from "@/lib/actions/business-actions";
+import { invalidateModulesForDomain } from "@/lib/cache/module-data-cache";
 import { formatCurrency } from "@/lib/format";
 import {
   MODULE_ICON_TONES,
@@ -32,12 +42,15 @@ import type { ProjectRecord, ProjectStatus } from "@/types/workspace";
 export function ProjectsManager({
   initialProjects,
   schemaPending,
+  errorMessage,
 }: {
   initialProjects: ProjectRecord[];
   schemaPending: boolean;
+  errorMessage?: string;
 }) {
   const router = useRouter();
   const { workspaces, activeWorkspace, scopedWorkspaceIds } = useWorkspace();
+  const hasLoadError = schemaPending || Boolean(errorMessage);
 
   const [optimisticProjects, setOptimisticProjects] = React.useState<
     ProjectRecord[]
@@ -140,6 +153,7 @@ export function ProjectsManager({
     setExpectedCompletionDate("");
     setDescription("");
     setAddOpen(false);
+    invalidateModulesForDomain("project");
   }
 
   return (
@@ -174,9 +188,25 @@ export function ProjectsManager({
         </Button>
       </div>
 
-      {schemaPending && <SchemaPendingNotice moduleName="Projects" />}
+      {hasLoadError && (
+        <SchemaPendingNotice
+          moduleName="Projects"
+          schemaPending={schemaPending}
+          errorMessage={errorMessage}
+          onRetry={() => router.refresh()}
+        />
+      )}
 
-      {localProjects.length === 0 ? (
+      {hasLoadError && localProjects.length === 0 ? (
+        <ErrorState
+          title="Could not load Projects"
+          description={
+            errorMessage ??
+            "The server could not fetch projects right now. No projects were deleted."
+          }
+          onRetry={() => router.refresh()}
+        />
+      ) : localProjects.length === 0 ? (
         <EmptyState
           icon={<FolderKanban className="h-5 w-5" />}
           title="No projects in this workspace yet."
@@ -379,6 +409,46 @@ export function ProjectsManager({
         </DialogContent>
       </Dialog>
     </div>
+  );
+}
+
+export function ProjectsCacheSync({
+  data,
+  schemaPending,
+  errorMessage,
+}: {
+  data: ProjectRecord[];
+  schemaPending: boolean;
+  errorMessage?: string;
+}) {
+  return (
+    <ModuleCacheSync
+      moduleKey="projects"
+      data={data}
+      schemaPending={schemaPending}
+      errorMessage={errorMessage}
+    />
+  );
+}
+
+export function ProjectsCachedFallback() {
+  const cached = useCachedModuleSnapshot<ProjectRecord[]>("projects");
+  if (!cached) {
+    return (
+      <InlineRoutePendingState
+        title="Projects & Sites"
+        description="Loading project financials and site trackers..."
+      />
+    );
+  }
+  return (
+    <>
+      <BackgroundSyncBanner />
+      <ProjectsManager
+        initialProjects={cached.data}
+        schemaPending={cached.schemaPending}
+      />
+    </>
   );
 }
 

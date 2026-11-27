@@ -14,8 +14,17 @@ import {
   Target,
   User,
 } from "lucide-react";
+import {
+  BackgroundSyncBanner,
+  ModuleCacheSync,
+  useCachedModuleSnapshot,
+} from "@/components/cache/module-cache-bridge";
 import { SchemaPendingNotice } from "@/components/feedback/schema-pending-notice";
-import { EmptyState } from "@/components/feedback/status-states";
+import {
+  EmptyState,
+  ErrorState,
+  InlineRoutePendingState,
+} from "@/components/feedback/status-states";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -35,6 +44,7 @@ import {
   createTaskAction,
   updateTaskStatusAction,
 } from "@/lib/actions/business-actions";
+import { invalidateModulesForDomain } from "@/lib/cache/module-data-cache";
 import {
   COMPACT_SELECT_CLASS,
   MODULE_ICON_TONES,
@@ -57,16 +67,19 @@ export function TasksManager({
   leads: initialLeads = [],
   projects: initialProjects = [],
   schemaPending,
+  errorMessage,
 }: {
   initialTasks: TaskRecord[];
   people?: { id: string; workspaceId: string; fullName: string }[];
   leads?: { id: string; workspaceId: string; leadName: string }[];
   projects?: { id: string; workspaceId: string; name: string }[];
   schemaPending: boolean;
+  errorMessage?: string;
 }) {
   const router = useRouter();
   const { workspaces, activeWorkspace, scopedWorkspaceIds } = useWorkspace();
   const isConsolidated = activeWorkspace.kind === "consolidated";
+  const hasLoadError = schemaPending || Boolean(errorMessage);
 
   const [lazyOptions, setLazyOptions] = React.useState<{
     scopeKey: string;
@@ -261,6 +274,7 @@ export function TasksManager({
     setLeadId("");
     setProjectId("");
     setAddOpen(false);
+    invalidateModulesForDomain("task");
   }
 
   async function handleStatusChange(t: TaskRecord, nextStatus: TaskStatus) {
@@ -268,7 +282,10 @@ export function TasksManager({
       ...prev,
       [t.id]: { fromStatus: t.status, nextStatus },
     }));
-    await updateTaskStatusAction(t.id, t.workspaceId, nextStatus);
+    const res = await updateTaskStatusAction(t.id, t.workspaceId, nextStatus);
+    if (res.status !== "error") {
+      invalidateModulesForDomain("task");
+    }
   }
 
   const scopedPeople = React.useMemo(
@@ -421,7 +438,14 @@ export function TasksManager({
         </Button>
       </div>
 
-      {schemaPending && <SchemaPendingNotice moduleName="Tasks" />}
+      {hasLoadError && (
+        <SchemaPendingNotice
+          moduleName="Tasks"
+          schemaPending={schemaPending}
+          errorMessage={errorMessage}
+          onRetry={() => router.refresh()}
+        />
+      )}
 
       {/* Filter Tabs */}
       <div className="flex flex-wrap gap-1.5">
@@ -460,8 +484,17 @@ export function TasksManager({
         ))}
       </div>
 
-      {/* Task List or Compact Empty State */}
-      {filtered.length === 0 ? (
+      {/* Task List or Compact Empty/Error State */}
+      {hasLoadError && localTasks.length === 0 ? (
+        <ErrorState
+          title="Could not load Tasks"
+          description={
+            errorMessage ??
+            "The server could not load tasks right now. No tasks were deleted."
+          }
+          onRetry={() => router.refresh()}
+        />
+      ) : filtered.length === 0 ? (
         <EmptyState
           icon={<CheckSquare className="h-4 w-4" />}
           title={
@@ -774,5 +807,45 @@ export function TasksManager({
         </DialogContent>
       </Dialog>
     </div>
+  );
+}
+
+export function TasksCacheSync({
+  data,
+  schemaPending,
+  errorMessage,
+}: {
+  data: TaskRecord[];
+  schemaPending: boolean;
+  errorMessage?: string;
+}) {
+  return (
+    <ModuleCacheSync
+      moduleKey="tasks"
+      data={data}
+      schemaPending={schemaPending}
+      errorMessage={errorMessage}
+    />
+  );
+}
+
+export function TasksCachedFallback() {
+  const cached = useCachedModuleSnapshot<TaskRecord[]>("tasks");
+  if (!cached) {
+    return (
+      <InlineRoutePendingState
+        title="Tasks & Reminders"
+        description="Loading pending operational tasks and due reminders..."
+      />
+    );
+  }
+  return (
+    <>
+      <BackgroundSyncBanner />
+      <TasksManager
+        initialTasks={cached.data}
+        schemaPending={cached.schemaPending}
+      />
+    </>
   );
 }

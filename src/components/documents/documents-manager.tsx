@@ -19,8 +19,16 @@ import {
   UploadCloud,
   User,
 } from "lucide-react";
+import {
+  BackgroundSyncBanner,
+  ModuleCacheSync,
+  useCachedModuleSnapshot,
+} from "@/components/cache/module-cache-bridge";
 import { SchemaPendingNotice } from "@/components/feedback/schema-pending-notice";
-import { EmptyState } from "@/components/feedback/status-states";
+import {
+  EmptyState,
+  InlineRoutePendingState,
+} from "@/components/feedback/status-states";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
@@ -48,6 +56,7 @@ import {
   saveDocumentMetadataAction,
   updateNoteAction,
 } from "@/lib/actions/business-actions";
+import { invalidateModulesForDomain } from "@/lib/cache/module-data-cache";
 import { formatCurrency } from "@/lib/format";
 import {
   COMPACT_SELECT_CLASS,
@@ -88,6 +97,7 @@ export function DocumentsManager({
   projects: initialProjects = [],
   transactions: initialTransactions = [],
   schemaPending,
+  errorMessage,
   r2Configured,
   initialTab = "documents",
 }: {
@@ -98,6 +108,7 @@ export function DocumentsManager({
   projects?: { id: string; workspaceId: string; name: string }[];
   transactions?: { id: string; workspaceId: string; purpose: string; amount: number }[];
   schemaPending: boolean;
+  errorMessage?: string;
   r2Configured: boolean;
   initialTab?: "documents" | "notes";
 }) {
@@ -483,6 +494,7 @@ export function DocumentsManager({
     }
 
     setNoteModalOpen(false);
+    invalidateModulesForDomain("document");
   }
 
   async function handleUpload(e: React.FormEvent) {
@@ -587,6 +599,7 @@ export function DocumentsManager({
         });
         setSelectedFile(null);
         if (fileInputRef.current) fileInputRef.current.value = "";
+        invalidateModulesForDomain("document");
       }
     } catch {
       setUploadErr("Network error while uploading file.");
@@ -641,8 +654,13 @@ export function DocumentsManager({
         </Button>
       </div>
 
-      {schemaPending && (
-        <SchemaPendingNotice moduleName="Documents & Notes" />
+      {(schemaPending || errorMessage) && (
+        <SchemaPendingNotice
+          moduleName="Documents & Notes"
+          schemaPending={schemaPending}
+          errorMessage={errorMessage}
+          onRetry={() => router.refresh()}
+        />
       )}
 
       <Tabs
@@ -1247,5 +1265,57 @@ export function DocumentsManager({
         </DialogContent>
       </Dialog>
     </div>
+  );
+}
+
+type CachedDocumentsPayload = {
+  documents: DocumentMetadataRecord[];
+  notes: NoteRecord[];
+};
+
+export function DocumentsCacheSync({
+  data,
+  schemaPending,
+  errorMessage,
+}: {
+  data: CachedDocumentsPayload;
+  schemaPending: boolean;
+  errorMessage?: string;
+}) {
+  return (
+    <ModuleCacheSync
+      moduleKey="documents"
+      data={data}
+      schemaPending={schemaPending}
+      errorMessage={errorMessage}
+    />
+  );
+}
+
+export function DocumentsCachedFallback({
+  r2Configured = false,
+}: {
+  r2Configured?: boolean;
+}) {
+  const cached =
+    useCachedModuleSnapshot<CachedDocumentsPayload>("documents");
+  if (!cached) {
+    return (
+      <InlineRoutePendingState
+        title="Documents & Notes"
+        description="Loading uploaded files and structured business notes..."
+      />
+    );
+  }
+  return (
+    <>
+      <BackgroundSyncBanner />
+      <DocumentsManager
+        documents={cached.data.documents}
+        notes={cached.data.notes}
+        schemaPending={cached.schemaPending}
+        r2Configured={r2Configured}
+      />
+    </>
   );
 }

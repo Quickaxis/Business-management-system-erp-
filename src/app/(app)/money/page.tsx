@@ -1,7 +1,10 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
-import { DashboardLoadingState } from "@/components/feedback/status-states";
-import { MoneyManager } from "@/components/money/money-manager";
+import {
+  MoneyCachedFallback,
+  MoneyCacheSync,
+  MoneyManager,
+} from "@/components/money/money-manager";
 import { requireAuthenticatedAppContext } from "@/lib/auth/session";
 import { getMoneyData } from "@/lib/data/business-queries";
 
@@ -21,17 +24,25 @@ async function MoneyContent({
   const res = await getMoneyData(scopedWorkspaceIds, workspaces);
 
   return (
-    <MoneyManager
-      transactions={res.data.transactions}
-      totalTransactionsCount={res.data.totalTransactionsCount}
-      obligations={res.data.obligations}
-      people={res.data.people}
-      projects={res.data.projects}
-      customCategoriesByWorkspace={res.data.customCategoriesByWorkspace}
-      summary={res.data.summary}
-      schemaPending={res.schemaPending}
-      initialTab={params.tab ?? "overview"}
-    />
+    <>
+      <MoneyCacheSync
+        data={res.data}
+        schemaPending={res.schemaPending}
+        errorMessage={res.errorMessage}
+      />
+      <MoneyManager
+        transactions={res.data.transactions}
+        totalTransactionsCount={res.data.totalTransactionsCount}
+        obligations={res.data.obligations}
+        people={res.data.people}
+        projects={res.data.projects}
+        customCategoriesByWorkspace={res.data.customCategoriesByWorkspace}
+        summary={res.data.summary}
+        schemaPending={res.schemaPending}
+        errorMessage={res.errorMessage}
+        initialTab={params.tab ?? "overview"}
+      />
+    </>
   );
 }
 
@@ -41,7 +52,7 @@ export default function MoneyPage({
   searchParams: Promise<{ tab?: string }>;
 }) {
   return (
-    <Suspense fallback={<DashboardLoadingState />}>
+    <Suspense fallback={<MoneyCachedFallback />}>
       <MoneyContent searchParams={searchParams} />
     </Suspense>
   );

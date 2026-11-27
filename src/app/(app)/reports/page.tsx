@@ -1,7 +1,10 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
-import { DashboardLoadingState } from "@/components/feedback/status-states";
-import { ReportsView } from "@/components/reports/reports-view";
+import {
+  ReportsCachedFallback,
+  ReportsCacheSync,
+  ReportsView,
+} from "@/components/reports/reports-view";
 import { requireAuthenticatedAppContext } from "@/lib/auth/session";
 import { getReportsData } from "@/lib/data/business-queries";
 import type { DateRangePreset } from "@/types/workspace";
@@ -30,7 +33,7 @@ export default function ReportsPage({
   }>;
 }) {
   return (
-    <Suspense fallback={<DashboardLoadingState />}>
+    <Suspense fallback={<ReportsCachedFallback />}>
       <ReportsContent searchParams={searchParams} />
     </Suspense>
   );
@@ -67,15 +70,27 @@ async function ReportsContent({
     workspaceFilter,
   );
 
+  const customFrom = params.from ?? "";
+  const customTo = params.to ?? "";
+
   return (
-    <ReportsView
-      key={`${activeWorkspace.id}|${preset}|${params.from ?? ""}|${params.to ?? ""}|${workspaceFilter}`}
-      data={res.data}
-      schemaPending={res.schemaPending}
-      activePreset={preset}
-      customFrom={params.from ?? ""}
-      customTo={params.to ?? ""}
-      selectedWorkspaceFilter={workspaceFilter}
-    />
+    <>
+      <ReportsCacheSync
+        data={res.data}
+        schemaPending={res.schemaPending}
+        errorMessage={res.errorMessage}
+        variantKey={`${preset}|${customFrom}|${customTo}|${workspaceFilter}`}
+      />
+      <ReportsView
+        key={`${activeWorkspace.id}|${preset}|${customFrom}|${customTo}|${workspaceFilter}`}
+        data={res.data}
+        schemaPending={res.schemaPending}
+        errorMessage={res.errorMessage}
+        activePreset={preset}
+        customFrom={customFrom}
+        customTo={customTo}
+        selectedWorkspaceFilter={workspaceFilter}
+      />
+    </>
   );
 }

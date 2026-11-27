@@ -13,8 +13,17 @@ import {
   Search,
   Target,
 } from "lucide-react";
+import {
+  BackgroundSyncBanner,
+  ModuleCacheSync,
+  useCachedModuleSnapshot,
+} from "@/components/cache/module-cache-bridge";
 import { SchemaPendingNotice } from "@/components/feedback/schema-pending-notice";
-import { EmptyState } from "@/components/feedback/status-states";
+import {
+  EmptyState,
+  ErrorState,
+  InlineRoutePendingState,
+} from "@/components/feedback/status-states";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -34,6 +43,7 @@ import {
   createLeadAction,
   updateLeadStageAction,
 } from "@/lib/actions/business-actions";
+import { invalidateModulesForDomain } from "@/lib/cache/module-data-cache";
 import { formatCurrency } from "@/lib/format";
 import {
   COMPACT_SELECT_CLASS,
@@ -77,12 +87,15 @@ function waUrl(phone: string | null): string | null {
 export function LeadsManager({
   initialLeads,
   schemaPending,
+  errorMessage,
 }: {
   initialLeads: LeadRecord[];
   schemaPending: boolean;
+  errorMessage?: string;
 }) {
   const router = useRouter();
   const { workspaces, activeWorkspace, scopedWorkspaceIds } = useWorkspace();
+  const hasLoadError = schemaPending || Boolean(errorMessage);
 
   const [optimisticLeads, setOptimisticLeads] = React.useState<LeadRecord[]>([]);
   const [stageOverrides, setStageOverrides] = React.useState<
@@ -215,6 +228,7 @@ export function LeadsManager({
     setNextFollowUpAt("");
     setRequirements("");
     setAddOpen(false);
+    invalidateModulesForDomain("lead");
   }
 
   async function handleStageChange(
@@ -230,6 +244,7 @@ export function LeadsManager({
       }));
     }
     await updateLeadStageAction(leadId, workspaceId, nextStage);
+    invalidateModulesForDomain("lead");
   }
 
   const filtered = React.useMemo(() => {
@@ -371,8 +386,13 @@ export function LeadsManager({
         </div>
       </div>
 
-      {schemaPending && (
-        <SchemaPendingNotice moduleName="Leads & Follow-ups" />
+      {hasLoadError && (
+        <SchemaPendingNotice
+          moduleName="Leads & Follow-ups"
+          schemaPending={schemaPending}
+          errorMessage={errorMessage}
+          onRetry={() => router.refresh()}
+        />
       )}
 
       {/* Follow-up Filters & Search */}
@@ -435,7 +455,16 @@ export function LeadsManager({
         </CardContent>
       </Card>
 
-      {filtered.length === 0 ? (
+      {hasLoadError && localLeads.length === 0 ? (
+        <ErrorState
+          title="Could not load Leads & Follow-ups"
+          description={
+            errorMessage ??
+            "The server could not load your leads right now. No leads were deleted."
+          }
+          onRetry={() => router.refresh()}
+        />
+      ) : filtered.length === 0 ? (
         <EmptyState
           icon={<Target className="h-5 w-5" />}
           title="No leads match this view."
@@ -788,6 +817,46 @@ export function LeadsManager({
         </DialogContent>
       </Dialog>
     </div>
+  );
+}
+
+export function LeadsCacheSync({
+  data,
+  schemaPending,
+  errorMessage,
+}: {
+  data: LeadRecord[];
+  schemaPending: boolean;
+  errorMessage?: string;
+}) {
+  return (
+    <ModuleCacheSync
+      moduleKey="leads"
+      data={data}
+      schemaPending={schemaPending}
+      errorMessage={errorMessage}
+    />
+  );
+}
+
+export function LeadsCachedFallback() {
+  const cached = useCachedModuleSnapshot<LeadRecord[]>("leads");
+  if (!cached) {
+    return (
+      <InlineRoutePendingState
+        title="Leads & Follow-ups"
+        description="Loading inquiries and follow-up pipeline..."
+      />
+    );
+  }
+  return (
+    <>
+      <BackgroundSyncBanner />
+      <LeadsManager
+        initialLeads={cached.data}
+        schemaPending={cached.schemaPending}
+      />
+    </>
   );
 }
 

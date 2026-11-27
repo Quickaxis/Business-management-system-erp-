@@ -1,7 +1,10 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
-import { DashboardLoadingState } from "@/components/feedback/status-states";
-import { SettingsShell } from "@/components/settings/settings-shell";
+import {
+  SettingsCachedFallback,
+  SettingsCacheSync,
+  SettingsShell,
+} from "@/components/settings/settings-shell";
 import { requireAuthenticatedAppContext } from "@/lib/auth/session";
 import { getWorkspaceCustomCategoriesMap } from "@/lib/data/business-queries";
 import { isR2Configured } from "@/lib/r2/client";
@@ -31,12 +34,15 @@ async function SettingsContent({
       : "profile";
 
   return (
-    <SettingsShell
-      key={initialTab}
-      r2Configured={isR2Configured()}
-      initialTab={initialTab}
-      customCategoriesByWorkspace={customCategoriesByWorkspace}
-    />
+    <>
+      <SettingsCacheSync data={customCategoriesByWorkspace} />
+      <SettingsShell
+        key={initialTab}
+        r2Configured={isR2Configured()}
+        initialTab={initialTab}
+        customCategoriesByWorkspace={customCategoriesByWorkspace}
+      />
+    </>
   );
 }
 
@@ -46,7 +52,9 @@ export default function SettingsPage({
   searchParams: Promise<{ tab?: string }>;
 }) {
   return (
-    <Suspense fallback={<DashboardLoadingState />}>
+    <Suspense
+      fallback={<SettingsCachedFallback r2Configured={isR2Configured()} />}
+    >
       <SettingsContent searchParams={searchParams} />
     </Suspense>
   );

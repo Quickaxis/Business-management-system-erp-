@@ -18,9 +18,15 @@ import {
   Scale,
   Search,
 } from "lucide-react";
+import {
+  BackgroundSyncBanner,
+  ModuleCacheSync,
+  useCachedModuleSnapshot,
+} from "@/components/cache/module-cache-bridge";
 import { CashFlowChart } from "@/components/dashboard/cash-flow-chart";
 import { MetricCard } from "@/components/dashboard/metric-card";
 import { SchemaPendingNotice } from "@/components/feedback/schema-pending-notice";
+import { InlineRoutePendingState } from "@/components/feedback/status-states";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
@@ -69,6 +75,7 @@ function formatShortDate(iso: string): string {
 export function ReportsView({
   data,
   schemaPending,
+  errorMessage,
   activePreset,
   customFrom,
   customTo,
@@ -76,6 +83,7 @@ export function ReportsView({
 }: {
   data: ReportsPageData;
   schemaPending: boolean;
+  errorMessage?: string;
   activePreset: DateRangePreset;
   customFrom: string;
   customTo: string;
@@ -248,7 +256,14 @@ export function ReportsView({
         </div>
       </div>
 
-      {schemaPending && <SchemaPendingNotice moduleName="Reports" />}
+      {(schemaPending || errorMessage) && (
+        <SchemaPendingNotice
+          moduleName="Reports"
+          schemaPending={schemaPending}
+          errorMessage={errorMessage}
+          onRetry={() => router.refresh()}
+        />
+      )}
 
       {/* Period & Workspace Filters */}
       <Card>
@@ -824,5 +839,66 @@ export function ReportsView({
         </CardContent>
       </Card>
     </div>
+  );
+}
+
+export function ReportsCacheSync({
+  data,
+  schemaPending,
+  errorMessage,
+  variantKey,
+}: {
+  data: ReportsPageData;
+  schemaPending: boolean;
+  errorMessage?: string;
+  variantKey: string;
+}) {
+  return (
+    <ModuleCacheSync
+      moduleKey="reports"
+      variantKey={variantKey}
+      data={data}
+      schemaPending={schemaPending}
+      errorMessage={errorMessage}
+    />
+  );
+}
+
+export function ReportsCachedFallback({
+  activePreset = "month",
+  customFrom = "",
+  customTo = "",
+  selectedWorkspaceFilter = "all",
+}: {
+  activePreset?: DateRangePreset;
+  customFrom?: string;
+  customTo?: string;
+  selectedWorkspaceFilter?: string;
+}) {
+  const variantKey = `${activePreset}|${customFrom}|${customTo}|${selectedWorkspaceFilter}`;
+  const cached = useCachedModuleSnapshot<ReportsPageData>(
+    "reports",
+    variantKey,
+  );
+  if (!cached) {
+    return (
+      <InlineRoutePendingState
+        title="Reports"
+        description="Computing period cash flow totals and ledger breakdown..."
+      />
+    );
+  }
+  return (
+    <>
+      <BackgroundSyncBanner />
+      <ReportsView
+        data={cached.data}
+        schemaPending={cached.schemaPending}
+        activePreset={activePreset}
+        customFrom={customFrom}
+        customTo={customTo}
+        selectedWorkspaceFilter={selectedWorkspaceFilter}
+      />
+    </>
   );
 }

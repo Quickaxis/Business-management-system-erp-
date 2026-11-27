@@ -1,6 +1,9 @@
 import { Suspense } from "react";
-import { OverviewDashboard } from "@/components/dashboard/overview-dashboard";
-import { DashboardLoadingState } from "@/components/feedback/status-states";
+import {
+  DashboardCachedFallback,
+  DashboardCacheSync,
+  OverviewDashboard,
+} from "@/components/dashboard/overview-dashboard";
 import { requireAuthenticatedAppContext } from "@/lib/auth/session";
 import { getDashboardSummary } from "@/lib/data/business-queries";
 import type { DateRangePreset } from "@/types/workspace";
@@ -36,14 +39,26 @@ async function HomeContent({
     params.to,
   );
 
+  const customFrom = params.from ?? "";
+  const customTo = params.to ?? "";
+
   return (
-    <OverviewDashboard
-      summary={summary.data}
-      schemaPending={summary.schemaPending}
-      activePreset={preset}
-      customFrom={params.from ?? ""}
-      customTo={params.to ?? ""}
-    />
+    <>
+      <DashboardCacheSync
+        data={summary.data}
+        schemaPending={summary.schemaPending}
+        errorMessage={summary.errorMessage}
+        variantKey={`${preset}|${customFrom}|${customTo}`}
+      />
+      <OverviewDashboard
+        summary={summary.data}
+        schemaPending={summary.schemaPending}
+        errorMessage={summary.errorMessage}
+        activePreset={preset}
+        customFrom={customFrom}
+        customTo={customTo}
+      />
+    </>
   );
 }
 
@@ -53,7 +68,7 @@ export default function HomePage({
   searchParams: Promise<{ period?: string; from?: string; to?: string }>;
 }) {
   return (
-    <Suspense fallback={<DashboardLoadingState />}>
+    <Suspense fallback={<DashboardCachedFallback />}>
       <HomeContent searchParams={searchParams} />
     </Suspense>
   );

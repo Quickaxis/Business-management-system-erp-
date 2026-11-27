@@ -19,6 +19,7 @@ import {
   deleteTransactionAction,
   updateTransactionAction,
 } from "@/lib/actions/business-actions";
+import { invalidateModulesForDomain } from "@/lib/cache/module-data-cache";
 import { formatCurrency } from "@/lib/format";
 import {
   getTransactionStatusBadgeVariant,
@@ -95,6 +96,7 @@ export function TransactionDetailView({
     setSaving(false);
     setMessage(res.message ?? null);
     if (res.status === "success") {
+      invalidateModulesForDomain("transaction");
       router.refresh();
     }
   }
@@ -107,6 +109,7 @@ export function TransactionDetailView({
     );
     setDeleting(false);
     if (res.status === "success") {
+      invalidateModulesForDomain("transaction");
       router.push("/money");
       router.refresh();
     } else {

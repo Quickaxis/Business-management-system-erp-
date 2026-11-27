@@ -15,6 +15,7 @@ import {
   createPersonAction,
   linkPersonToWorkspaceAction,
 } from "@/lib/actions/business-actions";
+import { invalidateModulesForDomain } from "@/lib/cache/module-data-cache";
 import { SELECT_CONTROL_CLASS } from "@/lib/theme/palette";
 
 const INPUT_CONTROL_CLASS =
@@ -220,6 +221,7 @@ export function AddPersonModal({
 
     setSaving(false);
     resetForm();
+    invalidateModulesForDomain("person");
     onSaved?.({ id: candidate.id, fullName: candidate.fullName });
     onClose();
   }
@@ -294,6 +296,7 @@ export function AddPersonModal({
     }
 
     resetForm();
+    invalidateModulesForDomain("person");
     onSaved?.({
       ...res.data,
       workspaceId: primaryWorkspaceId,

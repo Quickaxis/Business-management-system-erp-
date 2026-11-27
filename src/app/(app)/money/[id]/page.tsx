@@ -1,6 +1,6 @@
 import { Suspense } from "react";
 import { notFound } from "next/navigation";
-import { DashboardLoadingState } from "@/components/feedback/status-states";
+import { InlineRoutePendingState } from "@/components/feedback/status-states";
 import { TransactionDetailView } from "@/components/money/transaction-detail-view";
 import { requireAuthenticatedAppContext } from "@/lib/auth/session";
 import { getTransactionDetail } from "@/lib/data/business-queries";
@@ -33,7 +33,14 @@ export default function TransactionDetailPage({
   params: Promise<{ id: string }>;
 }) {
   return (
-    <Suspense fallback={<DashboardLoadingState />}>
+    <Suspense
+      fallback={
+        <InlineRoutePendingState
+          title="Transaction Detail"
+          description="Loading entry breakdown, attachments, and audit log..."
+        />
+      }
+    >
       <TransactionDetailContent params={params} />
     </Suspense>
   );

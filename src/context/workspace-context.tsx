@@ -2,6 +2,11 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
+import {
+  invalidateModulesForDomain,
+  syncModuleCacheOwner,
+  type MutationDomain,
+} from "@/lib/cache/module-data-cache";
 import type {
   AuthenticatedUser,
   QuickCaptureRecordType,
@@ -67,6 +72,27 @@ export function WorkspaceProvider({
     React.useState<QuickCaptureRecordType>("money_out");
   const [isSearchOpen, setIsSearchOpen] = React.useState<boolean>(false);
   const [isMoreOpen, setIsMoreOpen] = React.useState<boolean>(false);
+
+  React.useEffect(() => {
+    syncModuleCacheOwner(initialUser.id);
+  }, [initialUser.id]);
+
+  React.useEffect(() => {
+    function handleRecordMutated(event: Event) {
+      const detail = (
+        event as CustomEvent<{ type?: string }> | undefined
+      )?.detail;
+      const domain = (detail?.type as MutationDomain | undefined) ?? "all";
+      invalidateModulesForDomain(domain);
+    }
+    window.addEventListener("business-os:record-mutated", handleRecordMutated);
+    return () => {
+      window.removeEventListener(
+        "business-os:record-mutated",
+        handleRecordMutated,
+      );
+    };
+  }, []);
 
   const setActiveWorkspaceId = React.useCallback(
     (id: string) => {

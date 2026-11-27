@@ -26,6 +26,7 @@ import {
   convertLeadToPersonAction,
   updateLeadStageAction,
 } from "@/lib/actions/business-actions";
+import { invalidateModulesForDomain } from "@/lib/cache/module-data-cache";
 import { formatCurrency } from "@/lib/format";
 import { SELECT_CONTROL_CLASS } from "@/lib/theme/palette";
 import { LEAD_STAGES } from "@/lib/validation/business-constants";
@@ -77,6 +78,10 @@ export function LeadDetailView({
     const res = await convertLeadToPersonAction(lead.id, lead.workspaceId);
     setConverting(false);
     setStatusMsg(res.message ?? null);
+    if (res.status !== "error") {
+      invalidateModulesForDomain("lead");
+      invalidateModulesForDomain("person");
+    }
     router.refresh();
   }
 
@@ -211,11 +216,14 @@ export function LeadDetailView({
               <select
                 value={lead.stage}
                 onChange={async (e) => {
-                  await updateLeadStageAction(
+                  const res = await updateLeadStageAction(
                     lead.id,
                     lead.workspaceId,
                     e.target.value as LeadStage,
                   );
+                  if (res.status !== "error") {
+                    invalidateModulesForDomain("lead");
+                  }
                   router.refresh();
                 }}
                 className={SELECT_CONTROL_CLASS}

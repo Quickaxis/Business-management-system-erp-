@@ -61,6 +61,13 @@ export async function GET(request: NextRequest) {
     paymentMethod,
   });
 
+  if (result.schemaPending || result.errorMessage) {
+    return NextResponse.json(
+      { error: result.errorMessage ?? "Unable to load report transactions." },
+      { status: 503 },
+    );
+  }
+
   return NextResponse.json(result.data);
 }
 

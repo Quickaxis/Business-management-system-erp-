@@ -31,6 +31,7 @@ import {
   deleteWorkspaceCategoryAction,
   updateWorkspaceCategoryAction,
 } from "@/lib/actions/business-actions";
+import { invalidateModulesForDomain } from "@/lib/cache/module-data-cache";
 import { SELECT_CONTROL_CLASS } from "@/lib/theme/palette";
 import { cn } from "@/lib/utils";
 import {
@@ -136,6 +137,7 @@ export function CustomCategoriesCard({
       type: "success",
       message: res.message ?? "Category added.",
     });
+    invalidateModulesForDomain("category");
     router.refresh();
   }
 
@@ -169,6 +171,7 @@ export function CustomCategoriesCard({
       type: "success",
       message: res.message ?? "Category updated.",
     });
+    invalidateModulesForDomain("category");
     router.refresh();
   }
 
@@ -200,6 +203,7 @@ export function CustomCategoriesCard({
       type: "success",
       message: res.message ?? "Category status updated.",
     });
+    invalidateModulesForDomain("category");
     router.refresh();
   }
 
@@ -229,6 +233,7 @@ export function CustomCategoriesCard({
       type: "success",
       message: res.message ?? "Category deleted.",
     });
+    invalidateModulesForDomain("category");
     router.refresh();
   }
 

@@ -1,7 +1,7 @@
 import * as React from "react";
 import { Suspense } from "react";
 import { connection } from "next/server";
-import { DashboardLoadingState } from "@/components/feedback/status-states";
+import { InlineRoutePendingState } from "@/components/feedback/status-states";
 import { AppShell } from "@/components/layout/app-shell";
 import { WorkspaceProvider } from "@/context/workspace-context";
 import { requireAuthenticatedAppContext } from "@/lib/auth/session";
@@ -32,7 +32,7 @@ async function AuthenticatedAppShell({
 function AppShellFallback() {
   return (
     <div className="mx-auto min-h-dvh max-w-[1440px] bg-[var(--background)] px-4 py-8 sm:px-6">
-      <DashboardLoadingState />
+      <InlineRoutePendingState title="Business OS" description="Loading your workspace..." />
     </div>
   );
 }

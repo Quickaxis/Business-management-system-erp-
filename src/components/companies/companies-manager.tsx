@@ -35,6 +35,7 @@ import {
   updateCompanyWorkspaceAction,
   type WorkspaceMutationState,
 } from "@/lib/workspace/actions";
+import { invalidateModulesForDomain } from "@/lib/cache/module-data-cache";
 import { MODULE_ICON_TONES } from "@/lib/theme/palette";
 import { cn } from "@/lib/utils";
 import type { Workspace } from "@/types/workspace";
@@ -74,6 +75,7 @@ export function CompaniesManager() {
     async (prev: WorkspaceMutationState, formData: FormData) => {
       const result = await createCompanyWorkspaceAction(prev, formData);
       if (result.status === "success") {
+        invalidateModulesForDomain("workspace");
         createFormRef.current?.reset();
         if (result.createdWorkspaceId) {
           setActiveWorkspaceId(result.createdWorkspaceId);
@@ -87,6 +89,7 @@ export function CompaniesManager() {
     async (prev: WorkspaceMutationState, formData: FormData) => {
       const result = await updateCompanyWorkspaceAction(prev, formData);
       if (result.status === "success") {
+        invalidateModulesForDomain("workspace");
         setEditingCompany(null);
       }
       return result;

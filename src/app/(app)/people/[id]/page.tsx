@@ -1,6 +1,7 @@
 import { Suspense } from "react";
 import { notFound } from "next/navigation";
-import { DashboardLoadingState } from "@/components/feedback/status-states";
+import { SchemaPendingNotice } from "@/components/feedback/schema-pending-notice";
+import { InlineRoutePendingState } from "@/components/feedback/status-states";
 import { PersonDetailView } from "@/components/people/person-detail-view";
 import { requireAuthenticatedAppContext } from "@/lib/auth/session";
 import { getPersonDetail } from "@/lib/data/business-queries";
@@ -13,9 +14,28 @@ async function PersonDetailContent({
   const { id } = await params;
   const { workspaces, scopedWorkspaceIds } =
     await requireAuthenticatedAppContext();
-  const res = await getPersonDetail(id, scopedWorkspaceIds, workspaces);
+  // Person Detail always shows all data across every real workspace the user
+  // has access to, regardless of the active consolidated/single-workspace scope.
+  // This prevents transactions saved to a personal workspace from disappearing
+  // when the user is in "All Companies" (consolidated) view — which intentionally
+  // excludes personal from scopedWorkspaceIds for the list/dashboard pages.
+  const allRealWorkspaceIds = workspaces
+    .filter((w) => w.kind !== "consolidated")
+    .map((w) => w.id);
+  const personScopedIds =
+    allRealWorkspaceIds.length > 0 ? allRealWorkspaceIds : scopedWorkspaceIds;
+  const res = await getPersonDetail(id, personScopedIds, workspaces);
 
   if (!res.data.person) {
+    if (res.schemaPending || res.errorMessage) {
+      return (
+        <SchemaPendingNotice
+          moduleName="Contact Profile"
+          schemaPending={res.schemaPending}
+          errorMessage={res.errorMessage}
+        />
+      );
+    }
     notFound();
   }
 
@@ -29,6 +49,8 @@ async function PersonDetailContent({
       notes={res.data.notes}
       documents={res.data.documents}
       workspaceBreakdown={res.data.workspaceBreakdown}
+      schemaPending={res.schemaPending}
+      errorMessage={res.errorMessage}
     />
   );
 }
@@ -39,7 +61,14 @@ export default function PersonDetailPage({
   params: Promise<{ id: string }>;
 }) {
   return (
-    <Suspense fallback={<DashboardLoadingState />}>
+    <Suspense
+      fallback={
+        <InlineRoutePendingState
+          title="Contact Profile"
+          description="Loading ledger balance, UPI accounts, and activity history..."
+        />
+      }
+    >
       <PersonDetailContent params={params} />
     </Suspense>
   );

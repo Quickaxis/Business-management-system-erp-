@@ -15,6 +15,7 @@ import {
   createWorkspaceCategoryAction,
   recordTransactionAction,
 } from "@/lib/actions/business-actions";
+import { invalidateModulesForDomain } from "@/lib/cache/module-data-cache";
 import { toPaise } from "@/lib/finance/financial-rules";
 import { formatCurrency } from "@/lib/format";
 import { uploadDocumentToR2Client } from "@/lib/r2/upload-proof-client";
@@ -232,6 +233,7 @@ export function RecordTransactionModal({
     setCategory(res.data.name);
     setNewCategoryName("");
     setShowAddCategory(false);
+    invalidateModulesForDomain("category");
     onCategoryCreated?.(res.data);
   }
   const recipientLabel =
@@ -382,6 +384,10 @@ export function RecordTransactionModal({
     }
 
     setSaving(false);
+    invalidateModulesForDomain("transaction");
+    if (recipientMode === "new") {
+      invalidateModulesForDomain("person");
+    }
     onClose();
   }
 

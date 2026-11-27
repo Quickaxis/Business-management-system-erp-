@@ -1,9 +1,14 @@
 "use client";
 
+import * as React from "react";
 import Link, { useLinkStatus } from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { Command, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { useWorkspace } from "@/context/workspace-context";
+import {
+  getModuleCacheKeyForHref,
+  preloadModuleData,
+} from "@/lib/cache/module-data-cache";
 import { DESKTOP_BOTTOM_NAV, DESKTOP_PRIMARY_NAV } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 
@@ -19,8 +24,40 @@ function NavPendingDot() {
 }
 
 export function DesktopSidebar() {
+  const router = useRouter();
   const pathname = usePathname();
-  const { isSidebarCollapsed, setIsSidebarCollapsed } = useWorkspace();
+  const {
+    user,
+    activeWorkspace,
+    scopedWorkspaceIds,
+    isSidebarCollapsed,
+    setIsSidebarCollapsed,
+  } = useWorkspace();
+  const hoverTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const scheduleHoverPreload = React.useCallback(
+    (href: string) => {
+      router.prefetch(href);
+      const mod = getModuleCacheKeyForHref(href);
+      if (!mod) return;
+      if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = setTimeout(() => {
+        void preloadModuleData({
+          userId: user.id,
+          activeWorkspaceId: activeWorkspace.id,
+          scopedWorkspaceIds,
+          moduleKey: mod,
+        });
+      }, 80);
+    },
+    [router, user.id, activeWorkspace.id, scopedWorkspaceIds],
+  );
+
+  React.useEffect(() => {
+    return () => {
+      if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
+    };
+  }, []);
 
   return (
     <aside
@@ -97,6 +134,8 @@ export function DesktopSidebar() {
             <Link
               key={item.id}
               href={item.href}
+              onMouseEnter={() => scheduleHoverPreload(item.href)}
+              onFocus={() => scheduleHoverPreload(item.href)}
               title={isSidebarCollapsed ? item.label : undefined}
               className={cn(
                 "group relative flex items-center gap-2.5 rounded-[10px] px-3 py-2 text-[13.5px] font-medium transition-colors",
@@ -136,6 +175,8 @@ export function DesktopSidebar() {
             <Link
               key={item.id}
               href={item.href}
+              onMouseEnter={() => scheduleHoverPreload(item.href)}
+              onFocus={() => scheduleHoverPreload(item.href)}
               title={isSidebarCollapsed ? item.label : undefined}
               className={cn(
                 "group flex items-center gap-2.5 rounded-[10px] px-3 py-2 text-[13.5px] font-medium transition-colors",

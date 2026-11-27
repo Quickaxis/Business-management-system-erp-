@@ -13,8 +13,16 @@ import {
   Plus,
   Search,
 } from "lucide-react";
+import {
+  BackgroundSyncBanner,
+  ModuleCacheSync,
+  useCachedModuleSnapshot,
+} from "@/components/cache/module-cache-bridge";
 import { SchemaPendingNotice } from "@/components/feedback/schema-pending-notice";
-import { EmptyState } from "@/components/feedback/status-states";
+import {
+  EmptyState,
+  InlineRoutePendingState,
+} from "@/components/feedback/status-states";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -32,6 +40,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useWorkspace } from "@/context/workspace-context";
 import { WorkspaceDestinationField } from "@/components/workspace/workspace-destination-field";
 import { createObligationAction } from "@/lib/actions/business-actions";
+import { invalidateModulesForDomain } from "@/lib/cache/module-data-cache";
 import type { MoneyLedgerSummary } from "@/lib/data/business-queries";
 import { formatCurrency } from "@/lib/format";
 import {
@@ -80,6 +89,7 @@ export function MoneyManager({
   customCategoriesByWorkspace = {},
   summary,
   schemaPending,
+  errorMessage,
   initialTab = "overview",
 }: {
   transactions: TransactionRecord[];
@@ -97,6 +107,7 @@ export function MoneyManager({
   customCategoriesByWorkspace?: Record<string, WorkspaceCustomCategory[]>;
   summary: MoneyLedgerSummary;
   schemaPending: boolean;
+  errorMessage?: string;
   initialTab?: string;
 }) {
   const router = useRouter();
@@ -235,6 +246,7 @@ export function MoneyManager({
     }
 
     setObModalOpen(false);
+    invalidateModulesForDomain("obligation");
   }
 
   const obWorkspacePeople = React.useMemo(
@@ -458,7 +470,14 @@ export function MoneyManager({
         </div>
       </div>
 
-      {schemaPending && <SchemaPendingNotice moduleName="Money Ledger" />}
+      {(schemaPending || errorMessage) && (
+        <SchemaPendingNotice
+          moduleName="Money Ledger"
+          schemaPending={schemaPending}
+          errorMessage={errorMessage}
+          onRetry={() => router.refresh()}
+        />
+      )}
 
       {/* Summary Strip (database-aggregated settled payments only) */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -912,6 +931,7 @@ export function MoneyManager({
             setOptimisticTransactions((prev) =>
               prev.some((t) => t.id === newTx.id) ? prev : [newTx, ...prev],
             );
+            router.refresh();
           }}
         />
       )}
@@ -1140,6 +1160,73 @@ function ObligationsPanel({
         </div>
       )}
     </div>
+  );
+}
+
+export interface CachedMoneyPayload {
+  transactions: TransactionRecord[];
+  totalTransactionsCount: number;
+  obligations: ObligationRecord[];
+  people: {
+    id: string;
+    workspaceId: string;
+    fullName: string;
+    mobile: string | null;
+    associatedWorkspaceIds: string[];
+  }[];
+  projects: { id: string; workspaceId: string; name: string }[];
+  customCategoriesByWorkspace: Record<string, WorkspaceCustomCategory[]>;
+  summary: MoneyLedgerSummary;
+}
+
+export function MoneyCacheSync({
+  data,
+  schemaPending,
+  errorMessage,
+}: {
+  data: CachedMoneyPayload;
+  schemaPending: boolean;
+  errorMessage?: string;
+}) {
+  return (
+    <ModuleCacheSync
+      moduleKey="money"
+      data={data}
+      schemaPending={schemaPending}
+      errorMessage={errorMessage}
+    />
+  );
+}
+
+export function MoneyCachedFallback({
+  initialTab = "overview",
+}: {
+  initialTab?: string;
+}) {
+  const cached = useCachedModuleSnapshot<CachedMoneyPayload>("money");
+  if (!cached) {
+    return (
+      <InlineRoutePendingState
+        title="Money"
+        description="Loading ledger, obligations, and cash flow..."
+      />
+    );
+  }
+  return (
+    <>
+      <BackgroundSyncBanner />
+      <MoneyManager
+        transactions={cached.data.transactions}
+        totalTransactionsCount={cached.data.totalTransactionsCount}
+        obligations={cached.data.obligations}
+        people={cached.data.people}
+        projects={cached.data.projects}
+        customCategoriesByWorkspace={cached.data.customCategoriesByWorkspace}
+        summary={cached.data.summary}
+        schemaPending={cached.schemaPending}
+        initialTab={initialTab}
+      />
+    </>
   );
 }
 

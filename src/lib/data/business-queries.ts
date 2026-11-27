@@ -1,5 +1,10 @@
 import "server-only";
 import {
+  classifyQueryErrors,
+  isMissingColumnError,
+  isMissingRelationOrFunctionError,
+} from "@/lib/data/query-error-utils";
+import {
   fromPaise,
   resolveDateBounds,
   summarizeTransactions,
@@ -42,16 +47,95 @@ export interface QueryResult<T> {
 function isMissingSchemaError(
   error: { code?: string; message?: string } | null,
 ): boolean {
-  if (!error) return false;
-  const code = error.code ?? "";
-  const msg = error.message ?? "";
-  return (
-    code === "42P01" ||
-    code === "42883" ||
-    code === "PGRST202" ||
-    code === "PGRST205" ||
-    /does not exist|schema cache|could not find the function/i.test(msg)
-  );
+  return isMissingRelationOrFunctionError(error);
+}
+
+const PEOPLE_EXTENDED_COLUMNS =
+  "id, workspace_id, full_name, country_code, mobile, email, roles, city, notes, business_name, gstin, tags, last_contacted_at, created_at";
+const PEOPLE_BASE_COLUMNS =
+  "id, workspace_id, full_name, mobile, email, roles, city, notes, tags, last_contacted_at, created_at";
+
+const UPI_EXTENDED_COLUMNS =
+  "id, workspace_id, person_id, upi_id, display_name, label, is_active, is_default, qr_document_id, created_at";
+const UPI_BASE_COLUMNS =
+  "id, workspace_id, person_id, upi_id, label, is_active, is_default, qr_document_id, created_at";
+
+type ServerSupabaseClient = Awaited<ReturnType<typeof createSupabaseServerClient>>;
+
+interface PeopleDirectoryDbRow {
+  id: string;
+  workspace_id: string;
+  full_name: string;
+  country_code?: string | null;
+  mobile: string | null;
+  email: string | null;
+  roles: string[] | null;
+  city: string | null;
+  notes: string | null;
+  business_name?: string | null;
+  gstin?: string | null;
+  tags: string[] | null;
+  last_contacted_at: string | null;
+  created_at: string;
+}
+
+interface ActiveUpiDbRow {
+  id: string;
+  workspace_id: string;
+  person_id: string;
+  upi_id: string;
+  display_name?: string | null;
+  label: string | null;
+  is_active: boolean;
+  is_default: boolean;
+  qr_document_id: string | null;
+  created_at: string;
+}
+
+async function fetchPeopleDirectoryRows(
+  supabase: ServerSupabaseClient,
+  options?: { workspaceIds?: string[]; limit?: number },
+) {
+  const buildQuery = (columns: string) => {
+    let q = supabase
+      .from("people")
+      .select(columns)
+      .order("created_at", { ascending: false });
+    if (options?.workspaceIds && options.workspaceIds.length > 0) {
+      q = q.in("workspace_id", options.workspaceIds);
+    }
+    if (options?.limit) {
+      q = q.limit(options.limit);
+    }
+    return q.returns<PeopleDirectoryDbRow[]>();
+  };
+
+  const extRes = await buildQuery(PEOPLE_EXTENDED_COLUMNS);
+  if (isMissingColumnError(extRes.error)) {
+    return buildQuery(PEOPLE_BASE_COLUMNS);
+  }
+  return extRes;
+}
+
+async function fetchActiveUpiRows(
+  supabase: ServerSupabaseClient,
+  scopedWorkspaceIds: string[],
+) {
+  const buildQuery = (columns: string) =>
+    supabase
+      .from("person_upi_accounts")
+      .select(columns)
+      .in("workspace_id", scopedWorkspaceIds)
+      .eq("is_active", true)
+      .order("is_default", { ascending: false })
+      .order("created_at", { ascending: false })
+      .returns<ActiveUpiDbRow[]>();
+
+  const extRes = await buildQuery(UPI_EXTENDED_COLUMNS);
+  if (isMissingColumnError(extRes.error)) {
+    return buildQuery(UPI_BASE_COLUMNS);
+  }
+  return extRes;
 }
 
 function toExactRupees(value: number | string | null | undefined): number {
@@ -80,12 +164,7 @@ export async function getPeopleList(
   const wsMap = workspaceLookup(workspaces);
 
   const [peopleRes, linksRes, totalsRes, upiRes] = await Promise.all([
-    supabase
-      .from("people")
-      .select(
-        "id, workspace_id, full_name, country_code, mobile, email, roles, city, notes, business_name, gstin, tags, last_contacted_at, created_at",
-      )
-      .order("created_at", { ascending: false }),
+    fetchPeopleDirectoryRows(supabase),
     supabase
       .from("person_workspace_links")
       .select(
@@ -95,29 +174,23 @@ export async function getPeopleList(
     supabase.rpc("get_people_financial_totals", {
       p_workspace_ids: scopedWorkspaceIds,
     }),
-    supabase
-      .from("person_upi_accounts")
-      .select(
-        "id, workspace_id, person_id, upi_id, display_name, label, is_active, is_default, qr_document_id, created_at",
-      )
-      .in("workspace_id", scopedWorkspaceIds)
-      .eq("is_active", true)
-      .order("is_default", { ascending: false })
-      .order("created_at", { ascending: false }),
+    fetchActiveUpiRows(supabase, scopedWorkspaceIds),
   ]);
 
-  if (
-    isMissingSchemaError(peopleRes.error) ||
-    isMissingSchemaError(totalsRes.error)
-  ) {
-    return { data: [], schemaPending: true };
-  }
+  const linksMissingTable = isMissingRelationOrFunctionError(linksRes.error);
+  const queryDiag = classifyQueryErrors([
+    peopleRes.error,
+    totalsRes.error,
+    upiRes.error,
+    linksMissingTable ? null : linksRes.error,
+  ]);
 
-  if (peopleRes.error) {
+  if (queryDiag.schemaPending || queryDiag.errorMessage) {
     return {
       data: [],
-      schemaPending: false,
-      errorMessage: peopleRes.error.message,
+      schemaPending: queryDiag.schemaPending,
+      errorMessage:
+        queryDiag.errorMessage ?? "Unable to load People Directory records.",
     };
   }
 
@@ -319,10 +392,14 @@ export async function getPersonDetail(
     .eq("id", personId)
     .maybeSingle();
 
-  if (isMissingSchemaError(personErr)) {
-    return { data: empty, schemaPending: true };
+  if (personErr) {
+    return {
+      data: empty,
+      schemaPending: isMissingSchemaError(personErr),
+      errorMessage: personErr.message,
+    };
   }
-  if (personErr || !personRow) {
+  if (!personRow) {
     return { data: empty, schemaPending: false };
   }
 
@@ -372,6 +449,25 @@ export async function getPersonDetail(
         .in("workspace_id", scopedWorkspaceIds)
         .order("associated_at", { ascending: true }),
     ]);
+
+  const linksMissingTable = isMissingRelationOrFunctionError(linksRes.error);
+  const childDiag = classifyQueryErrors([
+    txRes.error,
+    obRes.error,
+    leadRes.error,
+    upiRes.error,
+    noteRes.error,
+    docRes.error,
+    linksMissingTable ? null : linksRes.error,
+  ]);
+  if (childDiag.schemaPending || childDiag.errorMessage) {
+    return {
+      data: empty,
+      schemaPending: childDiag.schemaPending,
+      errorMessage:
+        childDiag.errorMessage ?? "Unable to load contact activity records.",
+    };
+  }
 
   const linksSupported = !linksRes.error;
   const scopedLinks = linksSupported ? (linksRes.data ?? []) : [];
@@ -763,14 +859,23 @@ export async function getMoneyData(
         .in("workspace_id", scopedWorkspaceIds),
     ]);
 
-  if (
-    isMissingSchemaError(aggRes.error) ||
-    isMissingSchemaError(txRes.error) ||
-    isMissingSchemaError(obRes.error) ||
-    isMissingSchemaError(peopleRes.error) ||
-    isMissingSchemaError(projRes.error)
-  ) {
-    return { data: empty, schemaPending: true };
+  const linksMissingTable = isMissingRelationOrFunctionError(linksRes.error);
+  const moneyDiag = classifyQueryErrors([
+    aggRes.error,
+    txRes.error,
+    obRes.error,
+    peopleRes.error,
+    projRes.error,
+    settingsRes.error,
+    linksMissingTable ? null : linksRes.error,
+  ]);
+  if (moneyDiag.schemaPending || moneyDiag.errorMessage) {
+    return {
+      data: empty,
+      schemaPending: moneyDiag.schemaPending,
+      errorMessage:
+        moneyDiag.errorMessage ?? "Unable to load Money Ledger records.",
+    };
   }
 
   const scopedSet = new Set(scopedWorkspaceIds);
@@ -921,10 +1026,14 @@ export async function getTransactionDetail(
     .eq("id", transactionId)
     .maybeSingle();
 
-  if (isMissingSchemaError(error)) {
-    return { data: empty, schemaPending: true };
+  if (error) {
+    return {
+      data: empty,
+      schemaPending: isMissingSchemaError(error),
+      errorMessage: error.message,
+    };
   }
-  if (error || !tx) {
+  if (!tx) {
     return { data: empty, schemaPending: false };
   }
 
@@ -941,6 +1050,15 @@ export async function getTransactionDetail(
       .eq("transaction_id", transactionId)
       .order("created_at", { ascending: false }),
   ]);
+
+  const txChildDiag = classifyQueryErrors([auditRes.error, docRes.error]);
+  if (txChildDiag.schemaPending || txChildDiag.errorMessage) {
+    return {
+      data: empty,
+      schemaPending: txChildDiag.schemaPending,
+      errorMessage: txChildDiag.errorMessage,
+    };
+  }
 
   const ws = wsMap.get(tx.workspace_id);
   const person = tx.people as { full_name?: string } | null;
@@ -1072,18 +1190,30 @@ export async function getLeadDetail(
     .eq("id", leadId)
     .maybeSingle();
 
-  if (isMissingSchemaError(error)) {
-    return { data: empty, schemaPending: true };
+  if (error) {
+    return {
+      data: empty,
+      schemaPending: isMissingSchemaError(error),
+      errorMessage: error.message,
+    };
   }
-  if (error || !leadRow) {
+  if (!leadRow) {
     return { data: empty, schemaPending: false };
   }
 
-  const { data: activities } = await supabase
+  const { data: activities, error: actErr } = await supabase
     .from("lead_activities")
     .select("*")
     .eq("lead_id", leadId)
     .order("created_at", { ascending: false });
+
+  if (actErr) {
+    return {
+      data: empty,
+      schemaPending: isMissingSchemaError(actErr),
+      errorMessage: actErr.message,
+    };
+  }
 
   return {
     schemaPending: false,
@@ -1277,12 +1407,17 @@ export async function getProjectsList(
       .not("project_id", "is", null),
   ]);
 
-  if (
-    isMissingSchemaError(projRes.error) ||
-    isMissingSchemaError(finRes.error) ||
-    isMissingSchemaError(taskRes.error)
-  ) {
-    return { data: [], schemaPending: true };
+  const projDiag = classifyQueryErrors([
+    projRes.error,
+    finRes.error,
+    taskRes.error,
+  ]);
+  if (projDiag.schemaPending || projDiag.errorMessage) {
+    return {
+      data: [],
+      schemaPending: projDiag.schemaPending,
+      errorMessage: projDiag.errorMessage ?? "Unable to load Projects.",
+    };
   }
 
   const financeMap = new Map<
@@ -1376,8 +1511,13 @@ export async function getDocumentsAndNotes(
       .order("created_at", { ascending: false }),
   ]);
 
-  if (isMissingSchemaError(docRes.error) || isMissingSchemaError(noteRes.error)) {
-    return { data: empty, schemaPending: true };
+  const docDiag = classifyQueryErrors([docRes.error, noteRes.error]);
+  if (docDiag.schemaPending || docDiag.errorMessage) {
+    return {
+      data: empty,
+      schemaPending: docDiag.schemaPending,
+      errorMessage: docDiag.errorMessage ?? "Unable to load Documents & Notes.",
+    };
   }
 
   return {
@@ -1569,14 +1709,10 @@ export async function getDashboardSummary(
       .neq("status", "completed")
       .order("due_at", { ascending: true })
       .limit(8),
-    supabase
-      .from("people")
-      .select(
-        "id, workspace_id, full_name, country_code, mobile, email, roles, city, notes, business_name, gstin, tags, last_contacted_at, created_at",
-      )
-      .in("workspace_id", scopedWorkspaceIds)
-      .order("created_at", { ascending: false })
-      .limit(5),
+    fetchPeopleDirectoryRows(supabase, {
+      workspaceIds: scopedWorkspaceIds,
+      limit: 5,
+    }),
     supabase
       .from("audit_logs")
       .select("id, workspace_id, action, entity_type, entity_id, metadata, created_at")
@@ -1585,16 +1721,22 @@ export async function getDashboardSummary(
       .limit(8),
   ]);
 
-  if (
-    isMissingSchemaError(aggRes.error) ||
-    isMissingSchemaError(monthlyRes.error) ||
-    isMissingSchemaError(recentTxRes.error) ||
-    isMissingSchemaError(obRes.error) ||
-    isMissingSchemaError(leadRes.error) ||
-    isMissingSchemaError(taskRes.error) ||
-    isMissingSchemaError(peopleRes.error)
-  ) {
-    return { data: empty, schemaPending: true };
+  const dashDiag = classifyQueryErrors([
+    aggRes.error,
+    monthlyRes.error,
+    recentTxRes.error,
+    obRes.error,
+    leadRes.error,
+    taskRes.error,
+    peopleRes.error,
+    auditRes.error,
+  ]);
+  if (dashDiag.schemaPending || dashDiag.errorMessage) {
+    return {
+      data: empty,
+      schemaPending: dashDiag.schemaPending,
+      errorMessage: dashDiag.errorMessage ?? "Unable to load Dashboard summary.",
+    };
   }
 
   const aggRow = Array.isArray(aggRes.data) ? aggRes.data[0] : aggRes.data;
@@ -1895,7 +2037,11 @@ export async function queryPaginatedMoneyTransactions({
   search?: string;
   paymentMethod?: string;
   status?: string;
-}): Promise<{ data: PaginatedTransactionsResult; schemaPending: boolean }> {
+}): Promise<{
+  data: PaginatedTransactionsResult;
+  schemaPending: boolean;
+  errorMessage?: string;
+}> {
   const safePageSize = Math.min(50, Math.max(10, Math.floor(pageSize)));
   const safePage = Math.max(1, Math.floor(page));
   const empty: PaginatedTransactionsResult = {
@@ -1945,11 +2091,12 @@ export async function queryPaginatedMoneyTransactions({
     offset + safePageSize - 1,
   );
 
-  if (isMissingSchemaError(error)) {
-    return { data: empty, schemaPending: true };
-  }
   if (error) {
-    return { data: empty, schemaPending: false };
+    return {
+      data: empty,
+      schemaPending: isMissingSchemaError(error),
+      errorMessage: error.message,
+    };
   }
 
   const totalCount = count ?? 0;
@@ -1991,7 +2138,11 @@ export async function queryPaginatedReportsTransactions({
   personId?: string;
   category?: string;
   paymentMethod?: string;
-}): Promise<{ data: PaginatedTransactionsResult; schemaPending: boolean }> {
+}): Promise<{
+  data: PaginatedTransactionsResult;
+  schemaPending: boolean;
+  errorMessage?: string;
+}> {
   const safePageSize = Math.min(50, Math.max(10, Math.floor(pageSize)));
   const safePage = Math.max(1, Math.floor(page));
   const empty: PaginatedTransactionsResult = {
@@ -2048,11 +2199,12 @@ export async function queryPaginatedReportsTransactions({
     offset + safePageSize - 1,
   );
 
-  if (isMissingSchemaError(error)) {
-    return { data: empty, schemaPending: true };
-  }
   if (error) {
-    return { data: empty, schemaPending: false };
+    return {
+      data: empty,
+      schemaPending: isMissingSchemaError(error),
+      errorMessage: error.message,
+    };
   }
 
   const totalCount = count ?? 0;
@@ -2262,15 +2414,28 @@ export async function getReportsData(
       }),
     ]);
 
+  const reportsDiag = classifyQueryErrors([
+    aggRes.error,
+    monthlyRes.error,
+    wsRes.error,
+    catRes.error,
+    obRes.error,
+    peopleRes.error,
+  ]);
   if (
-    isMissingSchemaError(aggRes.error) ||
-    isMissingSchemaError(monthlyRes.error) ||
-    isMissingSchemaError(wsRes.error) ||
-    isMissingSchemaError(catRes.error) ||
-    isMissingSchemaError(obRes.error) ||
-    txPageRes.schemaPending
+    reportsDiag.schemaPending ||
+    reportsDiag.errorMessage ||
+    txPageRes.schemaPending ||
+    txPageRes.errorMessage
   ) {
-    return { data: empty, schemaPending: true };
+    return {
+      data: empty,
+      schemaPending: reportsDiag.schemaPending || txPageRes.schemaPending,
+      errorMessage:
+        reportsDiag.errorMessage ??
+        txPageRes.errorMessage ??
+        "Unable to load Reports.",
+    };
   }
 
   const aggRow = Array.isArray(aggRes.data) ? aggRes.data[0] : aggRes.data;

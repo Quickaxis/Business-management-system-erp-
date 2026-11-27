@@ -132,6 +132,43 @@ export function ErrorState({
 }
 
 /**
+ * Lightweight, non-disruptive inline pending state for first-time module loads
+ * (replaces full-page multi-card skeleton grids during navigation).
+ */
+export function InlineRoutePendingState({
+  title,
+  description,
+}: {
+  title?: string;
+  description?: string;
+}) {
+  return (
+    <div
+      className="space-y-4 py-1"
+      aria-busy="true"
+      aria-label={title ? `Loading ${title}` : "Loading module"}
+    >
+      <div className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3.5">
+        <div className="space-y-1 min-w-0">
+          <div className="text-sm font-semibold text-[var(--foreground)]">
+            {title ?? "Opening workspace view…"}
+          </div>
+          {description && (
+            <div className="text-xs text-[var(--muted-foreground)]">
+              {description}
+            </div>
+          )}
+        </div>
+        <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface-subtle)] px-2.5 py-1 text-[11px] font-medium text-[var(--muted-foreground)]">
+          <span className="h-1.5 w-1.5 animate-ping rounded-full bg-[var(--sidebar-accent)]" />
+          Syncing
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/**
  * Structural dashboard skeleton preserving exact card layout during loading.
  */
 export function DashboardLoadingState() {

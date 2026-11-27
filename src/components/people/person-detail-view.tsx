@@ -26,7 +26,9 @@ import {
   StickyNote,
 } from "lucide-react";
 import { useWorkspace } from "@/context/workspace-context";
+import { SchemaPendingNotice } from "@/components/feedback/schema-pending-notice";
 import { WorkspaceDestinationField } from "@/components/workspace/workspace-destination-field";
+import { invalidateModulesForDomain } from "@/lib/cache/module-data-cache";
 import { uploadDocumentToR2Client } from "@/lib/r2/upload-proof-client";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -112,6 +114,8 @@ export function PersonDetailView({
   notes,
   documents,
   workspaceBreakdown,
+  schemaPending = false,
+  errorMessage,
 }: {
   person: PersonRecord;
   transactions: TransactionRecord[];
@@ -121,10 +125,13 @@ export function PersonDetailView({
   notes: NoteRecord[];
   documents: DocumentMetadataRecord[];
   workspaceBreakdown: PersonWorkspaceFinancialBreakdown[];
+  schemaPending?: boolean;
+  errorMessage?: string;
 }) {
   const router = useRouter();
   const { workspaces, activeWorkspace, r2Configured } = useWorkspace();
   const waUrl = whatsappHref(person.mobile);
+  const hasLoadError = schemaPending || Boolean(errorMessage);
 
   // Payment History filters
   const [txWorkspaceFilter, setTxWorkspaceFilter] = React.useState("all");
@@ -293,6 +300,30 @@ export function PersonDetailView({
     });
   }
 
+  function resolveDefaultPayWorkspaceId(): string {
+    const validIds = new Set<string>([
+      person.workspaceId,
+      ...person.associations.filter((a) => a.isActive).map((a) => a.workspaceId),
+    ]);
+    if (
+      activeWorkspace.kind !== "consolidated" &&
+      validIds.has(activeWorkspace.id)
+    ) {
+      return activeWorkspace.id;
+    }
+    return (
+      person.associations.find((a) => a.isActive)?.workspaceId ??
+      person.workspaceId
+    );
+  }
+
+  function openPaymentModal(direction: "in" | "out") {
+    setPayDirection(direction);
+    setPayWorkspaceId(resolveDefaultPayWorkspaceId());
+    setPayError(null);
+    setPayOpen(true);
+  }
+
   async function handleSavePayment(e: React.FormEvent) {
     e.preventDefault();
     if (paySaving) return;
@@ -317,7 +348,7 @@ export function PersonDetailView({
       notes: payNotes.trim() || undefined,
       personId: person.id,
     });
-    if (res.status === "error") {
+    if (res.status === "error" || !res.data) {
       setPaySaving(false);
       setPayError(res.message ?? "Unable to save payment.");
       return;
@@ -345,6 +376,7 @@ export function PersonDetailView({
     setPayNotes("");
     setProofFile(null);
     setPayOpen(false);
+    invalidateModulesForDomain("transaction");
     router.refresh();
   }
 
@@ -383,6 +415,7 @@ export function PersonDetailView({
       return;
     }
     setEditOpen(false);
+    invalidateModulesForDomain("person");
     router.refresh();
   }
 
@@ -398,6 +431,7 @@ export function PersonDetailView({
     setNoteSaving(false);
     setNoteContent("");
     setNoteOpen(false);
+    invalidateModulesForDomain("document");
     router.refresh();
   }
 
@@ -461,6 +495,7 @@ export function PersonDetailView({
     setUpiActive(true);
     setUpiQrFile(null);
     setUpiOpen(false);
+    invalidateModulesForDomain("upi");
     router.refresh();
   }
 
@@ -482,6 +517,7 @@ export function PersonDetailView({
       return;
     }
     setAssocOpen(false);
+    invalidateModulesForDomain("person");
     router.refresh();
   }
 
@@ -496,6 +532,7 @@ export function PersonDetailView({
       isDefault: true,
       isActive: true,
     });
+    invalidateModulesForDomain("upi");
     router.refresh();
   }
 
@@ -510,6 +547,7 @@ export function PersonDetailView({
       isDefault: u.isActive ? false : u.isDefault,
       isActive: !u.isActive,
     });
+    invalidateModulesForDomain("upi");
     router.refresh();
   }
 
@@ -725,17 +763,22 @@ export function PersonDetailView({
           </Button>
           <Button
             size="sm"
-            onClick={() => {
-              setPayDirection("out");
-              setPayError(null);
-              setPayOpen(true);
-            }}
+            onClick={() => openPaymentModal("out")}
           >
             <Plus className="h-3.5 w-3.5" />
             Add Payment
           </Button>
         </div>
       </div>
+
+      {hasLoadError && (
+        <SchemaPendingNotice
+          moduleName="Contact Profile"
+          schemaPending={schemaPending}
+          errorMessage={errorMessage}
+          onRetry={() => router.refresh()}
+        />
+      )}
 
       {/* Financial Summary Strip */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -1055,20 +1098,14 @@ export function PersonDetailView({
             <Button
               size="sm"
               variant="outline"
-              onClick={() => {
-                setPayDirection("in");
-                setPayOpen(true);
-              }}
+              onClick={() => openPaymentModal("in")}
             >
               <ArrowDownLeft className="h-3.5 w-3.5 text-[var(--money-in-accent)]" />
               Money In
             </Button>
             <Button
               size="sm"
-              onClick={() => {
-                setPayDirection("out");
-                setPayOpen(true);
-              }}
+              onClick={() => openPaymentModal("out")}
             >
               <ArrowUpRight className="h-3.5 w-3.5" />
               Money Out
@@ -1099,7 +1136,10 @@ export function PersonDetailView({
           <div className="divide-y divide-[var(--border)]">
           {filteredTransactions.length === 0 ? (
             <p className="py-6 text-center text-xs text-[var(--muted-foreground)]">
-              No payments match the selected filters for {person.fullName}.
+              {hasLoadError
+                ? errorMessage ??
+                  "Could not load payment history from the database."
+                : `No payments match the selected filters for ${person.fullName}.`}
             </p>
           ) : (
             filteredTransactions.map((tx) => (

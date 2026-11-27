@@ -2,15 +2,42 @@
 
 import * as React from "react";
 import Link, { useLinkStatus } from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { Home, IndianRupee, Menu, Plus, Users, X } from "lucide-react";
 import { useWorkspace } from "@/context/workspace-context";
+import {
+  getModuleCacheKeyForHref,
+  preloadModuleData,
+} from "@/lib/cache/module-data-cache";
 import { MOBILE_MORE_NAV } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 
 export function MobileBottomNav() {
+  const router = useRouter();
   const pathname = usePathname();
-  const { openQuickCapture, isMoreOpen, setIsMoreOpen } = useWorkspace();
+  const {
+    user,
+    activeWorkspace,
+    scopedWorkspaceIds,
+    openQuickCapture,
+    isMoreOpen,
+    setIsMoreOpen,
+  } = useWorkspace();
+
+  const warmHref = React.useCallback(
+    (href: string) => {
+      router.prefetch(href);
+      const mod = getModuleCacheKeyForHref(href);
+      if (!mod) return;
+      void preloadModuleData({
+        userId: user.id,
+        activeWorkspaceId: activeWorkspace.id,
+        scopedWorkspaceIds,
+        moduleKey: mod,
+      });
+    },
+    [router, user.id, activeWorkspace.id, scopedWorkspaceIds],
+  );
 
   // Prevent background page scroll and allow Escape key dismissal while More drawer is open
   React.useEffect(() => {
@@ -78,6 +105,8 @@ export function MobileBottomNav() {
                     <Link
                       key={item.id}
                       href={item.href}
+                      onTouchStart={() => warmHref(item.href)}
+                      onMouseEnter={() => warmHref(item.href)}
                       onClick={() => setIsMoreOpen(false)}
                       className={cn(
                         "flex min-h-[80px] flex-col items-center justify-center gap-1.5 rounded-xl border px-2 py-3 text-center transition-colors",
@@ -111,6 +140,7 @@ export function MobileBottomNav() {
               label="Home"
               icon={<Home className="h-5 w-5" strokeWidth={1.75} />}
               isActive={pathname === "/"}
+              onWarm={warmHref}
             />
 
             <MobileTabLink
@@ -118,6 +148,7 @@ export function MobileBottomNav() {
               label="People"
               icon={<Users className="h-5 w-5" strokeWidth={1.75} />}
               isActive={pathname.startsWith("/people")}
+              onWarm={warmHref}
             />
 
             {/* Central Prominent Pastel Pink Quick Add Button */}
@@ -140,6 +171,7 @@ export function MobileBottomNav() {
               label="Money"
               icon={<IndianRupee className="h-5 w-5" strokeWidth={1.75} />}
               isActive={pathname.startsWith("/money")}
+              onWarm={warmHref}
             />
 
             <button
@@ -178,15 +210,19 @@ function MobileTabLink({
   label,
   icon,
   isActive,
+  onWarm,
 }: {
   href: string;
   label: string;
   icon: React.ReactNode;
   isActive: boolean;
+  onWarm: (href: string) => void;
 }) {
   return (
     <Link
       href={href}
+      onTouchStart={() => onWarm(href)}
+      onMouseEnter={() => onWarm(href)}
       className={cn(
         "flex flex-col items-center justify-center gap-1 py-1 text-[11px] font-medium transition-colors",
         isActive

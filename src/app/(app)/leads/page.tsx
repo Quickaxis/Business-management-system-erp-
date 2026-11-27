@@ -1,7 +1,10 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
-import { DashboardLoadingState } from "@/components/feedback/status-states";
-import { LeadsManager } from "@/components/leads/leads-manager";
+import {
+  LeadsCachedFallback,
+  LeadsCacheSync,
+  LeadsManager,
+} from "@/components/leads/leads-manager";
 import { requireAuthenticatedAppContext } from "@/lib/auth/session";
 import { getLeadsList } from "@/lib/data/business-queries";
 
@@ -15,16 +18,24 @@ async function LeadsContent() {
   const res = await getLeadsList(scopedWorkspaceIds, workspaces);
 
   return (
-    <LeadsManager
-      initialLeads={res.data}
-      schemaPending={res.schemaPending}
-    />
+    <>
+      <LeadsCacheSync
+        data={res.data}
+        schemaPending={res.schemaPending}
+        errorMessage={res.errorMessage}
+      />
+      <LeadsManager
+        initialLeads={res.data}
+        schemaPending={res.schemaPending}
+        errorMessage={res.errorMessage}
+      />
+    </>
   );
 }
 
 export default function LeadsPage() {
   return (
-    <Suspense fallback={<DashboardLoadingState />}>
+    <Suspense fallback={<LeadsCachedFallback />}>
       <LeadsContent />
     </Suspense>
   );
