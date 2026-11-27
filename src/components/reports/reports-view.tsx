@@ -44,7 +44,7 @@ import {
   MODULE_ICON_TONES,
 } from "@/lib/theme/palette";
 import { cn } from "@/lib/utils";
-import { PAYMENT_METHODS } from "@/lib/validation/business-schemas";
+import { PAYMENT_METHODS } from "@/lib/validation/business-constants";
 import type { DateRangePreset } from "@/types/workspace";
 
 const PERIOD_OPTIONS: { id: DateRangePreset; label: string }[] = [

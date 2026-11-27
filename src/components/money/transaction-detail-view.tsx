@@ -28,7 +28,7 @@ import { cn } from "@/lib/utils";
 import {
   PAYMENT_METHODS,
   PAYMENT_STATUSES,
-} from "@/lib/validation/business-schemas";
+} from "@/lib/validation/business-constants";
 import type {
   AuditLogItem,
   DocumentMetadataRecord,

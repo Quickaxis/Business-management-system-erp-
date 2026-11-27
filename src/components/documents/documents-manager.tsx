@@ -38,6 +38,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { TablePagination } from "@/components/ui/table-pagination";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { WorkspaceDestinationField } from "@/components/workspace/workspace-destination-field";
@@ -54,7 +55,9 @@ import {
   SELECT_CONTROL_CLASS,
 } from "@/lib/theme/palette";
 import { cn } from "@/lib/utils";
-import { DOCUMENT_CATEGORIES } from "@/lib/validation/business-schemas";
+import { DOCUMENT_CATEGORIES } from "@/lib/validation/business-constants";
+
+const DOCS_PAGE_SIZE = 25;
 import type {
   DocumentCategory,
   DocumentMetadataRecord,
@@ -80,20 +83,20 @@ function formatShortDate(iso: string): string {
 export function DocumentsManager({
   documents,
   notes,
-  people,
-  leads,
-  projects,
-  transactions,
+  people: initialPeople = [],
+  leads: initialLeads = [],
+  projects: initialProjects = [],
+  transactions: initialTransactions = [],
   schemaPending,
   r2Configured,
   initialTab = "documents",
 }: {
   documents: DocumentMetadataRecord[];
   notes: NoteRecord[];
-  people: { id: string; workspaceId: string; fullName: string }[];
-  leads: { id: string; workspaceId: string; leadName: string }[];
-  projects: { id: string; workspaceId: string; name: string }[];
-  transactions: { id: string; workspaceId: string; purpose: string; amount: number }[];
+  people?: { id: string; workspaceId: string; fullName: string }[];
+  leads?: { id: string; workspaceId: string; leadName: string }[];
+  projects?: { id: string; workspaceId: string; name: string }[];
+  transactions?: { id: string; workspaceId: string; purpose: string; amount: number }[];
   schemaPending: boolean;
   r2Configured: boolean;
   initialTab?: "documents" | "notes";
@@ -107,6 +110,65 @@ export function DocumentsManager({
   } = useWorkspace();
   const isConsolidated = activeWorkspace.kind === "consolidated";
   const personalWorkspace = workspaces.find((w) => w.kind === "personal");
+
+  const [lazyOptions, setLazyOptions] = React.useState<{
+    scopeKey: string;
+    people: { id: string; workspaceId: string; fullName: string }[];
+    leads: { id: string; workspaceId: string; leadName: string }[];
+    projects: { id: string; workspaceId: string; name: string }[];
+    transactions: { id: string; workspaceId: string; purpose: string; amount: number }[];
+  } | null>(null);
+  const scopeKey = React.useMemo(
+    () => scopedWorkspaceIds.join(","),
+    [scopedWorkspaceIds],
+  );
+  const ensureEntityOptionsLoaded = React.useCallback(async () => {
+    if (
+      initialPeople.length > 0 ||
+      initialLeads.length > 0 ||
+      initialProjects.length > 0 ||
+      initialTransactions.length > 0 ||
+      !scopeKey ||
+      lazyOptions?.scopeKey === scopeKey
+    ) {
+      return;
+    }
+    try {
+      const res = await fetch(
+        `/api/workspace/entity-options?workspaceIds=${encodeURIComponent(scopeKey)}&includeTransactions=1`,
+      );
+      if (res.ok) {
+        const json = (await res.json()) as {
+          people?: { id: string; workspaceId: string; fullName: string }[];
+          leads?: { id: string; workspaceId: string; leadName: string }[];
+          projects?: { id: string; workspaceId: string; name: string }[];
+          transactions?: { id: string; workspaceId: string; purpose: string; amount: number }[];
+        };
+        setLazyOptions({
+          scopeKey,
+          people: json.people ?? [],
+          leads: json.leads ?? [],
+          projects: json.projects ?? [],
+          transactions: json.transactions ?? [],
+        });
+      }
+    } catch {
+      // Non-critical dropdown enrichment
+    }
+  }, [
+    initialPeople.length,
+    initialLeads.length,
+    initialProjects.length,
+    initialTransactions.length,
+    scopeKey,
+    lazyOptions?.scopeKey,
+  ]);
+
+  const people = lazyOptions?.scopeKey === scopeKey ? lazyOptions.people : initialPeople;
+  const leads = lazyOptions?.scopeKey === scopeKey ? lazyOptions.leads : initialLeads;
+  const projects = lazyOptions?.scopeKey === scopeKey ? lazyOptions.projects : initialProjects;
+  const transactions =
+    lazyOptions?.scopeKey === scopeKey ? lazyOptions.transactions : initialTransactions;
 
   const [optimisticDocs, setOptimisticDocs] = React.useState<
     DocumentMetadataRecord[]
@@ -146,7 +208,8 @@ export function DocumentsManager({
   }, [notes, optimisticNotes, noteEdits, scopedWorkspaceIds]);
 
   React.useEffect(() => {
-    function handleMutated() {
+    function handleMutated(event: Event) {
+      event.preventDefault();
       router.refresh();
     }
     window.addEventListener("business-os:record-mutated", handleMutated);
@@ -156,6 +219,8 @@ export function DocumentsManager({
   }, [router]);
 
   const [tab, setTab] = React.useState<"documents" | "notes">(initialTab);
+  const [docsPageState, setDocsPageState] = React.useState({ key: "", page: 1 });
+  const [notesPageState, setNotesPageState] = React.useState({ key: "", page: 1 });
 
   // Document Upload State (only active when R2 is configured)
   const fileInputRef = React.useRef<HTMLInputElement>(null);
@@ -199,6 +264,7 @@ export function DocumentsManager({
 
   // Notes Filter & Search State
   const [noteSearch, setNoteSearch] = React.useState("");
+  const deferredNoteSearch = React.useDeferredValue(noteSearch);
   const [noteWorkspaceFilter, setNoteWorkspaceFilter] = React.useState("all");
 
   // Create / Edit Note Dialog State (works 100% independently of R2)
@@ -258,7 +324,7 @@ export function DocumentsManager({
   );
 
   const filteredNotes = React.useMemo(() => {
-    const q = noteSearch.trim().toLowerCase();
+    const q = deferredNoteSearch.trim().toLowerCase();
     return localNotes.filter((n) => {
       if (
         isConsolidated &&
@@ -277,9 +343,42 @@ export function DocumentsManager({
         n.workspaceName.toLowerCase().includes(q)
       );
     });
-  }, [localNotes, noteSearch, noteWorkspaceFilter, isConsolidated]);
+  }, [localNotes, deferredNoteSearch, noteWorkspaceFilter, isConsolidated]);
+
+  const docsFilterKey = activeWorkspace.id;
+  const docsPage = docsPageState.key === docsFilterKey ? docsPageState.page : 1;
+  const setDocsPage = (nextPage: number) =>
+    setDocsPageState({ key: docsFilterKey, page: nextPage });
+
+  const notesFilterKey = `${deferredNoteSearch}|${noteWorkspaceFilter}|${activeWorkspace.id}`;
+  const notesPage = notesPageState.key === notesFilterKey ? notesPageState.page : 1;
+  const setNotesPage = (nextPage: number) =>
+    setNotesPageState({ key: notesFilterKey, page: nextPage });
+
+  const totalDocsPages = Math.max(1, Math.ceil(localDocuments.length / DOCS_PAGE_SIZE));
+  const safeDocsPage = Math.min(docsPage, totalDocsPages);
+  const paginatedDocs = React.useMemo(
+    () =>
+      localDocuments.slice(
+        (safeDocsPage - 1) * DOCS_PAGE_SIZE,
+        safeDocsPage * DOCS_PAGE_SIZE,
+      ),
+    [localDocuments, safeDocsPage],
+  );
+
+  const totalNotesPages = Math.max(1, Math.ceil(filteredNotes.length / DOCS_PAGE_SIZE));
+  const safeNotesPage = Math.min(notesPage, totalNotesPages);
+  const paginatedNotes = React.useMemo(
+    () =>
+      filteredNotes.slice(
+        (safeNotesPage - 1) * DOCS_PAGE_SIZE,
+        safeNotesPage * DOCS_PAGE_SIZE,
+      ),
+    [filteredNotes, safeNotesPage],
+  );
 
   function openCreateNoteModal() {
+    void ensureEntityOptionsLoaded();
     setEditingNote(null);
     setNoteWorkspaceId(isConsolidated ? "" : activeWorkspace.id);
     setNoteTitle("");
@@ -292,6 +391,7 @@ export function DocumentsManager({
   }
 
   function openEditNoteModal(note: NoteRecord) {
+    void ensureEntityOptionsLoaded();
     setEditingNote(note);
     setNoteWorkspaceId(note.workspaceId);
     setNoteTitle(note.title ?? "");
@@ -383,7 +483,6 @@ export function DocumentsManager({
     }
 
     setNoteModalOpen(false);
-    router.refresh();
   }
 
   async function handleUpload(e: React.FormEvent) {
@@ -488,7 +587,6 @@ export function DocumentsManager({
         });
         setSelectedFile(null);
         if (fileInputRef.current) fileInputRef.current.value = "";
-        router.refresh();
       }
     } catch {
       setUploadErr("Network error while uploading file.");
@@ -712,6 +810,7 @@ export function DocumentsManager({
                       <select
                         disabled={!docWorkspaceId}
                         value={docPersonId}
+                        onFocus={() => void ensureEntityOptionsLoaded()}
                         onChange={(e) =>
                           setDocLinks({
                             workspaceId: docWorkspaceId,
@@ -737,6 +836,7 @@ export function DocumentsManager({
                       <select
                         disabled={!docWorkspaceId}
                         value={docTransactionId}
+                        onFocus={() => void ensureEntityOptionsLoaded()}
                         onChange={(e) =>
                           setDocLinks({
                             workspaceId: docWorkspaceId,
@@ -762,6 +862,7 @@ export function DocumentsManager({
                       <select
                         disabled={!docWorkspaceId}
                         value={docProjectId}
+                        onFocus={() => void ensureEntityOptionsLoaded()}
                         onChange={(e) =>
                           setDocLinks({
                             workspaceId: docWorkspaceId,
@@ -836,8 +937,9 @@ export function DocumentsManager({
               }
             />
           ) : (
-            <Card className="divide-y divide-[var(--border)]">
-              {localDocuments.map((doc) => (
+            <>
+              <Card className="divide-y divide-[var(--border)]">
+                {paginatedDocs.map((doc) => (
                 <div
                   key={doc.id}
                   className="flex flex-wrap items-center justify-between gap-3 p-4 transition-colors hover:bg-[var(--surface-subtle)]/50"
@@ -869,7 +971,16 @@ export function DocumentsManager({
                   </div>
                 </div>
               ))}
-            </Card>
+              </Card>
+              <TablePagination
+                page={safeDocsPage}
+                totalPages={totalDocsPages}
+                totalItems={localDocuments.length}
+                pageSize={DOCS_PAGE_SIZE}
+                onPageChange={setDocsPage}
+                label="documents"
+              />
+            </>
           )}
         </TabsContent>
 
@@ -930,8 +1041,9 @@ export function DocumentsManager({
               onAction={openCreateNoteModal}
             />
           ) : (
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              {filteredNotes.map((n) => (
+            <>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                {paginatedNotes.map((n) => (
                 <Card key={n.id} tone="peach" className="p-4 flex flex-col justify-between gap-3">
                   <div className="space-y-2">
                     <div className="flex items-start justify-between gap-2">
@@ -985,7 +1097,16 @@ export function DocumentsManager({
                   </div>
                 </Card>
               ))}
-            </div>
+              </div>
+              <TablePagination
+                page={safeNotesPage}
+                totalPages={totalNotesPages}
+                totalItems={filteredNotes.length}
+                pageSize={DOCS_PAGE_SIZE}
+                onPageChange={setNotesPage}
+                label="notes"
+              />
+            </>
           )}
         </TabsContent>
       </Tabs>

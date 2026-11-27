@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import Link from "next/link";
+import Link, { useLinkStatus } from "next/link";
 import { usePathname } from "next/navigation";
 import { Home, IndianRupee, Menu, Plus, Users, X } from "lucide-react";
 import { useWorkspace } from "@/context/workspace-context";
@@ -157,6 +157,22 @@ export function MobileBottomNav() {
   );
 }
 
+function MobileTabPendingContent({
+  label,
+  icon,
+}: {
+  label: string;
+  icon: React.ReactNode;
+}) {
+  const { pending } = useLinkStatus();
+  return (
+    <>
+      <span className={cn(pending && "animate-pulse opacity-75")}>{icon}</span>
+      <span>{label}</span>
+    </>
+  );
+}
+
 function MobileTabLink({
   href,
   label,
@@ -178,8 +194,7 @@ function MobileTabLink({
           : "text-[var(--sidebar-muted)]",
       )}
     >
-      {icon}
-      <span>{label}</span>
+      <MobileTabPendingContent label={label} icon={icon} />
     </Link>
   );
 }

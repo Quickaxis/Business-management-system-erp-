@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -12,7 +13,6 @@ import {
   Plus,
   Search,
 } from "lucide-react";
-import { RecordTransactionModal } from "@/components/money/record-transaction-modal";
 import { SchemaPendingNotice } from "@/components/feedback/schema-pending-notice";
 import { EmptyState } from "@/components/feedback/status-states";
 import { Badge } from "@/components/ui/badge";
@@ -26,6 +26,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { TablePagination } from "@/components/ui/table-pagination";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { useWorkspace } from "@/context/workspace-context";
@@ -42,7 +43,17 @@ import { cn } from "@/lib/utils";
 import {
   PAYMENT_METHODS,
   PAYMENT_STATUSES,
-} from "@/lib/validation/business-schemas";
+} from "@/lib/validation/business-constants";
+
+const RecordTransactionModal = dynamic(
+  () =>
+    import("@/components/money/record-transaction-modal").then(
+      (mod) => mod.RecordTransactionModal,
+    ),
+  { ssr: false },
+);
+
+const MONEY_PAGE_SIZE = 25;
 import type {
   ObligationRecord,
   PersonUpiRecord,
@@ -62,16 +73,17 @@ function formatShortDate(iso: string): string {
 
 export function MoneyManager({
   transactions,
+  totalTransactionsCount,
   obligations,
   people,
   projects,
-  upiAccounts,
   customCategoriesByWorkspace = {},
   summary,
   schemaPending,
   initialTab = "overview",
 }: {
   transactions: TransactionRecord[];
+  totalTransactionsCount?: number;
   obligations: ObligationRecord[];
   people: {
     id: string;
@@ -81,7 +93,7 @@ export function MoneyManager({
     associatedWorkspaceIds: string[];
   }[];
   projects: { id: string; workspaceId: string; name: string }[];
-  upiAccounts: PersonUpiRecord[];
+  upiAccounts?: PersonUpiRecord[];
   customCategoriesByWorkspace?: Record<string, WorkspaceCustomCategory[]>;
   summary: MoneyLedgerSummary;
   schemaPending: boolean;
@@ -124,7 +136,8 @@ export function MoneyManager({
   }, [customCategoriesByWorkspace, optimisticCategories]);
 
   React.useEffect(() => {
-    function handleMutated() {
+    function handleMutated(event: Event) {
+      event.preventDefault();
       router.refresh();
     }
     window.addEventListener("business-os:record-mutated", handleMutated);
@@ -137,9 +150,20 @@ export function MoneyManager({
     initialTab === "all" ? "transactions" : initialTab,
   );
   const [search, setSearch] = React.useState("");
+  const deferredSearch = React.useDeferredValue(search);
   const [workspaceFilter, setWorkspaceFilter] = React.useState("all");
   const [methodFilter, setMethodFilter] = React.useState("all");
   const [statusFilter, setStatusFilter] = React.useState("all");
+  const [pageState, setPageState] = React.useState({ key: "", page: 1 });
+  const hasMoreOnServer = (totalTransactionsCount ?? transactions.length) > transactions.length;
+  const [serverPageData, setServerPageData] = React.useState<{
+    requestKey: string;
+    items: TransactionRecord[];
+    totalCount: number;
+    page: number;
+    totalPages: number;
+  } | null>(null);
+  const [loadingServerKey, setLoadingServerKey] = React.useState<string | null>(null);
 
   // Record Money In / Out modal
   const [txModalOpen, setTxModalOpen] = React.useState(false);
@@ -211,7 +235,6 @@ export function MoneyManager({
     }
 
     setObModalOpen(false);
-    router.refresh();
   }
 
   const obWorkspacePeople = React.useMemo(
@@ -231,7 +254,7 @@ export function MoneyManager({
   const netCashFlow = summary.netCashFlow;
 
   const filteredTx = React.useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     return localTransactions.filter((tx) => {
       if (tab === "money_in" && tx.direction !== "in") return false;
       if (tab === "money_out" && tx.direction !== "out") return false;
@@ -260,7 +283,144 @@ export function MoneyManager({
     activeWorkspace.kind,
     methodFilter,
     statusFilter,
+    deferredSearch,
+  ]);
+
+  const hasActiveTxFilters =
+    tab === "money_in" ||
+    tab === "money_out" ||
+    workspaceFilter !== "all" ||
+    methodFilter !== "all" ||
+    statusFilter !== "all" ||
+    search.trim().length > 0;
+
+  const txFilterKey = `${tab}|${workspaceFilter}|${methodFilter}|${statusFilter}|${search}|${activeWorkspace.id}`;
+  const page = pageState.key === txFilterKey ? pageState.page : 1;
+  const setPage = (nextPage: number) =>
+    setPageState({ key: txFilterKey, page: nextPage });
+
+  const needsServerFetch = hasMoreOnServer && (page > 1 || hasActiveTxFilters);
+  const transactionsVersion = `${transactions.length}|${transactions[0]?.id ?? ""}`;
+  const currentServerRequestKey = `${txFilterKey}|${page}|${transactionsVersion}`;
+
+  React.useEffect(() => {
+    if (!needsServerFetch) {
+      return;
+    }
+
+    let cancelled = false;
+    const timer = setTimeout(
+      async () => {
+        if (!cancelled) setLoadingServerKey(currentServerRequestKey);
+        try {
+          const params = new URLSearchParams({
+            page: String(page),
+            pageSize: String(MONEY_PAGE_SIZE),
+            direction:
+              tab === "money_in" ? "in" : tab === "money_out" ? "out" : "all",
+            ws: workspaceFilter,
+            method: methodFilter,
+            status: statusFilter,
+            q: search.trim(),
+          });
+          const res = await fetch(`/api/money/transactions?${params.toString()}`);
+          if (res.ok && !cancelled) {
+            const data = (await res.json()) as {
+              items: TransactionRecord[];
+              totalCount: number;
+              page: number;
+              totalPages: number;
+            };
+            setServerPageData({
+              requestKey: currentServerRequestKey,
+              ...data,
+            });
+          }
+        } finally {
+          if (!cancelled) setLoadingServerKey(null);
+        }
+      },
+      search.trim().length > 0 ? 200 : 0,
+    );
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [
+    needsServerFetch,
+    currentServerRequestKey,
+    page,
+    tab,
+    workspaceFilter,
+    methodFilter,
+    statusFilter,
     search,
+  ]);
+
+  const loadingServerPage =
+    needsServerFetch && loadingServerKey === currentServerRequestKey;
+
+  const usingServerSlice =
+    needsServerFetch &&
+    serverPageData !== null &&
+    serverPageData.requestKey === currentServerRequestKey;
+
+  const totalTxItems = usingServerSlice
+    ? serverPageData.totalCount
+    : hasMoreOnServer
+      ? (totalTransactionsCount ?? filteredTx.length)
+      : filteredTx.length;
+  const totalTxPages = Math.max(1, Math.ceil(totalTxItems / MONEY_PAGE_SIZE));
+  const safeTxPage = Math.min(page, totalTxPages);
+  const displayedTx = React.useMemo(() => {
+    if (!usingServerSlice) {
+      return filteredTx.slice(
+        (safeTxPage - 1) * MONEY_PAGE_SIZE,
+        safeTxPage * MONEY_PAGE_SIZE,
+      );
+    }
+    if (safeTxPage !== 1 || optimisticTransactions.length === 0) {
+      return serverPageData.items;
+    }
+    const q = deferredSearch.trim().toLowerCase();
+    const scopeSet = new Set(scopedWorkspaceIds);
+    const serverIds = new Set(serverPageData.items.map((t) => t.id));
+    const matchingOptimistic = optimisticTransactions.filter((tx) => {
+      if (serverIds.has(tx.id) || !scopeSet.has(tx.workspaceId)) return false;
+      if (tab === "money_in" && tx.direction !== "in") return false;
+      if (tab === "money_out" && tx.direction !== "out") return false;
+      if (
+        workspaceFilter !== "all" &&
+        activeWorkspace.kind === "consolidated" &&
+        tx.workspaceId !== workspaceFilter
+      ) {
+        return false;
+      }
+      if (methodFilter !== "all" && tx.paymentMethod !== methodFilter) return false;
+      if (statusFilter !== "all" && tx.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        tx.purpose.toLowerCase().includes(q) ||
+        (tx.personName ?? "").toLowerCase().includes(q) ||
+        (tx.referenceNumber ?? "").toLowerCase().includes(q) ||
+        tx.category.toLowerCase().includes(q)
+      );
+    });
+    return [...matchingOptimistic, ...serverPageData.items].slice(0, MONEY_PAGE_SIZE);
+  }, [
+    usingServerSlice,
+    serverPageData,
+    filteredTx,
+    safeTxPage,
+    optimisticTransactions,
+    deferredSearch,
+    scopedWorkspaceIds,
+    tab,
+    workspaceFilter,
+    activeWorkspace.kind,
+    methodFilter,
+    statusFilter,
   ]);
 
   const receivables = localObligations.filter((o) => o.direction === "receivable");
@@ -552,7 +712,7 @@ export function MoneyManager({
               </CardContent>
             </Card>
 
-            {filteredTx.length === 0 ? (
+            {displayedTx.length === 0 && !loadingServerPage ? (
               <EmptyState
                 icon={<IndianRupee className="h-5 w-5" />}
                 title="Your ledger is ready."
@@ -580,7 +740,7 @@ export function MoneyManager({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[var(--border)]">
-                        {filteredTx.map((tx) => (
+                        {displayedTx.map((tx) => (
                           <tr
                             key={tx.id}
                             className="transition-colors hover:bg-[var(--surface-subtle)]/70"
@@ -649,7 +809,7 @@ export function MoneyManager({
 
                 {/* Mobile Cards */}
                 <div className="space-y-2.5 md:hidden">
-                  {filteredTx.map((tx) => (
+                  {displayedTx.map((tx) => (
                     <Link
                       key={tx.id}
                       href={`/money/${tx.id}`}
@@ -693,6 +853,16 @@ export function MoneyManager({
                     </Link>
                   ))}
                 </div>
+
+                <TablePagination
+                  page={safeTxPage}
+                  totalPages={totalTxPages}
+                  totalItems={totalTxItems}
+                  pageSize={MONEY_PAGE_SIZE}
+                  onPageChange={setPage}
+                  loading={loadingServerPage}
+                  label="transactions"
+                />
               </>
             )}
           </div>
@@ -732,7 +902,6 @@ export function MoneyManager({
           people={people}
           projects={projects}
           obligations={localObligations}
-          upiAccounts={upiAccounts}
           customCategoriesByWorkspace={localCategoriesMap}
           onCategoryCreated={(cat) => {
             setOptimisticCategories((prev) =>

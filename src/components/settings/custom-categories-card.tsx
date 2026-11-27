@@ -36,7 +36,7 @@ import { cn } from "@/lib/utils";
 import {
   MONEY_IN_CATEGORY_GROUPS,
   MONEY_OUT_CATEGORY_GROUPS,
-} from "@/lib/validation/business-schemas";
+} from "@/lib/validation/business-constants";
 import type { WorkspaceCustomCategory } from "@/types/workspace";
 
 export function CustomCategoriesCard({

@@ -68,7 +68,7 @@ import {
   PAYMENT_METHODS,
   PERSON_ROLE_LABELS,
   PERSON_ROLES,
-} from "@/lib/validation/business-schemas";
+} from "@/lib/validation/business-constants";
 import type {
   DocumentMetadataRecord,
   LeadRecord,

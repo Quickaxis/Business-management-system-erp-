@@ -16,6 +16,8 @@ const REDIRECT_IF_AUTHENTICATED = new Set([
   "/forgot-password",
 ]);
 
+const AUTH_REFRESH_LEEWAY_SECONDS = 90;
+
 function isPublicRoute(pathname: string): boolean {
   if (PUBLIC_AUTH_ROUTES.has(pathname)) return true;
   if (pathname.startsWith("/auth/")) return true;
@@ -23,9 +25,80 @@ function isPublicRoute(pathname: string): boolean {
 }
 
 /**
+ * Inspects Supabase SSR auth cookies locally to decide whether a token refresh
+ * is needed in Proxy. Never used as an authorization bypass: all protected
+ * Server Components, Actions, and API handlers still run `supabase.auth.getUser()`.
+ */
+function getSupabaseCookieState(request: NextRequest): {
+  hasAuthCookie: boolean;
+  needsRefresh: boolean;
+} {
+  const allCookies = request.cookies.getAll();
+  const baseNames = new Set<string>();
+  for (const c of allCookies) {
+    if (
+      !c.name.startsWith("sb-") ||
+      (!c.name.endsWith("-auth-token") && !/-auth-token\.\d+$/.test(c.name))
+    ) {
+      continue;
+    }
+    const base = c.name.replace(/\.\d+$/, "");
+    baseNames.add(base);
+  }
+
+  if (baseNames.size === 0) {
+    return { hasAuthCookie: false, needsRefresh: false };
+  }
+
+  const cookieMap = new Map(allCookies.map((c) => [c.name, c.value]));
+  for (const base of baseNames) {
+    let raw = cookieMap.get(base);
+    if (!raw) {
+      const parts: string[] = [];
+      for (let i = 0; i < 20; i += 1) {
+        const chunk = cookieMap.get(`${base}.${i}`);
+        if (chunk === undefined) break;
+        parts.push(chunk);
+      }
+      raw = parts.join("");
+    }
+    if (!raw) continue;
+
+    try {
+      const decodedSession = raw.startsWith("base64-")
+        ? Buffer.from(raw.slice(7), "base64url").toString("utf8")
+        : raw;
+      const parsed = JSON.parse(decodedSession) as {
+        access_token?: string;
+        expires_at?: number;
+      };
+      let exp = typeof parsed.expires_at === "number" ? parsed.expires_at : 0;
+      if (!exp && typeof parsed.access_token === "string") {
+        const payloadPart = parsed.access_token.split(".")[1];
+        if (payloadPart) {
+          const payload = JSON.parse(
+            Buffer.from(payloadPart, "base64url").toString("utf8"),
+          ) as { exp?: number };
+          if (typeof payload.exp === "number") exp = payload.exp;
+        }
+      }
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      return {
+        hasAuthCookie: true,
+        needsRefresh: !exp || exp - nowSeconds <= AUTH_REFRESH_LEEWAY_SECONDS,
+      };
+    } catch {
+      return { hasAuthCookie: true, needsRefresh: true };
+    }
+  }
+
+  return { hasAuthCookie: false, needsRefresh: false };
+}
+
+/**
  * Next.js 16 Proxy entrypoint.
- * Refreshes Supabase Auth session cookies and redirects unauthenticated requests
- * away from protected routes using validated server-side auth checks.
+ * Handles fast unauthenticated redirects and refreshes expiring Supabase Auth
+ * cookies without duplicating `getUser()` HTTPS calls on active fresh sessions.
  */
 export async function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
@@ -48,6 +121,31 @@ export async function proxy(request: NextRequest) {
     return NextResponse.next({ request });
   }
 
+  const cookieState = getSupabaseCookieState(request);
+  const publicRoute = isPublicRoute(pathname);
+
+  // Fast path 1: No auth cookie on protected routes -> immediate redirect / 401
+  if (!cookieState.hasAuthCookie) {
+    if (!publicRoute) {
+      if (pathname.startsWith("/api/")) {
+        return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+      }
+      const loginUrl = new URL("/login", request.url);
+      if (pathname !== "/") {
+        loginUrl.searchParams.set("next", `${pathname}${search}`);
+      }
+      return NextResponse.redirect(loginUrl);
+    }
+    return NextResponse.next({ request });
+  }
+
+  // Fast path 2: Fresh access token on protected route -> skip duplicate Auth RTT in Proxy;
+  // Server Components (requireAuthenticatedAppContext) and API routes still run authoritative getUser().
+  if (!publicRoute && !cookieState.needsRefresh) {
+    return NextResponse.next({ request });
+  }
+
+  // Only hit Supabase Auth in Proxy when cookie refresh is near/due or on auth redirect routes
   let response = NextResponse.next({
     request,
   });
@@ -71,12 +169,11 @@ export async function proxy(request: NextRequest) {
     },
   });
 
-  // Always validate the session with Supabase Auth server rather than trusting getSession()
   const {
     data: { user },
   } = await supabase.auth.getUser();
 
-  if (!user && !isPublicRoute(pathname)) {
+  if (!user && !publicRoute) {
     if (pathname.startsWith("/api/")) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }

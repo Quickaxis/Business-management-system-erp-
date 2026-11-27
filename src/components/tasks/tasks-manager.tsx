@@ -27,6 +27,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { TablePagination } from "@/components/ui/table-pagination";
 import { Textarea } from "@/components/ui/textarea";
 import { WorkspaceDestinationField } from "@/components/workspace/workspace-destination-field";
 import { useWorkspace } from "@/context/workspace-context";
@@ -43,27 +44,81 @@ import { cn } from "@/lib/utils";
 import {
   TASK_PRIORITIES,
   TASK_STATUSES,
-} from "@/lib/validation/business-schemas";
+} from "@/lib/validation/business-constants";
+
+const TASKS_PAGE_SIZE = 25;
 import type { TaskPriority, TaskRecord, TaskStatus } from "@/types/workspace";
 
 type TaskFilter = "all" | "today" | "overdue" | "upcoming" | "completed";
 
 export function TasksManager({
   initialTasks,
-  people,
-  leads,
-  projects,
+  people: initialPeople = [],
+  leads: initialLeads = [],
+  projects: initialProjects = [],
   schemaPending,
 }: {
   initialTasks: TaskRecord[];
-  people: { id: string; workspaceId: string; fullName: string }[];
-  leads: { id: string; workspaceId: string; leadName: string }[];
-  projects: { id: string; workspaceId: string; name: string }[];
+  people?: { id: string; workspaceId: string; fullName: string }[];
+  leads?: { id: string; workspaceId: string; leadName: string }[];
+  projects?: { id: string; workspaceId: string; name: string }[];
   schemaPending: boolean;
 }) {
   const router = useRouter();
   const { workspaces, activeWorkspace, scopedWorkspaceIds } = useWorkspace();
   const isConsolidated = activeWorkspace.kind === "consolidated";
+
+  const [lazyOptions, setLazyOptions] = React.useState<{
+    scopeKey: string;
+    people: { id: string; workspaceId: string; fullName: string }[];
+    leads: { id: string; workspaceId: string; leadName: string }[];
+    projects: { id: string; workspaceId: string; name: string }[];
+  } | null>(null);
+  const scopeKey = React.useMemo(
+    () => scopedWorkspaceIds.join(","),
+    [scopedWorkspaceIds],
+  );
+  const ensureEntityOptionsLoaded = React.useCallback(async () => {
+    if (
+      initialPeople.length > 0 ||
+      initialLeads.length > 0 ||
+      initialProjects.length > 0 ||
+      !scopeKey ||
+      lazyOptions?.scopeKey === scopeKey
+    ) {
+      return;
+    }
+    try {
+      const res = await fetch(
+        `/api/workspace/entity-options?workspaceIds=${encodeURIComponent(scopeKey)}&includeTransactions=0`,
+      );
+      if (res.ok) {
+        const json = (await res.json()) as {
+          people?: { id: string; workspaceId: string; fullName: string }[];
+          leads?: { id: string; workspaceId: string; leadName: string }[];
+          projects?: { id: string; workspaceId: string; name: string }[];
+        };
+        setLazyOptions({
+          scopeKey,
+          people: json.people ?? [],
+          leads: json.leads ?? [],
+          projects: json.projects ?? [],
+        });
+      }
+    } catch {
+      // Non-critical dropdown enrichment
+    }
+  }, [
+    initialPeople.length,
+    initialLeads.length,
+    initialProjects.length,
+    scopeKey,
+    lazyOptions?.scopeKey,
+  ]);
+
+  const people = lazyOptions?.scopeKey === scopeKey ? lazyOptions.people : initialPeople;
+  const leads = lazyOptions?.scopeKey === scopeKey ? lazyOptions.leads : initialLeads;
+  const projects = lazyOptions?.scopeKey === scopeKey ? lazyOptions.projects : initialProjects;
 
   const [optimisticTasks, setOptimisticTasks] = React.useState<TaskRecord[]>(
     [],
@@ -95,7 +150,8 @@ export function TasksManager({
   }, [initialTasks, optimisticTasks, statusOverrides, scopedWorkspaceIds]);
 
   React.useEffect(() => {
-    function handleMutated() {
+    function handleMutated(event: Event) {
+      event.preventDefault();
       router.refresh();
     }
     window.addEventListener("business-os:record-mutated", handleMutated);
@@ -105,6 +161,7 @@ export function TasksManager({
   }, [router]);
 
   const [filter, setFilter] = React.useState<TaskFilter>("all");
+  const [pageState, setPageState] = React.useState({ key: "", page: 1 });
   const [addOpen, setAddOpen] = React.useState(false);
 
   const [targetWorkspaceId, setTargetWorkspaceId] = React.useState("");
@@ -120,6 +177,7 @@ export function TasksManager({
   const [err, setErr] = React.useState<string | null>(null);
 
   function openAdd() {
+    void ensureEntityOptionsLoaded();
     setTargetWorkspaceId(isConsolidated ? "" : activeWorkspace.id);
     setPersonId("");
     setLeadId("");
@@ -203,7 +261,6 @@ export function TasksManager({
     setLeadId("");
     setProjectId("");
     setAddOpen(false);
-    router.refresh();
   }
 
   async function handleStatusChange(t: TaskRecord, nextStatus: TaskStatus) {
@@ -212,7 +269,6 @@ export function TasksManager({
       [t.id]: { fromStatus: t.status, nextStatus },
     }));
     await updateTaskStatusAction(t.id, t.workspaceId, nextStatus);
-    router.refresh();
   }
 
   const scopedPeople = React.useMemo(
@@ -309,6 +365,22 @@ export function TasksManager({
     });
   }, [localTasks, filter]);
 
+  const taskFilterKey = `${filter}|${activeWorkspace.id}`;
+  const page = pageState.key === taskFilterKey ? pageState.page : 1;
+  const setPage = (nextPage: number) =>
+    setPageState({ key: taskFilterKey, page: nextPage });
+
+  const totalTaskPages = Math.max(1, Math.ceil(filtered.length / TASKS_PAGE_SIZE));
+  const safeTaskPage = Math.min(page, totalTaskPages);
+  const paginatedTasks = React.useMemo(
+    () =>
+      filtered.slice(
+        (safeTaskPage - 1) * TASKS_PAGE_SIZE,
+        safeTaskPage * TASKS_PAGE_SIZE,
+      ),
+    [filtered, safeTaskPage],
+  );
+
   return (
     <div className="space-y-4 sm:space-y-5">
       {/* Header */}
@@ -404,8 +476,9 @@ export function TasksManager({
           onAction={openAdd}
         />
       ) : (
-        <Card className="divide-y divide-[var(--border)]">
-          {filtered.map((t) => (
+        <>
+          <Card className="divide-y divide-[var(--border)]">
+            {paginatedTasks.map((t) => (
             <div
               key={t.id}
               className="flex flex-col gap-2.5 p-3.5 sm:flex-row sm:items-start sm:justify-between sm:p-4 transition-colors hover:bg-[var(--surface-subtle)]/55"
@@ -519,7 +592,16 @@ export function TasksManager({
               </div>
             </div>
           ))}
-        </Card>
+          </Card>
+          <TablePagination
+            page={safeTaskPage}
+            totalPages={totalTaskPages}
+            totalItems={filtered.length}
+            pageSize={TASKS_PAGE_SIZE}
+            onPageChange={setPage}
+            label="tasks"
+          />
+        </>
       )}
 
       {/* Add Task Dialog */}

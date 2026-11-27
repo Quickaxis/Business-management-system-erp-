@@ -140,7 +140,6 @@ export function OverviewDashboard({
     const nextStatus = currentStatus === "completed" ? "pending" : "completed";
     await updateTaskStatusAction(taskId, workspaceId, nextStatus);
     setTogglingTaskId(null);
-    router.refresh();
   }
 
   return (

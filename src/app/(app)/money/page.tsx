@@ -23,10 +23,10 @@ async function MoneyContent({
   return (
     <MoneyManager
       transactions={res.data.transactions}
+      totalTransactionsCount={res.data.totalTransactionsCount}
       obligations={res.data.obligations}
       people={res.data.people}
       projects={res.data.projects}
-      upiAccounts={res.data.upiAccounts}
       customCategoriesByWorkspace={res.data.customCategoriesByWorkspace}
       summary={res.data.summary}
       schemaPending={res.schemaPending}

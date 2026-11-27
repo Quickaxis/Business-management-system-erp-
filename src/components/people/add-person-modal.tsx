@@ -11,7 +11,6 @@ import {
   UserPlus,
   X,
 } from "lucide-react";
-import { useRouter } from "next/navigation";
 import {
   createPersonAction,
   linkPersonToWorkspaceAction,
@@ -31,7 +30,7 @@ import {
   normalizeMobileNumber,
   PERSON_ROLE_LABELS,
   PERSON_ROLES,
-} from "@/lib/validation/business-schemas";
+} from "@/lib/validation/business-constants";
 import type { PersonRole, Workspace } from "@/types/workspace";
 
 const ROLE_LABELS = PERSON_ROLE_LABELS;
@@ -72,7 +71,6 @@ export function AddPersonModal({
   activeWorkspace,
   onSaved,
 }: AddPersonModalProps) {
-  const router = useRouter();
   const selectableWorkspaces = React.useMemo(
     () => workspaces.filter((w) => w.kind !== "consolidated"),
     [workspaces],
@@ -224,7 +222,6 @@ export function AddPersonModal({
     resetForm();
     onSaved?.({ id: candidate.id, fullName: candidate.fullName });
     onClose();
-    router.refresh();
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -308,7 +305,6 @@ export function AddPersonModal({
       workspaceIds: savedWorkspaceIds,
     });
     onClose();
-    router.refresh();
   }
 
   return (

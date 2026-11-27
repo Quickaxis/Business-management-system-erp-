@@ -26,6 +26,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { TablePagination } from "@/components/ui/table-pagination";
 import { Textarea } from "@/components/ui/textarea";
 import { useWorkspace } from "@/context/workspace-context";
 import { WorkspaceDestinationField } from "@/components/workspace/workspace-destination-field";
@@ -44,7 +45,9 @@ import {
   LEAD_PRIORITIES,
   LEAD_SOURCES,
   LEAD_STAGES,
-} from "@/lib/validation/business-schemas";
+} from "@/lib/validation/business-constants";
+
+const LEADS_PAGE_SIZE = 25;
 import type {
   LeadPriority,
   LeadRecord,
@@ -102,7 +105,8 @@ export function LeadsManager({
   }, [initialLeads, optimisticLeads, stageOverrides, scopedWorkspaceIds]);
 
   React.useEffect(() => {
-    function handleMutated() {
+    function handleMutated(event: Event) {
+      event.preventDefault();
       router.refresh();
     }
     window.addEventListener("business-os:record-mutated", handleMutated);
@@ -116,6 +120,8 @@ export function LeadsManager({
     React.useState<FollowUpFilter>("all");
   const [workspaceFilter, setWorkspaceFilter] = React.useState("all");
   const [search, setSearch] = React.useState("");
+  const deferredSearch = React.useDeferredValue(search);
+  const [pageState, setPageState] = React.useState({ key: "", page: 1 });
   const [addOpen, setAddOpen] = React.useState(false);
 
   // Form state
@@ -209,7 +215,6 @@ export function LeadsManager({
     setNextFollowUpAt("");
     setRequirements("");
     setAddOpen(false);
-    router.refresh();
   }
 
   async function handleStageChange(
@@ -225,11 +230,10 @@ export function LeadsManager({
       }));
     }
     await updateLeadStageAction(leadId, workspaceId, nextStage);
-    router.refresh();
   }
 
   const filtered = React.useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     const now = new Date();
     const todayStart = new Date(
       now.getFullYear(),
@@ -276,7 +280,23 @@ export function LeadsManager({
       if (followUpFilter === "upcoming") return fu > todayEnd;
       return true;
     });
-  }, [localLeads, search, followUpFilter, workspaceFilter, activeWorkspace.kind]);
+  }, [localLeads, deferredSearch, followUpFilter, workspaceFilter, activeWorkspace.kind]);
+
+  const leadFilterKey = `${deferredSearch}|${followUpFilter}|${workspaceFilter}|${activeWorkspace.id}`;
+  const page = pageState.key === leadFilterKey ? pageState.page : 1;
+  const setPage = (nextPage: number) =>
+    setPageState({ key: leadFilterKey, page: nextPage });
+
+  const totalLeadPages = Math.max(1, Math.ceil(filtered.length / LEADS_PAGE_SIZE));
+  const safeLeadPage = Math.min(page, totalLeadPages);
+  const paginatedLeads = React.useMemo(
+    () =>
+      filtered.slice(
+        (safeLeadPage - 1) * LEADS_PAGE_SIZE,
+        safeLeadPage * LEADS_PAGE_SIZE,
+      ),
+    [filtered, safeLeadPage],
+  );
 
   const convertedCount = localLeads.filter(
     (l) => l.stage === "converted",
@@ -504,8 +524,9 @@ export function LeadsManager({
           })}
         </div>
       ) : (
-        <div className="space-y-2.5">
-          {filtered.map((l) => {
+        <>
+          <div className="space-y-2.5">
+            {paginatedLeads.map((l) => {
             const wa = waUrl(l.mobile);
             return (
               <Card key={l.id} className="p-4">
@@ -590,7 +611,16 @@ export function LeadsManager({
               </Card>
             );
           })}
-        </div>
+          </div>
+          <TablePagination
+            page={safeLeadPage}
+            totalPages={totalLeadPages}
+            totalItems={filtered.length}
+            pageSize={LEADS_PAGE_SIZE}
+            onPageChange={setPage}
+            label="leads"
+          />
+        </>
       )}
 
       {/* Add Lead Modal */}

@@ -10,7 +10,6 @@ import {
   UserPlus,
   X,
 } from "lucide-react";
-import { useRouter } from "next/navigation";
 import { WorkspaceDestinationField } from "@/components/workspace/workspace-destination-field";
 import {
   createWorkspaceCategoryAction,
@@ -36,7 +35,7 @@ import {
   PAYMENT_METHODS,
   PERSON_ROLE_LABELS,
   PERSON_ROLES,
-} from "@/lib/validation/business-schemas";
+} from "@/lib/validation/business-constants";
 import type {
   ObligationRecord,
   PaymentMethod,
@@ -96,8 +95,6 @@ export function RecordTransactionModal({
   onCategoryCreated,
   onSaved,
 }: RecordTransactionModalProps) {
-  const router = useRouter();
-
   const [direction, setDirection] = React.useState<"in" | "out">(initialDirection);
   const [targetWorkspaceId, setTargetWorkspaceId] = React.useState(
     () =>
@@ -345,7 +342,6 @@ export function RecordTransactionModal({
         setError(
           `Transaction saved, but proof upload failed: ${uploadRes.error}`,
         );
-        router.refresh();
         return;
       }
       finalStatus = "proof_attached";
@@ -387,7 +383,6 @@ export function RecordTransactionModal({
 
     setSaving(false);
     onClose();
-    router.refresh();
   }
 
   return (

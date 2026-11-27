@@ -82,11 +82,15 @@ export async function getPeopleList(
   const [peopleRes, linksRes, totalsRes, upiRes] = await Promise.all([
     supabase
       .from("people")
-      .select("*")
+      .select(
+        "id, workspace_id, full_name, country_code, mobile, email, roles, city, notes, business_name, gstin, tags, last_contacted_at, created_at",
+      )
       .order("created_at", { ascending: false }),
     supabase
       .from("person_workspace_links")
-      .select("*")
+      .select(
+        "id, person_id, workspace_id, roles, company_notes, tags, is_active, associated_at, created_at",
+      )
       .in("workspace_id", scopedWorkspaceIds),
     supabase.rpc("get_people_financial_totals", {
       p_workspace_ids: scopedWorkspaceIds,
@@ -249,13 +253,13 @@ export async function getPeopleList(
       fullName: p.full_name,
       countryCode: (p as { country_code?: string }).country_code ?? "+91",
       mobile: p.mobile,
-      alternatePhone: p.alternate_phone,
+      alternatePhone: null,
       email: p.email,
       roles: combinedRoles,
-      address: p.address,
+      address: null,
       city: p.city,
       notes: p.notes,
-      generalNotes: (p as { general_notes?: string | null }).general_notes ?? p.notes ?? null,
+      generalNotes: p.notes ?? null,
       businessName: (p as { business_name?: string | null }).business_name ?? null,
       gstin: (p as { gstin?: string | null }).gstin ?? null,
       tags: decodedPrimary.tags,
@@ -673,6 +677,7 @@ export async function getMoneyData(
 ): Promise<
   QueryResult<{
     transactions: TransactionRecord[];
+    totalTransactionsCount: number;
     obligations: ObligationRecord[];
     people: {
       id: string;
@@ -697,6 +702,7 @@ export async function getMoneyData(
   };
   const empty = {
     transactions: [],
+    totalTransactionsCount: 0,
     obligations: [],
     people: [],
     projects: [],
@@ -712,7 +718,7 @@ export async function getMoneyData(
   const supabase = await createSupabaseServerClient();
   const wsMap = workspaceLookup(workspaces);
 
-  const [aggRes, txRes, obRes, peopleRes, linksRes, projRes, upiRes, settingsRes] =
+  const [aggRes, txRes, obRes, peopleRes, linksRes, projRes, settingsRes] =
     await Promise.all([
       supabase.rpc("get_dashboard_financial_summary", {
         p_workspace_ids: scopedWorkspaceIds,
@@ -723,13 +729,19 @@ export async function getMoneyData(
       }),
       supabase
         .from("transactions")
-        .select("*, people(full_name), projects(name)")
+        .select(
+          "id, workspace_id, person_id, project_id, obligation_id, direction, amount, currency, transaction_date, purpose, category, payment_method, reference_number, status, notes, created_at, people(full_name), projects(name)",
+          { count: "exact" },
+        )
         .in("workspace_id", scopedWorkspaceIds)
         .order("transaction_date", { ascending: false })
-        .limit(200),
+        .order("id", { ascending: false })
+        .limit(50),
       supabase
         .from("payment_obligations")
-        .select("*, people(full_name)")
+        .select(
+          "id, workspace_id, person_id, project_id, direction, title, expected_amount, settled_amount, due_date, status, notes, created_at, people(full_name)",
+        )
         .in("workspace_id", scopedWorkspaceIds)
         .order("created_at", { ascending: false }),
       supabase
@@ -745,13 +757,6 @@ export async function getMoneyData(
         .select("id, workspace_id, name")
         .in("workspace_id", scopedWorkspaceIds)
         .order("name", { ascending: true }),
-      supabase
-        .from("person_upi_accounts")
-        .select("*")
-        .in("workspace_id", scopedWorkspaceIds)
-        .eq("is_active", true)
-        .order("is_default", { ascending: false })
-        .order("created_at", { ascending: false }),
       supabase
         .from("workspace_settings")
         .select("workspace_id, settings")
@@ -876,6 +881,7 @@ export async function getMoneyData(
     schemaPending: false,
     data: {
       transactions,
+      totalTransactionsCount: txRes.count ?? transactions.length,
       obligations,
       people: scopedPeople,
       projects: (projRes.data ?? []).map((p) => ({
@@ -883,18 +889,7 @@ export async function getMoneyData(
         workspaceId: p.workspace_id,
         name: p.name,
       })),
-      upiAccounts: (upiRes.data ?? []).map((u) => ({
-        id: u.id,
-        workspaceId: u.workspace_id,
-        personId: u.person_id,
-        upiId: u.upi_id,
-        displayName: (u as { display_name?: string | null }).display_name ?? null,
-        label: u.label,
-        isActive: u.is_active,
-        isDefault: u.is_default,
-        qrDocumentId: u.qr_document_id,
-        createdAt: u.created_at,
-      })),
+      upiAccounts: [],
       customCategoriesByWorkspace: Object.fromEntries(
         (settingsRes.data ?? []).map((row) => [
           row.workspace_id,
@@ -1019,7 +1014,9 @@ export async function getLeadsList(
 
   const { data, error } = await supabase
     .from("leads")
-    .select("*")
+    .select(
+      "id, workspace_id, linked_person_id, lead_name, mobile, email, source, interest, location, budget, expected_value, priority, stage, next_follow_up_at, converted_at, created_at",
+    )
     .in("workspace_id", scopedWorkspaceIds)
     .order("created_at", { ascending: false });
 
@@ -1042,14 +1039,14 @@ export async function getLeadsList(
       email: l.email,
       source: l.source,
       interest: l.interest,
-      requirements: l.requirements,
+      requirements: null,
       location: l.location,
       budget: l.budget !== null ? Number(l.budget) : null,
       expectedValue: l.expected_value !== null ? Number(l.expected_value) : null,
       priority: l.priority,
       stage: l.stage,
       nextFollowUpAt: l.next_follow_up_at,
-      notes: l.notes,
+      notes: null,
       convertedAt: l.converted_at,
       createdAt: l.created_at,
     })),
@@ -1134,12 +1131,15 @@ export interface WorkspaceEntityOptions {
 
 export async function getWorkspaceEntityOptions(
   scopedWorkspaceIds: string[],
+  options: { includeTransactions?: boolean } = {},
 ): Promise<WorkspaceEntityOptions> {
   if (scopedWorkspaceIds.length === 0) {
     return { people: [], leads: [], projects: [], transactions: [] };
   }
 
   const supabase = await createSupabaseServerClient();
+  const includeTransactions = options.includeTransactions ?? true;
+
   const [peopleRes, leadsRes, projectsRes, txRes] = await Promise.all([
     supabase
       .from("people")
@@ -1159,12 +1159,14 @@ export async function getWorkspaceEntityOptions(
       .in("workspace_id", scopedWorkspaceIds)
       .order("name", { ascending: true })
       .limit(150),
-    supabase
-      .from("transactions")
-      .select("id, workspace_id, purpose, amount")
-      .in("workspace_id", scopedWorkspaceIds)
-      .order("transaction_date", { ascending: false })
-      .limit(100),
+    includeTransactions
+      ? supabase
+          .from("transactions")
+          .select("id, workspace_id, purpose, amount")
+          .in("workspace_id", scopedWorkspaceIds)
+          .order("transaction_date", { ascending: false })
+          .limit(100)
+      : Promise.resolve({ data: [] }),
   ]);
 
   return {
@@ -1205,7 +1207,9 @@ export async function getTasksList(
 
   const { data, error } = await supabase
     .from("tasks")
-    .select("*, people(full_name), leads(lead_name), projects(name)")
+    .select(
+      "id, workspace_id, title, description, due_at, priority, status, completed_at, person_id, lead_id, project_id, created_at, people(full_name), leads(lead_name), projects(name)",
+    )
     .in("workspace_id", scopedWorkspaceIds)
     .order("created_at", { ascending: false });
 
@@ -1258,7 +1262,9 @@ export async function getProjectsList(
   const [projRes, finRes, taskRes] = await Promise.all([
     supabase
       .from("projects")
-      .select("*")
+      .select(
+        "id, workspace_id, name, location, description, status, start_date, expected_completion_date, budget, created_at",
+      )
       .in("workspace_id", scopedWorkspaceIds)
       .order("created_at", { ascending: false }),
     supabase.rpc("get_projects_financial_totals", {
@@ -1356,12 +1362,16 @@ export async function getDocumentsAndNotes(
   const [docRes, noteRes] = await Promise.all([
     supabase
       .from("document_metadata")
-      .select("*, people(full_name)")
+      .select(
+        "id, workspace_id, category, title, file_name, mime_type, file_size_bytes, r2_object_key, person_id, transaction_id, project_id, created_at, people(full_name)",
+      )
       .in("workspace_id", scopedWorkspaceIds)
       .order("created_at", { ascending: false }),
     supabase
       .from("notes")
-      .select("*, people(full_name), leads(lead_name), projects(name)")
+      .select(
+        "id, workspace_id, title, content, person_id, lead_id, project_id, created_at, people(full_name), leads(lead_name), projects(name)",
+      )
       .in("workspace_id", scopedWorkspaceIds)
       .order("created_at", { ascending: false }),
   ]);
@@ -1526,34 +1536,44 @@ export async function getDashboardSummary(
     }),
     supabase
       .from("transactions")
-      .select("*, people(full_name), projects(name)")
+      .select(
+        "id, workspace_id, person_id, project_id, obligation_id, direction, amount, currency, transaction_date, purpose, category, payment_method, reference_number, status, notes, created_at, people(full_name), projects(name)",
+      )
       .in("workspace_id", scopedWorkspaceIds)
       .order("transaction_date", { ascending: false })
       .limit(6),
     supabase
       .from("payment_obligations")
-      .select("*, people(full_name)")
+      .select(
+        "id, workspace_id, person_id, project_id, direction, title, expected_amount, settled_amount, due_date, status, notes, created_at, people(full_name)",
+      )
       .in("workspace_id", scopedWorkspaceIds)
       .in("status", ["open", "partial"])
       .order("due_date", { ascending: true })
       .limit(6),
     supabase
       .from("leads")
-      .select("*")
+      .select(
+        "id, workspace_id, linked_person_id, lead_name, mobile, email, source, interest, location, budget, expected_value, priority, stage, next_follow_up_at, converted_at, created_at",
+      )
       .in("workspace_id", scopedWorkspaceIds)
       .not("stage", "in", '("converted","lost")')
       .not("next_follow_up_at", "is", null)
       .order("next_follow_up_at", { ascending: true }),
     supabase
       .from("tasks")
-      .select("*, people(full_name), leads(lead_name), projects(name)")
+      .select(
+        "id, workspace_id, title, description, due_at, priority, status, completed_at, person_id, lead_id, project_id, created_at, people(full_name), leads(lead_name), projects(name)",
+      )
       .in("workspace_id", scopedWorkspaceIds)
       .neq("status", "completed")
       .order("due_at", { ascending: true })
       .limit(8),
     supabase
       .from("people")
-      .select("*")
+      .select(
+        "id, workspace_id, full_name, country_code, mobile, email, roles, city, notes, business_name, gstin, tags, last_contacted_at, created_at",
+      )
       .in("workspace_id", scopedWorkspaceIds)
       .order("created_at", { ascending: false })
       .limit(5),
@@ -1702,7 +1722,7 @@ export async function getDashboardSummary(
       email: l.email,
       source: l.source,
       interest: l.interest,
-      requirements: l.requirements,
+      requirements: null,
       location: l.location,
       budget: l.budget !== null ? toExactRupees(l.budget) : null,
       expectedValue:
@@ -1710,7 +1730,7 @@ export async function getDashboardSummary(
       priority: l.priority,
       stage: l.stage,
       nextFollowUpAt: l.next_follow_up_at,
-      notes: l.notes,
+      notes: null,
       convertedAt: l.converted_at,
       createdAt: l.created_at,
     };
@@ -1780,16 +1800,13 @@ export async function getDashboardSummary(
           fullName: p.full_name,
           countryCode: (p as { country_code?: string }).country_code ?? "+91",
           mobile: p.mobile,
-          alternatePhone: p.alternate_phone,
+          alternatePhone: null,
           email: p.email,
           roles: (p.roles ?? ["other"]) as PersonRole[],
-          address: p.address,
+          address: null,
           city: p.city,
           notes: p.notes,
-          generalNotes:
-            (p as { general_notes?: string | null }).general_notes ??
-            p.notes ??
-            null,
+          generalNotes: p.notes ?? null,
           businessName:
             (p as { business_name?: string | null }).business_name ?? null,
           gstin: (p as { gstin?: string | null }).gstin ?? null,
@@ -1826,6 +1843,128 @@ export interface PaginatedTransactionsResult {
   page: number;
   pageSize: number;
   totalPages: number;
+}
+
+function mapJoinedTransactionRow(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  tx: any,
+  wsMap: Map<string, Workspace>,
+): TransactionRecord {
+  const ws = wsMap.get(tx.workspace_id);
+  const person = tx.people as { full_name?: string } | null;
+  const project = tx.projects as { name?: string } | null;
+  return {
+    id: tx.id,
+    workspaceId: tx.workspace_id,
+    workspaceName: ws?.name ?? "Workspace",
+    workspaceKind: ws?.kind === "personal" ? "personal" : "company",
+    personId: tx.person_id,
+    personName: person?.full_name ?? null,
+    projectId: tx.project_id,
+    projectName: project?.name ?? null,
+    obligationId: tx.obligation_id,
+    direction: tx.direction,
+    amount: toExactRupees(tx.amount),
+    currency: tx.currency,
+    transactionDate: tx.transaction_date,
+    purpose: tx.purpose,
+    category: tx.category,
+    paymentMethod: tx.payment_method,
+    referenceNumber: tx.reference_number,
+    status: tx.status,
+    notes: tx.notes,
+    createdAt: tx.created_at,
+  };
+}
+
+export async function queryPaginatedMoneyTransactions({
+  targetWorkspaceIds,
+  wsMap,
+  direction = "all",
+  page = 1,
+  pageSize = 25,
+  search = "",
+  paymentMethod = "all",
+  status = "all",
+}: {
+  targetWorkspaceIds: string[];
+  wsMap: Map<string, Workspace>;
+  direction?: "all" | "in" | "out";
+  page?: number;
+  pageSize?: number;
+  search?: string;
+  paymentMethod?: string;
+  status?: string;
+}): Promise<{ data: PaginatedTransactionsResult; schemaPending: boolean }> {
+  const safePageSize = Math.min(50, Math.max(10, Math.floor(pageSize)));
+  const safePage = Math.max(1, Math.floor(page));
+  const empty: PaginatedTransactionsResult = {
+    items: [],
+    totalCount: 0,
+    page: 1,
+    pageSize: safePageSize,
+    totalPages: 1,
+  };
+
+  if (targetWorkspaceIds.length === 0) {
+    return { data: empty, schemaPending: false };
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const offset = (safePage - 1) * safePageSize;
+
+  let query = supabase
+    .from("transactions")
+    .select(
+      "id, workspace_id, person_id, project_id, obligation_id, direction, amount, currency, transaction_date, purpose, category, payment_method, reference_number, status, notes, created_at, people(full_name), projects(name)",
+      { count: "exact" },
+    )
+    .in("workspace_id", targetWorkspaceIds)
+    .order("transaction_date", { ascending: false })
+    .order("id", { ascending: false });
+
+  if (direction === "in" || direction === "out") {
+    query = query.eq("direction", direction);
+  }
+  if (paymentMethod && paymentMethod !== "all") {
+    query = query.eq("payment_method", paymentMethod);
+  }
+  if (status && status !== "all") {
+    query = query.eq("status", status);
+  }
+
+  const qClean = search.trim().replace(/[%_,()]/g, " ");
+  if (qClean.length > 0) {
+    query = query.or(
+      `purpose.ilike.%${qClean}%,category.ilike.%${qClean}%,reference_number.ilike.%${qClean}%`,
+    );
+  }
+
+  const { data, count, error } = await query.range(
+    offset,
+    offset + safePageSize - 1,
+  );
+
+  if (isMissingSchemaError(error)) {
+    return { data: empty, schemaPending: true };
+  }
+  if (error) {
+    return { data: empty, schemaPending: false };
+  }
+
+  const totalCount = count ?? 0;
+  const totalPages = Math.max(1, Math.ceil(totalCount / safePageSize));
+
+  return {
+    schemaPending: false,
+    data: {
+      items: (data ?? []).map((tx) => mapJoinedTransactionRow(tx, wsMap)),
+      totalCount,
+      page: Math.min(safePage, totalPages),
+      pageSize: safePageSize,
+      totalPages,
+    },
+  };
 }
 
 export async function queryPaginatedReportsTransactions({
@@ -1873,7 +2012,10 @@ export async function queryPaginatedReportsTransactions({
 
   let query = supabase
     .from("transactions")
-    .select("*, people(full_name), projects(name)", { count: "exact" })
+    .select(
+      "id, workspace_id, person_id, project_id, obligation_id, direction, amount, currency, transaction_date, purpose, category, payment_method, reference_number, status, notes, created_at, people(full_name), projects(name)",
+      { count: "exact" },
+    )
     .in("workspace_id", targetWorkspaceIds)
     .order("transaction_date", { ascending: false })
     .order("id", { ascending: false });

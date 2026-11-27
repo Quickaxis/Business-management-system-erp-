@@ -1,11 +1,22 @@
 "use client";
 
-import Link from "next/link";
+import Link, { useLinkStatus } from "next/link";
 import { usePathname } from "next/navigation";
 import { Command, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { useWorkspace } from "@/context/workspace-context";
 import { DESKTOP_BOTTOM_NAV, DESKTOP_PRIMARY_NAV } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
+
+function NavPendingDot() {
+  const { pending } = useLinkStatus();
+  if (!pending) return null;
+  return (
+    <span
+      aria-hidden="true"
+      className="ml-auto h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--sidebar-accent)]"
+    />
+  );
+}
 
 export function DesktopSidebar() {
   const pathname = usePathname();
@@ -105,7 +116,10 @@ export function DesktopSidebar() {
                 strokeWidth={1.85}
               />
               {!isSidebarCollapsed && (
-                <span className="truncate">{item.label}</span>
+                <>
+                  <span className="truncate">{item.label}</span>
+                  <NavPendingDot />
+                </>
               )}
             </Link>
           );
@@ -141,7 +155,10 @@ export function DesktopSidebar() {
                 strokeWidth={1.85}
               />
               {!isSidebarCollapsed && (
-                <span className="truncate">{item.label}</span>
+                <>
+                  <span className="truncate">{item.label}</span>
+                  <NavPendingDot />
+                </>
               )}
             </Link>
           );

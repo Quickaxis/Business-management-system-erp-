@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -16,7 +17,6 @@ import {
   UserPlus,
   Users,
 } from "lucide-react";
-import { AddPersonModal } from "@/components/people/add-person-modal";
 import { SchemaPendingNotice } from "@/components/feedback/schema-pending-notice";
 import { EmptyState } from "@/components/feedback/status-states";
 import { Badge } from "@/components/ui/badge";
@@ -30,6 +30,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { TablePagination } from "@/components/ui/table-pagination";
 import { useWorkspace } from "@/context/workspace-context";
 import { addPersonUpiAction } from "@/lib/actions/business-actions";
 import {
@@ -46,7 +47,17 @@ import { cn } from "@/lib/utils";
 import {
   PERSON_ROLE_LABELS,
   PERSON_ROLES,
-} from "@/lib/validation/business-schemas";
+} from "@/lib/validation/business-constants";
+
+const AddPersonModal = dynamic(
+  () =>
+    import("@/components/people/add-person-modal").then(
+      (mod) => mod.AddPersonModal,
+    ),
+  { ssr: false },
+);
+
+const PAGE_SIZE = 25;
 import type {
   PersonRecord,
   PersonRole,
@@ -119,7 +130,8 @@ export function PeopleManager({
   }, [initialPeople, optimisticPeople, optimisticUpis, scopedWorkspaceIds]);
 
   React.useEffect(() => {
-    function handleMutated() {
+    function handleMutated(event: Event) {
+      event.preventDefault();
       router.refresh();
     }
     window.addEventListener("business-os:record-mutated", handleMutated);
@@ -129,9 +141,11 @@ export function PeopleManager({
   }, [router]);
 
   const [search, setSearch] = React.useState("");
+  const deferredSearch = React.useDeferredValue(search);
   const [roleFilter, setRoleFilter] = React.useState<string>("all");
   const [workspaceFilter, setWorkspaceFilter] = React.useState<string>("all");
   const [sortBy, setSortBy] = React.useState<SortKey>("recent");
+  const [pageState, setPageState] = React.useState({ key: "", page: 1 });
   const [isAddOpen, setIsAddOpen] = React.useState(false);
 
   // Direct UPI Pay initiation & fallback state (never creates a transaction automatically)
@@ -298,11 +312,10 @@ export function PeopleManager({
     } else {
       setUpiPrompt(null);
     }
-    router.refresh();
   }
 
   const filtered = React.useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     const list = localPeople.filter((p) => {
       if (
         workspaceFilter !== "all" &&
@@ -336,12 +349,23 @@ export function PeopleManager({
     });
   }, [
     localPeople,
-    search,
+    deferredSearch,
     roleFilter,
     workspaceFilter,
     activeWorkspace.kind,
     sortBy,
   ]);
+
+  const filterKey = `${deferredSearch}|${roleFilter}|${workspaceFilter}|${sortBy}|${activeWorkspace.id}`;
+  const page = pageState.key === filterKey ? pageState.page : 1;
+  const setPage = (nextPage: number) => setPageState({ key: filterKey, page: nextPage });
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const paginatedPeople = React.useMemo(
+    () => filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE),
+    [filtered, safePage],
+  );
 
   return (
     <div className="space-y-5">
@@ -492,7 +516,7 @@ export function PeopleManager({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border)]">
-                  {filtered.map((p) => (
+                  {paginatedPeople.map((p) => (
                     <tr
                       key={p.id}
                       className="transition-colors hover:bg-[var(--surface-subtle)]/70"
@@ -613,7 +637,7 @@ export function PeopleManager({
 
           {/* Mobile Cards */}
           <div className="space-y-2.5 md:hidden">
-            {filtered.map((p) => (
+            {paginatedPeople.map((p) => (
               <Card key={p.id} className="p-4">
                 <Link href={`/people/${p.id}`} className="block">
                   <div className="flex items-start justify-between gap-2">
@@ -689,6 +713,15 @@ export function PeopleManager({
               </Card>
             ))}
           </div>
+
+          <TablePagination
+            page={safePage}
+            totalPages={totalPages}
+            totalItems={filtered.length}
+            pageSize={PAGE_SIZE}
+            onPageChange={setPage}
+            label="people"
+          />
         </>
       )}
 

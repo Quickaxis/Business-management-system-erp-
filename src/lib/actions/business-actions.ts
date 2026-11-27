@@ -589,6 +589,7 @@ export async function addPersonUpiAction(
     }
 
     revalidatePath(`/people/${parsed.data.personId}`);
+    revalidatePath("/people");
     revalidatePath("/money");
     return {
       status: "success",
@@ -659,6 +660,7 @@ export async function updatePersonUpiAction(
     }
 
     revalidatePath(`/people/${parsed.data.personId}`);
+    revalidatePath("/people");
     revalidatePath("/money");
     return { status: "success", message: "UPI account updated." };
   } catch (err) {

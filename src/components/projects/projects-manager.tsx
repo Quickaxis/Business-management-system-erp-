@@ -26,7 +26,7 @@ import {
   SELECT_CONTROL_CLASS,
 } from "@/lib/theme/palette";
 import { cn } from "@/lib/utils";
-import { PROJECT_STATUSES } from "@/lib/validation/business-schemas";
+import { PROJECT_STATUSES } from "@/lib/validation/business-constants";
 import type { ProjectRecord, ProjectStatus } from "@/types/workspace";
 
 export function ProjectsManager({
@@ -54,7 +54,8 @@ export function ProjectsManager({
   }, [initialProjects, optimisticProjects, scopedWorkspaceIds]);
 
   React.useEffect(() => {
-    function handleMutated() {
+    function handleMutated(event: Event) {
+      event.preventDefault();
       router.refresh();
     }
     window.addEventListener("business-os:record-mutated", handleMutated);
@@ -139,7 +140,6 @@ export function ProjectsManager({
     setExpectedCompletionDate("");
     setDescription("");
     setAddOpen(false);
-    router.refresh();
   }
 
   return (

@@ -41,7 +41,7 @@ import {
   PERSON_ROLE_LABELS,
   PERSON_ROLES,
   TASK_PRIORITIES,
-} from "@/lib/validation/business-schemas";
+} from "@/lib/validation/business-constants";
 import type {
   LeadSource,
   PaymentMethod,
@@ -476,14 +476,17 @@ export function QuickCaptureDialog() {
 
     setSuccessMsg(res.message ?? "Saved.");
     resetFields();
+    let handledByActiveView = false;
     if (typeof window !== "undefined") {
-      window.dispatchEvent(
-        new CustomEvent("business-os:record-mutated", {
-          detail: { type: quickCaptureType, workspaceId: targetWorkspaceId },
-        }),
-      );
+      const event = new CustomEvent("business-os:record-mutated", {
+        cancelable: true,
+        detail: { type: quickCaptureType, workspaceId: targetWorkspaceId },
+      });
+      handledByActiveView = !window.dispatchEvent(event);
     }
-    router.refresh();
+    if (!handledByActiveView) {
+      router.refresh();
+    }
   }
 
   return (

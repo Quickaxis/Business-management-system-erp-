@@ -28,7 +28,7 @@ import {
 } from "@/lib/actions/business-actions";
 import { formatCurrency } from "@/lib/format";
 import { SELECT_CONTROL_CLASS } from "@/lib/theme/palette";
-import { LEAD_STAGES } from "@/lib/validation/business-schemas";
+import { LEAD_STAGES } from "@/lib/validation/business-constants";
 import type {
   LeadActivityRecord,
   LeadRecord,
