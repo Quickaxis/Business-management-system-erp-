@@ -19,6 +19,10 @@ import {
 import { createSupabaseActionClient } from "@/lib/supabase/action";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import {
+  evaluateActiveAccountAndWorkspaceAccess,
+  evaluateActiveUserAccess,
+} from "@/lib/auth/suspension-guard";
+import {
   fromPaise,
   isSettledPaymentStatus,
   toPaise,
@@ -103,7 +107,7 @@ export interface ActionResult<T = unknown> {
   data?: T;
 }
 
-async function requireAuthedUserAndWorkspace(workspaceId: string) {
+async function requireAuthedActiveUser() {
   if (!isSupabaseConfigured()) {
     throw new Error("Supabase configuration is missing.");
   }
@@ -118,28 +122,102 @@ async function requireAuthedUserAndWorkspace(workspaceId: string) {
     throw new Error("Your session has expired. Please sign in again.");
   }
 
-  const wsExt = await supabase
-    .from("workspaces")
-    .select("id, status")
-    .eq("id", workspaceId)
+  const profileExt = await supabase
+    .from("profiles")
+    .select("account_status")
+    .eq("id", user.id)
     .maybeSingle();
+
+  const profileError =
+    profileExt.error && isMissingColumnError(profileExt.error)
+      ? null
+      : profileExt.error;
+
+  const decision = evaluateActiveUserAccess({
+    userId: user.id,
+    profileAccountStatus:
+      (profileExt.data as { account_status?: string } | null)?.account_status ??
+      null,
+    profileError,
+  });
+
+  if (!decision.allowed) {
+    throw new Error(decision.reason);
+  }
+
+  return { supabase, user };
+}
+
+async function requireAuthedUserAndWorkspace(workspaceId: string) {
+  if (!z.string().uuid().safeParse(workspaceId).success) {
+    throw new Error("Invalid workspace identifier.");
+  }
+
+  if (!isSupabaseConfigured()) {
+    throw new Error("Supabase configuration is missing.");
+  }
+
+  const supabase = await createSupabaseActionClient();
+  const {
+    data: { user },
+    error: authError,
+  } = await supabase.auth.getUser();
+
+  if (authError || !user) {
+    throw new Error("Your session has expired. Please sign in again.");
+  }
+
+  const [profileExt, wsExt, memberRes] = await Promise.all([
+    supabase
+      .from("profiles")
+      .select("account_status")
+      .eq("id", user.id)
+      .maybeSingle(),
+    supabase
+      .from("workspaces")
+      .select("id, status, owner_user_id")
+      .eq("id", workspaceId)
+      .maybeSingle(),
+    supabase
+      .from("workspace_members")
+      .select("workspace_id, role, status")
+      .eq("workspace_id", workspaceId)
+      .eq("user_id", user.id)
+      .maybeSingle(),
+  ]);
+
+  const profileError =
+    profileExt.error && isMissingColumnError(profileExt.error)
+      ? null
+      : profileExt.error;
 
   const wsRes =
     wsExt.error && isMissingColumnError(wsExt.error)
       ? await supabase
           .from("workspaces")
-          .select("id")
+          .select("id, owner_user_id")
           .eq("id", workspaceId)
           .maybeSingle()
       : wsExt;
 
-  if (!wsRes.data) {
-    throw new Error("You are not authorized for the selected workspace.");
-  }
-  if ((wsRes.data as { status?: string }).status === "suspended") {
-    throw new Error(
-      "This workspace is currently suspended by Platform Administration.",
-    );
+  const decision = evaluateActiveAccountAndWorkspaceAccess({
+    userId: user.id,
+    profileAccountStatus:
+      (profileExt.data as { account_status?: string } | null)?.account_status ??
+      null,
+    profileError,
+    workspaceRecord: wsRes.data as
+      | { id: string; status?: string | null; owner_user_id?: string | null }
+      | null,
+    workspaceError: wsRes.error,
+    membershipRecord: memberRes.data as
+      | { workspace_id?: string; role?: string | null; status?: string | null }
+      | null,
+    membershipError: memberRes.error,
+  });
+
+  if (!decision.allowed) {
+    throw new Error(decision.reason);
   }
 
   return { supabase, user };
@@ -3098,15 +3176,7 @@ export async function processDueAutoRecurringAction(
   }
 
   try {
-    const supabase = await createSupabaseActionClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return { status: "error", message: "Authentication required." };
-    }
+    const { supabase } = await requireAuthedActiveUser();
 
     const { data, error } = await supabase.rpc(
       "process_my_due_auto_recurring_schedules",
@@ -3406,20 +3476,7 @@ export async function markNotificationReadAction(
   }
 
   try {
-    if (!isSupabaseConfigured()) {
-      return { status: "error", message: "Supabase configuration is missing." };
-    }
-    const supabase = await createSupabaseActionClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-    if (authError || !user) {
-      return {
-        status: "error",
-        message: "Your session has expired. Please sign in again.",
-      };
-    }
+    const { supabase, user } = await requireAuthedActiveUser();
 
     const { data, error } = await supabase
       .from("notifications")
@@ -3464,20 +3521,7 @@ export async function markAllNotificationsReadAction(
   }
 
   try {
-    if (!isSupabaseConfigured()) {
-      return { status: "error", message: "Supabase configuration is missing." };
-    }
-    const supabase = await createSupabaseActionClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-    if (authError || !user) {
-      return {
-        status: "error",
-        message: "Your session has expired. Please sign in again.",
-      };
-    }
+    const { supabase, user } = await requireAuthedActiveUser();
 
     let query = supabase
       .from("notifications")
@@ -3521,20 +3565,7 @@ export async function deleteNotificationAction(
   }
 
   try {
-    if (!isSupabaseConfigured()) {
-      return { status: "error", message: "Supabase configuration is missing." };
-    }
-    const supabase = await createSupabaseActionClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-    if (authError || !user) {
-      return {
-        status: "error",
-        message: "Your session has expired. Please sign in again.",
-      };
-    }
+    const { supabase, user } = await requireAuthedActiveUser();
 
     const nowIso = new Date().toISOString();
     // Soft-delete preserves (user_id, dedupe_key) uniqueness so automatic sync never resurrects deleted alerts
@@ -3577,20 +3608,7 @@ export async function syncMyNotificationsAction(
   workspaceIds?: string[],
 ): Promise<ActionResult<{ inserted: number }>> {
   try {
-    if (!isSupabaseConfigured()) {
-      return { status: "error", message: "Supabase configuration is missing." };
-    }
-    const supabase = await createSupabaseActionClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-    if (authError || !user) {
-      return {
-        status: "error",
-        message: "Your session has expired. Please sign in again.",
-      };
-    }
+    const { supabase } = await requireAuthedActiveUser();
 
     const cleanIds =
       Array.isArray(workspaceIds) && workspaceIds.length > 0

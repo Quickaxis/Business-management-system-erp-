@@ -1,6 +1,12 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { filterAuthorizedActiveWorkspaceIds } from "@/lib/auth/suspension-guard";
+import { isMissingColumnError } from "@/lib/data/query-error-utils";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
+import { createSupabaseServerClient } from "@/lib/supabase/server";
+
+const NO_STORE_HEADERS = {
+  "Cache-Control": "no-store, max-age=0",
+};
 
 /**
  * Sanitizes user input for PostgREST `.ilike` filter queries.
@@ -11,53 +17,125 @@ function sanitizeSearchPattern(raw: string): string {
 
 export async function GET(request: NextRequest) {
   if (!isSupabaseConfigured()) {
-    return NextResponse.json({
-      people: [],
-      transactions: [],
-      leads: [],
-      projects: [],
-    });
+    return NextResponse.json(
+      {
+        people: [],
+        transactions: [],
+        leads: [],
+        projects: [],
+      },
+      { headers: NO_STORE_HEADERS },
+    );
   }
 
   const supabase = await createSupabaseServerClient();
   const {
     data: { user },
+    error: authError,
   } = await supabase.auth.getUser();
 
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (authError || !user) {
+    return NextResponse.json(
+      { error: "Unauthorized" },
+      { status: 401, headers: NO_STORE_HEADERS },
+    );
   }
 
   const rawQ = request.nextUrl.searchParams.get("q") ?? "";
   const q = sanitizeSearchPattern(rawQ);
   const wsParam = request.nextUrl.searchParams.get("workspaceIds") ?? "";
-  const requestedIds = wsParam
-    .split(",")
-    .map((s) => s.trim())
-    .filter((s) => /^[0-9a-f-]{36}$/i.test(s));
+  const requestedIds = Array.from(
+    new Set(
+      wsParam
+        .split(",")
+        .map((s) => s.trim())
+        .filter((s) => /^[0-9a-f-]{36}$/i.test(s)),
+    ),
+  );
 
   if (q.length < 2 || requestedIds.length === 0) {
-    return NextResponse.json({
-      people: [],
-      transactions: [],
-      leads: [],
-      projects: [],
-    });
+    return NextResponse.json(
+      {
+        people: [],
+        transactions: [],
+        leads: [],
+        projects: [],
+      },
+      { headers: NO_STORE_HEADERS },
+    );
   }
 
-  const { data: authorizedWs } = await supabase
-    .from("workspaces")
-    .select("id")
-    .in("id", requestedIds);
-  const workspaceIds = (authorizedWs ?? []).map((w) => w.id);
+  const [profileExt, wsExt, memberRes] = await Promise.all([
+    supabase
+      .from("profiles")
+      .select("account_status")
+      .eq("id", user.id)
+      .maybeSingle(),
+    supabase
+      .from("workspaces")
+      .select("id, status, owner_user_id")
+      .in("id", requestedIds),
+    supabase
+      .from("workspace_members")
+      .select("workspace_id")
+      .eq("user_id", user.id)
+      .eq("status", "active")
+      .in("workspace_id", requestedIds),
+  ]);
+
+  const profileError =
+    profileExt.error && isMissingColumnError(profileExt.error)
+      ? null
+      : profileExt.error;
+
+  const wsRes =
+    wsExt.error && isMissingColumnError(wsExt.error)
+      ? await supabase
+          .from("workspaces")
+          .select("id, owner_user_id")
+          .in("id", requestedIds)
+      : wsExt;
+
+  const memberWorkspaceIds = new Set(
+    (memberRes.data ?? []).map((m) => String(m.workspace_id)),
+  );
+
+  const authCheck = filterAuthorizedActiveWorkspaceIds({
+    requestedIds,
+    userId: user.id,
+    profileAccountStatus:
+      (profileExt.data as { account_status?: string } | null)?.account_status ??
+      null,
+    profileError,
+    workspaceRows: (wsRes.data ?? []) as {
+      id: string;
+      status?: string | null;
+      owner_user_id?: string | null;
+    }[],
+    workspaceError: wsRes.error,
+    memberWorkspaceIds,
+    memberError: memberRes.error,
+  });
+
+  if (!authCheck.allowed) {
+    return NextResponse.json(
+      { error: authCheck.error ?? "Access denied" },
+      { status: authCheck.status, headers: NO_STORE_HEADERS },
+    );
+  }
+
+  const workspaceIds = authCheck.workspaceIds;
 
   if (workspaceIds.length === 0) {
-    return NextResponse.json({
-      people: [],
-      transactions: [],
-      leads: [],
-      projects: [],
-    });
+    return NextResponse.json(
+      {
+        people: [],
+        transactions: [],
+        leads: [],
+        projects: [],
+      },
+      { headers: NO_STORE_HEADERS },
+    );
   }
 
   const pattern = `%${q}%`;
@@ -110,37 +188,39 @@ export async function GET(request: NextRequest) {
       .limit(4),
   ]);
 
-  return NextResponse.json({
-    people: (peopleRes.data ?? []).map((p) => ({
-      id: p.id,
-      fullName: p.full_name,
-      mobile: p.mobile,
-      workspaceId: p.workspace_id,
-      role: Array.isArray(p.roles) ? p.roles[0] ?? "other" : "other",
-    })),
-    transactions: (txRes.data ?? []).map((t) => ({
-      id: t.id,
-      purpose: t.purpose,
-      amount: Number(t.amount ?? 0),
-      direction: t.direction,
-      status: t.status,
-      workspaceId: t.workspace_id,
-      transactionDate: t.transaction_date,
-    })),
-    leads: (leadsRes.data ?? []).map((l) => ({
-      id: l.id,
-      leadName: l.lead_name,
-      mobile: l.mobile,
-      stage: l.stage,
-      workspaceId: l.workspace_id,
-    })),
-    projects: (projectsRes.data ?? []).map((pr) => ({
-      id: pr.id,
-      name: pr.name,
-      location: pr.location,
-      status: pr.status,
-      workspaceId: pr.workspace_id,
-    })),
-  });
+  return NextResponse.json(
+    {
+      people: (peopleRes.data ?? []).map((p) => ({
+        id: p.id,
+        fullName: p.full_name,
+        mobile: p.mobile,
+        workspaceId: p.workspace_id,
+        role: Array.isArray(p.roles) ? p.roles[0] ?? "other" : "other",
+      })),
+      transactions: (txRes.data ?? []).map((t) => ({
+        id: t.id,
+        purpose: t.purpose,
+        amount: Number(t.amount ?? 0),
+        direction: t.direction,
+        status: t.status,
+        workspaceId: t.workspace_id,
+        transactionDate: t.transaction_date,
+      })),
+      leads: (leadsRes.data ?? []).map((l) => ({
+        id: l.id,
+        leadName: l.lead_name,
+        mobile: l.mobile,
+        stage: l.stage,
+        workspaceId: l.workspace_id,
+      })),
+      projects: (projectsRes.data ?? []).map((pr) => ({
+        id: pr.id,
+        name: pr.name,
+        location: pr.location,
+        status: pr.status,
+        workspaceId: pr.workspace_id,
+      })),
+    },
+    { headers: NO_STORE_HEADERS },
+  );
 }
-
