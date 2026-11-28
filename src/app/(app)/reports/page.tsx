@@ -7,30 +7,29 @@ import {
 } from "@/components/reports/reports-view";
 import { requireAuthenticatedAppContext } from "@/lib/auth/session";
 import { getReportsData } from "@/lib/data/business-queries";
-import type { DateRangePreset } from "@/types/workspace";
+import { validateReportFilterParams } from "@/lib/reports/report-utils";
 
 export const metadata: Metadata = {
   title: "Reports",
 };
 
-const VALID_PRESETS = new Set<DateRangePreset>([
-  "today",
-  "week",
-  "month",
-  "last_month",
-  "year",
-  "custom",
-]);
+interface ReportsSearchParams {
+  period?: string;
+  compare?: string;
+  from?: string;
+  to?: string;
+  ws?: string;
+  direction?: string;
+  category?: string;
+  personId?: string;
+  projectId?: string;
+  method?: string;
+}
 
 export default function ReportsPage({
   searchParams,
 }: {
-  searchParams: Promise<{
-    period?: string;
-    from?: string;
-    to?: string;
-    ws?: string;
-  }>;
+  searchParams: Promise<ReportsSearchParams>;
 }) {
   return (
     <Suspense fallback={<ReportsCachedFallback />}>
@@ -42,36 +41,66 @@ export default function ReportsPage({
 async function ReportsContent({
   searchParams,
 }: {
-  searchParams: Promise<{
-    period?: string;
-    from?: string;
-    to?: string;
-    ws?: string;
-  }>;
+  searchParams: Promise<ReportsSearchParams>;
 }) {
   const params = await searchParams;
-  const preset: DateRangePreset =
-    params.period && VALID_PRESETS.has(params.period as DateRangePreset)
-      ? (params.period as DateRangePreset)
-      : "month";
-
   const { workspaces, activeWorkspace, scopedWorkspaceIds } =
     await requireAuthenticatedAppContext();
 
-  const workspaceFilter =
-    activeWorkspace.kind === "consolidated" && params.ws ? params.ws : "all";
+  const isConsolidated = activeWorkspace.kind === "consolidated";
+  const validated = validateReportFilterParams({
+    scopedWorkspaceIds,
+    isConsolidated,
+    period: params.period,
+    compare: params.compare,
+    from: params.from,
+    to: params.to,
+    ws: params.ws,
+    direction: params.direction,
+    category: params.category,
+    personId: params.personId,
+    projectId: params.projectId,
+    method: params.method,
+  });
+
+  const safeFilters = validated.ok
+    ? validated
+    : validateReportFilterParams({
+        scopedWorkspaceIds,
+        isConsolidated,
+      });
 
   const res = await getReportsData(
     scopedWorkspaceIds,
     workspaces,
-    preset,
-    params.from,
-    params.to,
-    workspaceFilter,
+    safeFilters.preset,
+    safeFilters.customFrom,
+    safeFilters.customTo,
+    safeFilters.workspaceFilterId,
+    {
+      compareMode: safeFilters.compareMode,
+      direction: safeFilters.direction,
+      category: safeFilters.category,
+      personId: safeFilters.personId,
+      projectId: safeFilters.projectId,
+      paymentMethod: safeFilters.paymentMethod,
+    },
   );
 
-  const customFrom = params.from ?? "";
-  const customTo = params.to ?? "";
+  const customFrom = safeFilters.customFrom ?? "";
+  const customTo = safeFilters.customTo ?? "";
+  const variantKey = [
+    safeFilters.preset,
+    safeFilters.compareMode,
+    customFrom,
+    customTo,
+    safeFilters.workspaceFilterId,
+    safeFilters.direction,
+    safeFilters.category,
+    safeFilters.personId,
+    safeFilters.projectId,
+    safeFilters.paymentMethod,
+  ].join("|");
 
   return (
     <>
@@ -79,17 +108,17 @@ async function ReportsContent({
         data={res.data}
         schemaPending={res.schemaPending}
         errorMessage={res.errorMessage}
-        variantKey={`${preset}|${customFrom}|${customTo}|${workspaceFilter}`}
+        variantKey={variantKey}
       />
       <ReportsView
-        key={`${activeWorkspace.id}|${preset}|${customFrom}|${customTo}|${workspaceFilter}`}
+        key={`${activeWorkspace.id}|${variantKey}`}
         data={res.data}
         schemaPending={res.schemaPending}
-        errorMessage={res.errorMessage}
-        activePreset={preset}
+        errorMessage={res.errorMessage ?? (!validated.ok ? validated.errorMessage : undefined)}
+        activePreset={safeFilters.preset}
         customFrom={customFrom}
         customTo={customTo}
-        selectedWorkspaceFilter={workspaceFilter}
+        selectedWorkspaceFilter={safeFilters.workspaceFilterId}
       />
     </>
   );

@@ -19,6 +19,14 @@ import {
   normalizeMobileNumber,
   noteCreateSchema,
   noteUpdateSchema,
+  notificationBulkReadSchema,
+  notificationDeleteSchema,
+  notificationReadSchema,
+  approvalDecisionSchema,
+  approvalPolicyUpsertSchema,
+  budgetCreateSchema,
+  budgetStatusUpdateSchema,
+  budgetUpdateSchema,
   obligationCreateSchema,
   parseCustomCategoriesFromSettings,
   parseVoucherBrandingFromSettings,
@@ -26,6 +34,12 @@ import {
   personUpdateSchema,
   personWorkspaceLinkSchema,
   projectCreateSchema,
+  recurringScheduleCreateSchema,
+  recurringScheduleOperationSchema,
+  recurringScheduleUpdateSchema,
+  reminderCreateSchema,
+  reminderStatusUpdateSchema,
+  reminderUpdateSchema,
   ROLE_FRIEND_FALLBACK_TAG,
   ROLE_NONE_FALLBACK_TAG,
   taskCreateSchema,
@@ -42,6 +56,27 @@ import {
   TASK_STATUSES,
   type StoredWorkspaceCategory,
 } from "@/lib/validation/business-schemas";
+import {
+  evaluatePermanentDeleteEligibility,
+} from "@/lib/recycle-bin/recycle-bin-utils";
+import { parseStrictCalendarYmd } from "@/lib/finance/recurring";
+import {
+  computeReminderDueAtIso,
+  type ReminderLinkableEntityType,
+} from "@/lib/notifications/notification-utils";
+import {
+  computeBudgetPeriodBounds,
+  computeNextRecurringBudgetPeriod,
+  type BudgetPeriodType,
+} from "@/lib/budgets/budget-utils";
+import {
+  evaluateApprovalRequirement,
+  type ApprovalAmountTier,
+  type ApprovalOperationType,
+  type ApprovalPolicyRuleConfig,
+  type EligibleApproverRole,
+} from "@/lib/approvals/approval-utils";
+import { z } from "zod";
 import type {
   PersonRole,
   WorkspaceCustomCategory,
@@ -77,6 +112,36 @@ async function requireAuthedUserAndWorkspace(workspaceId: string) {
 
   if (!ws) {
     throw new Error("You are not authorized for the selected workspace.");
+  }
+
+  return { supabase, user };
+}
+
+async function requireAuthedUserAndWorkspaceOwner(workspaceId: string) {
+  const { supabase, user } = await requireAuthedUserAndWorkspace(workspaceId);
+
+  const [{ data: wsRow }, { data: memberRow }] = await Promise.all([
+    supabase
+      .from("workspaces")
+      .select("owner_user_id")
+      .eq("id", workspaceId)
+      .maybeSingle(),
+    supabase
+      .from("workspace_members")
+      .select("role, status")
+      .eq("workspace_id", workspaceId)
+      .eq("user_id", user.id)
+      .maybeSingle(),
+  ]);
+
+  const isOwner =
+    wsRow?.owner_user_id === user.id ||
+    (memberRow?.role === "owner" && memberRow?.status === "active");
+
+  if (!isOwner) {
+    throw new Error(
+      "Only the workspace owner can move records to, restore from, or permanently purge the Recycle Bin.",
+    );
   }
 
   return { supabase, user };
@@ -166,6 +231,85 @@ function revalidateAllModules() {
   revalidatePath("/documents");
   revalidatePath("/reports");
   revalidatePath("/personal");
+  revalidatePath("/budgets");
+  revalidatePath("/recurring");
+  revalidatePath("/notifications");
+  revalidatePath("/recycle-bin");
+  revalidatePath("/activity");
+  revalidatePath("/approvals");
+  revalidatePath("/settings");
+}
+
+function isMissingRelationOrFunctionError(
+  error: { code?: string; message?: string } | null,
+): boolean {
+  if (!error) return false;
+  return (
+    error.code === "42P01" ||
+    error.code === "42883" ||
+    error.code === "PGRST205" ||
+    error.code === "PGRST202" ||
+    /does not exist/i.test(error.message ?? "")
+  );
+}
+
+async function checkWorkspaceApprovalPolicyRequirement(
+  supabase: Awaited<ReturnType<typeof createSupabaseActionClient>>,
+  params: {
+    workspaceId: string;
+    operationType: ApprovalOperationType;
+    amount: number | null;
+    category?: string | null;
+  },
+): Promise<{
+  requiresApproval: boolean;
+  requiredApprovals: number;
+  reason: string | null;
+}> {
+  const policyOp =
+    params.operationType === "money_out" ? "money_out" : "budget_change";
+  const { data: row, error } = await supabase
+    .from("approval_policies")
+    .select(
+      "id, workspace_id, operation_type, is_enabled, require_all_operations, min_amount, category_rules, amount_tiers, eligible_roles, required_approvals, policy_version",
+    )
+    .eq("workspace_id", params.workspaceId)
+    .eq("operation_type", policyOp)
+    .maybeSingle();
+
+  if (error) {
+    if (isMissingRelationOrFunctionError(error)) {
+      return { requiresApproval: false, requiredApprovals: 1, reason: null };
+    }
+    throw new Error(formatDbError(error));
+  }
+  if (!row || !row.is_enabled) {
+    return { requiresApproval: false, requiredApprovals: 1, reason: null };
+  }
+
+  const rule: ApprovalPolicyRuleConfig = {
+    id: row.id,
+    workspaceId: row.workspace_id,
+    operationType: policyOp,
+    isEnabled: Boolean(row.is_enabled),
+    requireAllOperations: Boolean(row.require_all_operations),
+    minAmount: Number(row.min_amount ?? 0),
+    categoryRules: (row.category_rules as string[] | null) ?? [],
+    amountTiers: Array.isArray(row.amount_tiers)
+      ? (row.amount_tiers as ApprovalAmountTier[])
+      : [],
+    eligibleRoles:
+      ((row.eligible_roles as EligibleApproverRole[] | null) ?? ["owner", "admin"]),
+    requiredApprovals: Number(row.required_approvals ?? 1),
+    policyVersion: Number(row.policy_version ?? 1),
+  };
+
+  return evaluateApprovalRequirement({
+    policy: rule,
+    operationType: params.operationType,
+    amount: params.amount,
+    category: params.category,
+  });
 }
 
 export async function createPersonAction(
@@ -680,7 +824,15 @@ export async function updatePersonUpiAction(
 
 export async function recordTransactionAction(
   input: unknown,
-): Promise<ActionResult<{ id: string; personId: string | null }>> {
+): Promise<
+  ActionResult<{
+    id: string;
+    personId: string | null;
+    pendingApproval?: boolean;
+    approvalRequestId?: string;
+    requestNumber?: string;
+  }>
+> {
   const parsed = transactionCreateSchema.safeParse(input);
   if (!parsed.success) {
     return {
@@ -842,6 +994,68 @@ export async function recordTransactionAction(
       }
     }
 
+    if (parsed.data.direction === "out") {
+      const policyCheck = await checkWorkspaceApprovalPolicyRequirement(
+        supabase,
+        {
+          workspaceId: parsed.data.workspaceId,
+          operationType: "money_out",
+          amount: parsed.data.amount,
+          category: parsed.data.category,
+        },
+      );
+
+      if (policyCheck.requiresApproval) {
+        const { data: rpcRes, error: rpcError } = await supabase.rpc(
+          "submit_approval_request",
+          {
+            p_workspace_id: parsed.data.workspaceId,
+            p_operation_type: "money_out",
+            p_amount: parsed.data.amount,
+            p_summary: parsed.data.purpose,
+            p_payload: {
+              workspaceId: parsed.data.workspaceId,
+              personId: resolvedPersonId,
+              projectId: parsed.data.projectId,
+              obligationId: parsed.data.obligationId,
+              direction: "out",
+              amount: parsed.data.amount,
+              transactionDate: new Date(parsed.data.transactionDate).toISOString(),
+              purpose: parsed.data.purpose,
+              category: parsed.data.category,
+              paymentMethod: parsed.data.paymentMethod,
+              referenceNumber: parsed.data.referenceNumber,
+              status: parsed.data.status,
+              notes: parsed.data.notes,
+            },
+            p_as_draft: false,
+          },
+        );
+
+        if (rpcError || !rpcRes) {
+          return {
+            status: "error",
+            message: formatDbError(rpcError),
+          };
+        }
+
+        const out = rpcRes as { id?: string; request_number?: string };
+        revalidateAllModules();
+        if (resolvedPersonId) revalidatePath(`/people/${resolvedPersonId}`);
+        return {
+          status: "success",
+          message: `Submitted ${out.request_number ?? "request"} for maker-checker approval (${policyCheck.requiredApprovals} approval${policyCheck.requiredApprovals === 1 ? "" : "s"} required).`,
+          data: {
+            id: "",
+            personId: resolvedPersonId ?? null,
+            pendingApproval: true,
+            approvalRequestId: out.id,
+            requestNumber: out.request_number,
+          },
+        };
+      }
+    }
+
     const { data, error } = await supabase
       .from("transactions")
       .insert({
@@ -903,7 +1117,7 @@ export async function updateTransactionAction(
       parsed.data.workspaceId,
     );
 
-    const { error } = await supabase
+    let { error } = await supabase
       .from("transactions")
       .update({
         purpose: parsed.data.purpose,
@@ -915,7 +1129,24 @@ export async function updateTransactionAction(
         transaction_date: new Date(parsed.data.transactionDate).toISOString(),
       })
       .eq("id", parsed.data.transactionId)
-      .eq("workspace_id", parsed.data.workspaceId);
+      .eq("workspace_id", parsed.data.workspaceId)
+      .is("deleted_at", null);
+
+    if (isMissingColumnError(error)) {
+      ({ error } = await supabase
+        .from("transactions")
+        .update({
+          purpose: parsed.data.purpose,
+          category: parsed.data.category,
+          payment_method: parsed.data.paymentMethod,
+          reference_number: parsed.data.referenceNumber,
+          status: parsed.data.status,
+          notes: parsed.data.notes,
+          transaction_date: new Date(parsed.data.transactionDate).toISOString(),
+        })
+        .eq("id", parsed.data.transactionId)
+        .eq("workspace_id", parsed.data.workspaceId));
+    }
 
     if (error) {
       return { status: "error", message: formatDbError(error) };
@@ -937,25 +1168,54 @@ export async function deleteTransactionAction(
   transactionId: string,
   workspaceId: string,
 ): Promise<ActionResult> {
+  if (!transactionId || !workspaceId) {
+    return { status: "error", message: "Invalid transaction reference." };
+  }
+
   try {
-    const { supabase } = await requireAuthedUserAndWorkspace(workspaceId);
-    const { error } = await supabase
+    const { supabase, user } = await requireAuthedUserAndWorkspaceOwner(workspaceId);
+
+    const { data, error } = await supabase
       .from("transactions")
-      .delete()
+      .update({
+        deleted_at: new Date().toISOString(),
+        deleted_by: user.id,
+      })
       .eq("id", transactionId)
-      .eq("workspace_id", workspaceId);
+      .eq("workspace_id", workspaceId)
+      .is("deleted_at", null)
+      .select("id")
+      .maybeSingle();
+
+    if (isMissingColumnError(error)) {
+      return {
+        status: "error",
+        message:
+          "Recycle Bin soft-delete requires database migration 010 to be applied before deleting records. No transaction was deleted.",
+      };
+    }
 
     if (error) {
       return { status: "error", message: formatDbError(error) };
     }
+    if (!data) {
+      return {
+        status: "error",
+        message: "Transaction not found or already in the Recycle Bin.",
+      };
+    }
 
     revalidateAllModules();
-    return { status: "success", message: "Transaction deleted." };
+    revalidatePath(`/money/${transactionId}`);
+    return {
+      status: "success",
+      message: "Transaction moved to Recycle Bin.",
+    };
   } catch (err) {
     return {
       status: "error",
       message:
-        err instanceof Error ? err.message : "Unable to delete transaction.",
+        err instanceof Error ? err.message : "Unable to move transaction to Recycle Bin.",
     };
   }
 }
@@ -1975,32 +2235,355 @@ export async function deleteTransactionDocumentAction(
   }
 
   try {
-    const { supabase } = await requireAuthedUserAndWorkspace(workspaceId);
+    const { supabase, user } = await requireAuthedUserAndWorkspaceOwner(workspaceId);
 
     const { data: doc, error: fetchErr } = await supabase
       .from("document_metadata")
-      .select("id, workspace_id, r2_object_key, transaction_id")
+      .select("id, workspace_id, transaction_id")
       .eq("id", documentId)
       .eq("workspace_id", workspaceId)
+      .is("deleted_at", null)
       .maybeSingle();
+
+    if (isMissingColumnError(fetchErr)) {
+      return {
+        status: "error",
+        message:
+          "Recycle Bin soft-delete requires database migration 010 to be applied before removing attachments. No document was deleted.",
+      };
+    }
 
     if (fetchErr || !doc) {
       return {
         status: "error",
-        message: "Attachment not found or access denied.",
+        message: "Attachment not found, already recycled, or access denied.",
       };
     }
 
-    const { error: deleteErr } = await supabase
+    // Soft-delete preserves Cloudflare R2 object so restoration keeps file downloadable
+    const { data: updated, error: updateErr } = await supabase
       .from("document_metadata")
-      .delete()
+      .update({
+        deleted_at: new Date().toISOString(),
+        deleted_by: user.id,
+      })
       .eq("id", documentId)
-      .eq("workspace_id", workspaceId);
+      .eq("workspace_id", workspaceId)
+      .is("deleted_at", null)
+      .select("id")
+      .maybeSingle();
 
-    if (deleteErr) {
-      return { status: "error", message: formatDbError(deleteErr) };
+    if (updateErr) {
+      return { status: "error", message: formatDbError(updateErr) };
+    }
+    if (!updated) {
+      return {
+        status: "error",
+        message: "Attachment was already moved to the Recycle Bin.",
+      };
     }
 
+    revalidateAllModules();
+    if (doc.transaction_id) {
+      revalidatePath(`/money/${doc.transaction_id}`);
+    }
+    return {
+      status: "success",
+      message: "Attachment moved to Recycle Bin.",
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message:
+        err instanceof Error ? err.message : "Unable to move attachment to Recycle Bin.",
+    };
+  }
+}
+
+const recycleBinActionSchema = z.object({
+  entityType: z.enum(["transaction", "document_metadata"]),
+  id: z.string().uuid("Invalid record ID."),
+  workspaceId: z.string().uuid("Invalid workspace ID."),
+});
+
+export async function restoreRecycledItemAction(
+  input: unknown,
+): Promise<ActionResult<{ id: string; entityType: "transaction" | "document_metadata"; href: string | null }>> {
+  const parsed = recycleBinActionSchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      status: "error",
+      message: parsed.error.issues[0]?.message ?? "Invalid restore request.",
+    };
+  }
+
+  try {
+    const { supabase } = await requireAuthedUserAndWorkspaceOwner(
+      parsed.data.workspaceId,
+    );
+
+    if (parsed.data.entityType === "transaction") {
+      const { data: existing, error: fetchErr } = await supabase
+        .from("transactions")
+        .select("id, workspace_id, obligation_id, person_id, purpose, deleted_at")
+        .eq("id", parsed.data.id)
+        .eq("workspace_id", parsed.data.workspaceId)
+        .maybeSingle();
+
+      if (isMissingColumnError(fetchErr)) {
+        return {
+          status: "error",
+          message: "Recycle Bin requires database migration 010 to be applied.",
+        };
+      }
+      if (fetchErr || !existing) {
+        return {
+          status: "error",
+          message: "Transaction not found or access denied.",
+        };
+      }
+      if (!existing.deleted_at) {
+        return {
+          status: "error",
+          message: "This transaction has already been restored.",
+        };
+      }
+
+      const { data: restored, error: restoreErr } = await supabase
+        .from("transactions")
+        .update({ deleted_at: null, deleted_by: null })
+        .eq("id", parsed.data.id)
+        .eq("workspace_id", parsed.data.workspaceId)
+        .not("deleted_at", "is", null)
+        .select("id, person_id")
+        .maybeSingle();
+
+      if (restoreErr) {
+        return { status: "error", message: formatDbError(restoreErr) };
+      }
+      if (!restored) {
+        return {
+          status: "error",
+          message: "Transaction could not be restored because its Recycle Bin state changed.",
+        };
+      }
+
+      revalidateAllModules();
+      revalidatePath(`/money/${parsed.data.id}`);
+      if (restored.person_id) revalidatePath(`/people/${restored.person_id}`);
+      return {
+        status: "success",
+        message: `Restored "${existing.purpose}".`,
+        data: {
+          id: parsed.data.id,
+          entityType: "transaction",
+          href: `/money/${parsed.data.id}`,
+        },
+      };
+    }
+
+    const { data: docExisting, error: docFetchErr } = await supabase
+      .from("document_metadata")
+      .select("id, workspace_id, title, file_name, transaction_id, person_id, deleted_at")
+      .eq("id", parsed.data.id)
+      .eq("workspace_id", parsed.data.workspaceId)
+      .maybeSingle();
+
+    if (isMissingColumnError(docFetchErr)) {
+      return {
+        status: "error",
+        message: "Recycle Bin requires database migration 010 to be applied.",
+      };
+    }
+    if (docFetchErr || !docExisting) {
+      return {
+        status: "error",
+        message: "Document not found or access denied.",
+      };
+    }
+    if (!docExisting.deleted_at) {
+      return {
+        status: "error",
+        message: "This document has already been restored.",
+      };
+    }
+
+    const { data: restoredDoc, error: docRestoreErr } = await supabase
+      .from("document_metadata")
+      .update({ deleted_at: null, deleted_by: null })
+      .eq("id", parsed.data.id)
+      .eq("workspace_id", parsed.data.workspaceId)
+      .not("deleted_at", "is", null)
+      .select("id, transaction_id, person_id")
+      .maybeSingle();
+
+    if (docRestoreErr) {
+      return { status: "error", message: formatDbError(docRestoreErr) };
+    }
+    if (!restoredDoc) {
+      return {
+        status: "error",
+        message: "Document could not be restored because its Recycle Bin state changed.",
+      };
+    }
+
+    revalidateAllModules();
+    if (restoredDoc.transaction_id) {
+      revalidatePath(`/money/${restoredDoc.transaction_id}`);
+    }
+    if (restoredDoc.person_id) {
+      revalidatePath(`/people/${restoredDoc.person_id}`);
+    }
+
+    return {
+      status: "success",
+      message: `Restored "${docExisting.title || docExisting.file_name}".`,
+      data: {
+        id: parsed.data.id,
+        entityType: "document_metadata",
+        href: restoredDoc.transaction_id
+          ? `/money/${restoredDoc.transaction_id}`
+          : "/documents",
+      },
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message: err instanceof Error ? err.message : "Unable to restore item.",
+    };
+  }
+}
+
+export async function permanentlyDeleteRecycledItemAction(
+  input: unknown,
+): Promise<ActionResult> {
+  const parsed = recycleBinActionSchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      status: "error",
+      message: parsed.error.issues[0]?.message ?? "Invalid deletion request.",
+    };
+  }
+
+  try {
+    const { supabase } = await requireAuthedUserAndWorkspaceOwner(
+      parsed.data.workspaceId,
+    );
+
+    if (parsed.data.entityType === "transaction") {
+      const [{ data: existing, error: fetchErr }, { count: linkedDocsCount }] =
+        await Promise.all([
+          supabase
+            .from("transactions")
+            .select("id, workspace_id, purpose, deleted_at")
+            .eq("id", parsed.data.id)
+            .eq("workspace_id", parsed.data.workspaceId)
+            .maybeSingle(),
+          supabase
+            .from("document_metadata")
+            .select("id", { count: "exact", head: true })
+            .eq("transaction_id", parsed.data.id)
+            .eq("workspace_id", parsed.data.workspaceId),
+        ]);
+
+      if (isMissingColumnError(fetchErr)) {
+        return {
+          status: "error",
+          message: "Recycle Bin requires database migration 010 to be applied.",
+        };
+      }
+      if (fetchErr || !existing) {
+        return {
+          status: "error",
+          message: "Transaction not found or access denied.",
+        };
+      }
+
+      const eligibility = evaluatePermanentDeleteEligibility({
+        entityType: "transaction",
+        isWorkspaceOwner: true,
+        isSoftDeleted: Boolean(existing.deleted_at),
+        linkedDocumentsCount: linkedDocsCount ?? 0,
+      });
+
+      if (!eligibility.allowed) {
+        return {
+          status: "error",
+          message: eligibility.reason ?? "Cannot permanently delete this transaction.",
+        };
+      }
+
+      const { error: deleteErr } = await supabase
+        .from("transactions")
+        .delete()
+        .eq("id", parsed.data.id)
+        .eq("workspace_id", parsed.data.workspaceId)
+        .not("deleted_at", "is", null);
+
+      if (deleteErr) {
+        return { status: "error", message: formatDbError(deleteErr) };
+      }
+
+      revalidateAllModules();
+      return {
+        status: "success",
+        message: `Permanently deleted "${existing.purpose}".`,
+      };
+    }
+
+    const [{ data: doc, error: docFetchErr }, { count: qrRefCount }] =
+      await Promise.all([
+        supabase
+          .from("document_metadata")
+          .select("id, workspace_id, title, file_name, r2_object_key, transaction_id, deleted_at")
+          .eq("id", parsed.data.id)
+          .eq("workspace_id", parsed.data.workspaceId)
+          .maybeSingle(),
+        supabase
+          .from("person_upi_accounts")
+          .select("id", { count: "exact", head: true })
+          .eq("qr_document_id", parsed.data.id),
+      ]);
+
+    if (isMissingColumnError(docFetchErr)) {
+      return {
+        status: "error",
+        message: "Recycle Bin requires database migration 010 to be applied.",
+      };
+    }
+    if (docFetchErr || !doc) {
+      return {
+        status: "error",
+        message: "Document not found or access denied.",
+      };
+    }
+
+    const docEligibility = evaluatePermanentDeleteEligibility({
+      entityType: "document_metadata",
+      isWorkspaceOwner: true,
+      isSoftDeleted: Boolean(doc.deleted_at),
+      linkedUpiQrCount: qrRefCount ?? 0,
+    });
+
+    if (!docEligibility.allowed) {
+      return {
+        status: "error",
+        message: docEligibility.reason ?? "Cannot permanently delete this document.",
+      };
+    }
+
+    const { error: docDelErr } = await supabase
+      .from("document_metadata")
+      .delete()
+      .eq("id", parsed.data.id)
+      .eq("workspace_id", parsed.data.workspaceId)
+      .not("deleted_at", "is", null);
+
+    if (docDelErr) {
+      return { status: "error", message: formatDbError(docDelErr) };
+    }
+
+    // Purge Cloudflare R2 object ONLY after confirmed permanent metadata deletion
     if (
       isR2Configured() &&
       doc.r2_object_key.startsWith(`workspaces/${doc.workspace_id}/`) &&
@@ -2014,7 +2597,7 @@ export async function deleteTransactionDocumentAction(
         });
         await fetch(signedDeleteUrl, { method: "DELETE" });
       } catch {
-        // Best-effort storage cleanup after metadata removal
+        // Best-effort storage cleanup after confirmed DB removal
       }
     }
 
@@ -2022,12 +2605,1739 @@ export async function deleteTransactionDocumentAction(
     if (doc.transaction_id) {
       revalidatePath(`/money/${doc.transaction_id}`);
     }
-    return { status: "success", message: "Attachment removed." };
+    return {
+      status: "success",
+      message: `Permanently deleted "${doc.title || doc.file_name}".`,
+    };
   } catch (err) {
     return {
       status: "error",
       message:
-        err instanceof Error ? err.message : "Unable to remove attachment.",
+        err instanceof Error ? err.message : "Unable to permanently delete item.",
+    };
+  }
+}
+
+export async function createRecurringScheduleAction(
+  input: unknown,
+): Promise<ActionResult<{ id: string }>> {
+  const parsed = recurringScheduleCreateSchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      status: "error",
+      message: formatZodError(parsed.error, "Invalid recurring schedule details."),
+    };
+  }
+
+  const parsedStart = parseStrictCalendarYmd(parsed.data.startDate);
+  if (!parsedStart) {
+    return { status: "error", message: "Enter a valid calendar start date." };
+  }
+  if (parsed.data.endDate && !parseStrictCalendarYmd(parsed.data.endDate)) {
+    return { status: "error", message: "Enter a valid calendar end date." };
+  }
+
+  try {
+    const { supabase, user } = await requireAuthedUserAndWorkspace(
+      parsed.data.workspaceId,
+    );
+
+    const { data, error } = await supabase
+      .from("recurring_schedules")
+      .insert({
+        workspace_id: parsed.data.workspaceId,
+        person_id: parsed.data.personId ?? null,
+        project_id: parsed.data.projectId ?? null,
+        direction: parsed.data.direction,
+        title: parsed.data.title,
+        amount: parsed.data.amount,
+        currency: "INR",
+        category: parsed.data.category,
+        payment_method: parsed.data.paymentMethod,
+        notes: parsed.data.notes ?? null,
+        frequency: parsed.data.frequency,
+        custom_interval: parsed.data.customInterval,
+        custom_unit: parsed.data.customUnit,
+        execution_mode: parsed.data.executionMode,
+        start_date: parsed.data.startDate,
+        end_date: parsed.data.endDate ?? null,
+        anchor_day: parsedStart.day,
+        next_run_date: parsed.data.startDate,
+        status: "active",
+        created_by: user.id,
+      })
+      .select("id")
+      .single();
+
+    if (error || !data) {
+      return { status: "error", message: formatDbError(error) };
+    }
+
+    revalidateAllModules();
+    return {
+      status: "success",
+      message: `Created recurring schedule "${parsed.data.title}".`,
+      data: { id: data.id },
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message:
+        err instanceof Error ? err.message : "Unable to create recurring schedule.",
+    };
+  }
+}
+
+export async function updateRecurringScheduleAction(
+  input: unknown,
+): Promise<ActionResult> {
+  const parsed = recurringScheduleUpdateSchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      status: "error",
+      message: formatZodError(parsed.error, "Invalid schedule update."),
+    };
+  }
+
+  const parsedStart = parseStrictCalendarYmd(parsed.data.startDate);
+  if (!parsedStart) {
+    return { status: "error", message: "Enter a valid calendar start date." };
+  }
+  if (parsed.data.endDate && !parseStrictCalendarYmd(parsed.data.endDate)) {
+    return { status: "error", message: "Enter a valid calendar end date." };
+  }
+
+  try {
+    const { supabase } = await requireAuthedUserAndWorkspace(
+      parsed.data.workspaceId,
+    );
+
+    const { data: existing, error: fetchErr } = await supabase
+      .from("recurring_schedules")
+      .select("id, status, start_date, next_run_date")
+      .eq("id", parsed.data.scheduleId)
+      .eq("workspace_id", parsed.data.workspaceId)
+      .maybeSingle();
+
+    if (fetchErr || !existing) {
+      return {
+        status: "error",
+        message: "Recurring schedule not found or access denied.",
+      };
+    }
+
+    if (existing.status === "cancelled" || existing.status === "completed") {
+      return {
+        status: "error",
+        message: `Cannot edit a ${existing.status} schedule.`,
+      };
+    }
+
+    let nextRunDate = existing.next_run_date ?? parsed.data.startDate;
+    if (
+      existing.start_date !== parsed.data.startDate &&
+      nextRunDate < parsed.data.startDate
+    ) {
+      nextRunDate = parsed.data.startDate;
+    }
+
+    const { error } = await supabase
+      .from("recurring_schedules")
+      .update({
+        person_id: parsed.data.personId ?? null,
+        project_id: parsed.data.projectId ?? null,
+        direction: parsed.data.direction,
+        title: parsed.data.title,
+        amount: parsed.data.amount,
+        category: parsed.data.category,
+        payment_method: parsed.data.paymentMethod,
+        notes: parsed.data.notes ?? null,
+        frequency: parsed.data.frequency,
+        custom_interval: parsed.data.customInterval,
+        custom_unit: parsed.data.customUnit,
+        execution_mode: parsed.data.executionMode,
+        start_date: parsed.data.startDate,
+        end_date: parsed.data.endDate ?? null,
+        anchor_day: parsedStart.day,
+        next_run_date: nextRunDate,
+      })
+      .eq("id", parsed.data.scheduleId)
+      .eq("workspace_id", parsed.data.workspaceId);
+
+    if (error) {
+      return { status: "error", message: formatDbError(error) };
+    }
+
+    revalidateAllModules();
+    return { status: "success", message: "Recurring schedule updated." };
+  } catch (err) {
+    return {
+      status: "error",
+      message:
+        err instanceof Error ? err.message : "Unable to update recurring schedule.",
+    };
+  }
+}
+
+export async function setRecurringScheduleStatusAction(input: {
+  scheduleId: string;
+  workspaceId: string;
+  nextStatus: "active" | "paused" | "cancelled";
+}): Promise<ActionResult> {
+  const parsed = recurringScheduleOperationSchema.safeParse(input);
+  if (!parsed.success) {
+    return { status: "error", message: "Invalid schedule status request." };
+  }
+
+  try {
+    const { supabase } = await requireAuthedUserAndWorkspace(
+      parsed.data.workspaceId,
+    );
+
+    const { data: existing, error: fetchErr } = await supabase
+      .from("recurring_schedules")
+      .select("id, status, start_date, end_date, next_run_date")
+      .eq("id", parsed.data.scheduleId)
+      .eq("workspace_id", parsed.data.workspaceId)
+      .maybeSingle();
+
+    if (fetchErr || !existing) {
+      return {
+        status: "error",
+        message: "Recurring schedule not found or access denied.",
+      };
+    }
+
+    if (existing.status === "cancelled" || existing.status === "completed") {
+      return {
+        status: "error",
+        message: `Schedule is already ${existing.status}.`,
+      };
+    }
+
+    const updatePayload: { status: string; next_run_date?: string | null } = {
+      status: input.nextStatus,
+    };
+
+    if (input.nextStatus === "cancelled") {
+      updatePayload.next_run_date = null;
+    } else if (input.nextStatus === "active") {
+      const candidate = existing.next_run_date ?? existing.start_date;
+      if (existing.end_date && candidate > existing.end_date) {
+        return {
+          status: "error",
+          message: "Cannot resume because the end date has already passed.",
+        };
+      }
+      updatePayload.next_run_date = candidate;
+    }
+
+    const { error } = await supabase
+      .from("recurring_schedules")
+      .update(updatePayload)
+      .eq("id", parsed.data.scheduleId)
+      .eq("workspace_id", parsed.data.workspaceId);
+
+    if (error) {
+      return { status: "error", message: formatDbError(error) };
+    }
+
+    revalidateAllModules();
+    const msg =
+      input.nextStatus === "paused"
+        ? "Recurring schedule paused."
+        : input.nextStatus === "cancelled"
+          ? "Recurring schedule cancelled."
+          : "Recurring schedule resumed.";
+    return { status: "success", message: msg };
+  } catch (err) {
+    return {
+      status: "error",
+      message:
+        err instanceof Error ? err.message : "Unable to update schedule status.",
+    };
+  }
+}
+
+export async function triggerRecurringOccurrenceAction(input: {
+  scheduleId: string;
+  workspaceId: string;
+  operation: "generate" | "skip";
+}): Promise<ActionResult<{ transactionId?: string | null; status: string }>> {
+  const parsed = recurringScheduleOperationSchema.safeParse(input);
+  if (!parsed.success) {
+    return { status: "error", message: "Invalid occurrence request." };
+  }
+  if (input.operation !== "generate" && input.operation !== "skip") {
+    return { status: "error", message: "Unsupported operation." };
+  }
+
+  try {
+    const { supabase } = await requireAuthedUserAndWorkspace(
+      parsed.data.workspaceId,
+    );
+
+    const { data, error } = await supabase.rpc(
+      "trigger_recurring_schedule_occurrence",
+      {
+        p_schedule_id: parsed.data.scheduleId,
+        p_operation: input.operation,
+      },
+    );
+
+    if (error) {
+      return { status: "error", message: formatDbError(error) };
+    }
+
+    const result = (data ?? {}) as {
+      status?: string;
+      message?: string;
+      transaction_id?: string | null;
+      occurrence_date?: string;
+    };
+
+    if (result.status !== "ok") {
+      return {
+        status: "error",
+        message: result.message ?? "Could not process recurring occurrence.",
+      };
+    }
+
+    revalidateAllModules();
+    return {
+      status: "success",
+      message:
+        input.operation === "generate"
+          ? `Generated transaction for ${result.occurrence_date ?? "due date"}.`
+          : `Skipped occurrence for ${result.occurrence_date ?? "schedule date"}.`,
+      data: {
+        status: result.status,
+        transactionId: result.transaction_id ?? null,
+      },
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message:
+        err instanceof Error ? err.message : "Unable to process occurrence.",
+    };
+  }
+}
+
+export async function processDueAutoRecurringAction(
+  workspaceIds: string[],
+): Promise<ActionResult<{ generated: number; skipped: number }>> {
+  if (!Array.isArray(workspaceIds) || workspaceIds.length === 0) {
+    return { status: "success", data: { generated: 0, skipped: 0 } };
+  }
+
+  try {
+    const supabase = await createSupabaseActionClient();
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
+
+    if (authError || !user) {
+      return { status: "error", message: "Authentication required." };
+    }
+
+    const { data, error } = await supabase.rpc(
+      "process_my_due_auto_recurring_schedules",
+      { p_workspace_ids: workspaceIds },
+    );
+
+    if (error) {
+      return { status: "error", message: formatDbError(error) };
+    }
+
+    const res = (data ?? {}) as { generated?: number; skipped?: number };
+    const generated = Number(res.generated ?? 0);
+    const skipped = Number(res.skipped ?? 0);
+
+    if (generated > 0) {
+      revalidateAllModules();
+    }
+
+    return {
+      status: "success",
+      message:
+        generated > 0
+          ? `Generated ${generated} due recurring transaction${generated === 1 ? "" : "s"}.`
+          : "No auto-run recurring schedules are currently due.",
+      data: { generated, skipped },
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message:
+        err instanceof Error
+          ? err.message
+          : "Unable to process due recurring schedules.",
+    };
+  }
+}
+
+async function verifyReminderLinkedEntityInWorkspace(
+  supabase: Awaited<ReturnType<typeof createSupabaseActionClient>>,
+  workspaceId: string,
+  entityType: ReminderLinkableEntityType | null,
+  entityId: string | null,
+): Promise<string | null> {
+  if (!entityType || !entityId) return null;
+  const tableMap: Record<ReminderLinkableEntityType, string> = {
+    transaction: "transactions",
+    payment_obligation: "payment_obligations",
+    recurring_schedule: "recurring_schedules",
+    person: "people",
+    lead: "leads",
+    project: "projects",
+    task: "tasks",
+  };
+  const tableName = tableMap[entityType];
+  let query = supabase
+    .from(tableName)
+    .select("id, workspace_id")
+    .eq("id", entityId)
+    .eq("workspace_id", workspaceId);
+  if (entityType === "transaction") {
+    query = query.is("deleted_at", null);
+  }
+  const { data, error } = await query.maybeSingle();
+  if (error || !data) {
+    return "Selected linked record was not found inside the chosen workspace.";
+  }
+  return null;
+}
+
+export async function createReminderAction(
+  input: unknown,
+): Promise<ActionResult<{ id: string }>> {
+  const parsed = reminderCreateSchema.safeParse(input);
+  if (!parsed.success) {
+    return { status: "error", message: formatZodError(parsed.error) };
+  }
+
+  const dueAtIso = computeReminderDueAtIso(
+    parsed.data.dueDate,
+    parsed.data.dueTime,
+  );
+  if (!dueAtIso) {
+    return { status: "error", message: "Invalid reminder date or time." };
+  }
+
+  try {
+    const { supabase, user } = await requireAuthedUserAndWorkspace(
+      parsed.data.workspaceId,
+    );
+
+    const linkErr = await verifyReminderLinkedEntityInWorkspace(
+      supabase,
+      parsed.data.workspaceId,
+      parsed.data.entityType,
+      parsed.data.entityId,
+    );
+    if (linkErr) {
+      return { status: "error", message: linkErr };
+    }
+
+    const { data, error } = await supabase
+      .from("reminders")
+      .insert({
+        workspace_id: parsed.data.workspaceId,
+        user_id: user.id,
+        title: parsed.data.title,
+        description: parsed.data.description,
+        due_date: parsed.data.dueDate,
+        due_time: parsed.data.dueTime,
+        due_at: dueAtIso,
+        priority: parsed.data.priority,
+        status: "pending",
+        entity_type: parsed.data.entityType,
+        entity_id: parsed.data.entityId,
+      })
+      .select("id")
+      .single();
+
+    if (error || !data) {
+      return { status: "error", message: formatDbError(error) };
+    }
+
+    await supabase.rpc("sync_my_notifications", {
+      p_workspace_ids: [parsed.data.workspaceId],
+    });
+
+    revalidateAllModules();
+    return {
+      status: "success",
+      message: "Reminder created.",
+      data: { id: data.id },
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message:
+        err instanceof Error ? err.message : "Unable to create reminder.",
+    };
+  }
+}
+
+export async function updateReminderAction(
+  input: unknown,
+): Promise<ActionResult<{ id: string }>> {
+  const parsed = reminderUpdateSchema.safeParse(input);
+  if (!parsed.success) {
+    return { status: "error", message: formatZodError(parsed.error) };
+  }
+
+  const dueAtIso = computeReminderDueAtIso(
+    parsed.data.dueDate,
+    parsed.data.dueTime,
+  );
+  if (!dueAtIso) {
+    return { status: "error", message: "Invalid reminder date or time." };
+  }
+
+  try {
+    const { supabase, user } = await requireAuthedUserAndWorkspace(
+      parsed.data.workspaceId,
+    );
+
+    const linkErr = await verifyReminderLinkedEntityInWorkspace(
+      supabase,
+      parsed.data.workspaceId,
+      parsed.data.entityType,
+      parsed.data.entityId,
+    );
+    if (linkErr) {
+      return { status: "error", message: linkErr };
+    }
+
+    const { data, error } = await supabase
+      .from("reminders")
+      .update({
+        title: parsed.data.title,
+        description: parsed.data.description,
+        due_date: parsed.data.dueDate,
+        due_time: parsed.data.dueTime,
+        due_at: dueAtIso,
+        priority: parsed.data.priority,
+        entity_type: parsed.data.entityType,
+        entity_id: parsed.data.entityId,
+      })
+      .eq("id", parsed.data.reminderId)
+      .eq("workspace_id", parsed.data.workspaceId)
+      .eq("user_id", user.id)
+      .select("id")
+      .maybeSingle();
+
+    if (error) {
+      return { status: "error", message: formatDbError(error) };
+    }
+    if (!data) {
+      return {
+        status: "error",
+        message: "Reminder not found or unauthorized.",
+      };
+    }
+
+    await supabase.rpc("sync_my_notifications", {
+      p_workspace_ids: [parsed.data.workspaceId],
+    });
+
+    revalidateAllModules();
+    return {
+      status: "success",
+      message: "Reminder updated.",
+      data: { id: data.id },
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message:
+        err instanceof Error ? err.message : "Unable to update reminder.",
+    };
+  }
+}
+
+export async function setReminderStatusAction(
+  input: unknown,
+): Promise<ActionResult> {
+  const parsed = reminderStatusUpdateSchema.safeParse(input);
+  if (!parsed.success) {
+    return { status: "error", message: formatZodError(parsed.error) };
+  }
+
+  try {
+    const { supabase, user } = await requireAuthedUserAndWorkspace(
+      parsed.data.workspaceId,
+    );
+
+    const nowIso = new Date().toISOString();
+    const { data, error } = await supabase
+      .from("reminders")
+      .update({
+        status: parsed.data.status,
+        completed_at: parsed.data.status === "completed" ? nowIso : null,
+        dismissed_at: parsed.data.status === "dismissed" ? nowIso : null,
+      })
+      .eq("id", parsed.data.reminderId)
+      .eq("workspace_id", parsed.data.workspaceId)
+      .eq("user_id", user.id)
+      .select("id")
+      .maybeSingle();
+
+    if (error) {
+      return { status: "error", message: formatDbError(error) };
+    }
+    if (!data) {
+      return {
+        status: "error",
+        message: "Reminder not found or unauthorized.",
+      };
+    }
+
+    if (parsed.data.status !== "pending") {
+      // Auto-mark matching reminder notification read so unread indicator drops cleanly
+      await supabase
+        .from("notifications")
+        .update({ is_read: true, read_at: nowIso })
+        .eq("user_id", user.id)
+        .eq("workspace_id", parsed.data.workspaceId)
+        .eq("entity_type", "reminder")
+        .eq("entity_id", parsed.data.reminderId)
+        .is("deleted_at", null)
+        .eq("is_read", false);
+    }
+
+    revalidateAllModules();
+    return {
+      status: "success",
+      message:
+        parsed.data.status === "completed"
+          ? "Reminder marked as completed."
+          : parsed.data.status === "dismissed"
+            ? "Reminder dismissed."
+            : "Reminder reopened.",
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message:
+        err instanceof Error
+          ? err.message
+          : "Unable to update reminder status.",
+    };
+  }
+}
+
+export async function markNotificationReadAction(
+  input: unknown,
+): Promise<ActionResult> {
+  const parsed = notificationReadSchema.safeParse(input);
+  if (!parsed.success) {
+    return { status: "error", message: formatZodError(parsed.error) };
+  }
+
+  try {
+    if (!isSupabaseConfigured()) {
+      return { status: "error", message: "Supabase configuration is missing." };
+    }
+    const supabase = await createSupabaseActionClient();
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
+    if (authError || !user) {
+      return {
+        status: "error",
+        message: "Your session has expired. Please sign in again.",
+      };
+    }
+
+    const { data, error } = await supabase
+      .from("notifications")
+      .update({
+        is_read: parsed.data.isRead,
+        read_at: parsed.data.isRead ? new Date().toISOString() : null,
+      })
+      .eq("id", parsed.data.notificationId)
+      .eq("user_id", user.id)
+      .is("deleted_at", null)
+      .select("id")
+      .maybeSingle();
+
+    if (error) {
+      return { status: "error", message: formatDbError(error) };
+    }
+    if (!data) {
+      return {
+        status: "error",
+        message: "Notification not found or unauthorized.",
+      };
+    }
+
+    revalidatePath("/");
+    revalidatePath("/notifications");
+    return { status: "success" };
+  } catch (err) {
+    return {
+      status: "error",
+      message:
+        err instanceof Error ? err.message : "Unable to update notification.",
+    };
+  }
+}
+
+export async function markAllNotificationsReadAction(
+  input: unknown,
+): Promise<ActionResult<{ updatedCount?: number }>> {
+  const parsed = notificationBulkReadSchema.safeParse(input ?? {});
+  if (!parsed.success) {
+    return { status: "error", message: formatZodError(parsed.error) };
+  }
+
+  try {
+    if (!isSupabaseConfigured()) {
+      return { status: "error", message: "Supabase configuration is missing." };
+    }
+    const supabase = await createSupabaseActionClient();
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
+    if (authError || !user) {
+      return {
+        status: "error",
+        message: "Your session has expired. Please sign in again.",
+      };
+    }
+
+    let query = supabase
+      .from("notifications")
+      .update({
+        is_read: true,
+        read_at: new Date().toISOString(),
+      })
+      .eq("user_id", user.id)
+      .is("deleted_at", null)
+      .eq("is_read", false);
+
+    if (parsed.data.workspaceIds && parsed.data.workspaceIds.length > 0) {
+      query = query.in("workspace_id", parsed.data.workspaceIds);
+    }
+
+    const { error } = await query;
+    if (error) {
+      return { status: "error", message: formatDbError(error) };
+    }
+
+    revalidatePath("/");
+    revalidatePath("/notifications");
+    return { status: "success", message: "All notifications marked as read." };
+  } catch (err) {
+    return {
+      status: "error",
+      message:
+        err instanceof Error
+          ? err.message
+          : "Unable to mark notifications as read.",
+    };
+  }
+}
+
+export async function deleteNotificationAction(
+  input: unknown,
+): Promise<ActionResult> {
+  const parsed = notificationDeleteSchema.safeParse(input);
+  if (!parsed.success) {
+    return { status: "error", message: formatZodError(parsed.error) };
+  }
+
+  try {
+    if (!isSupabaseConfigured()) {
+      return { status: "error", message: "Supabase configuration is missing." };
+    }
+    const supabase = await createSupabaseActionClient();
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
+    if (authError || !user) {
+      return {
+        status: "error",
+        message: "Your session has expired. Please sign in again.",
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    // Soft-delete preserves (user_id, dedupe_key) uniqueness so automatic sync never resurrects deleted alerts
+    const { data, error } = await supabase
+      .from("notifications")
+      .update({
+        deleted_at: nowIso,
+        is_read: true,
+        read_at: nowIso,
+      })
+      .eq("id", parsed.data.notificationId)
+      .eq("user_id", user.id)
+      .is("deleted_at", null)
+      .select("id")
+      .maybeSingle();
+
+    if (error) {
+      return { status: "error", message: formatDbError(error) };
+    }
+    if (!data) {
+      return {
+        status: "error",
+        message: "Notification not found or unauthorized.",
+      };
+    }
+
+    revalidatePath("/");
+    revalidatePath("/notifications");
+    return { status: "success", message: "Notification removed." };
+  } catch (err) {
+    return {
+      status: "error",
+      message:
+        err instanceof Error ? err.message : "Unable to delete notification.",
+    };
+  }
+}
+
+export async function syncMyNotificationsAction(
+  workspaceIds?: string[],
+): Promise<ActionResult<{ inserted: number }>> {
+  try {
+    if (!isSupabaseConfigured()) {
+      return { status: "error", message: "Supabase configuration is missing." };
+    }
+    const supabase = await createSupabaseActionClient();
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
+    if (authError || !user) {
+      return {
+        status: "error",
+        message: "Your session has expired. Please sign in again.",
+      };
+    }
+
+    const cleanIds =
+      Array.isArray(workspaceIds) && workspaceIds.length > 0
+        ? workspaceIds.filter((id) => z.string().uuid().safeParse(id).success)
+        : null;
+
+    const { data, error } = await supabase.rpc("sync_my_notifications", {
+      p_workspace_ids: cleanIds,
+    });
+    if (error) {
+      return { status: "error", message: formatDbError(error) };
+    }
+
+    const inserted = Number((data as { inserted?: number } | null)?.inserted ?? 0);
+    revalidatePath("/");
+    revalidatePath("/notifications");
+    return {
+      status: "success",
+      message:
+        inserted > 0
+          ? `Generated ${inserted} new notification${inserted === 1 ? "" : "s"}.`
+          : "Notifications are up to date.",
+      data: { inserted },
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message:
+        err instanceof Error ? err.message : "Unable to sync notifications.",
+    };
+  }
+}
+
+export async function createBudgetAction(
+  input: unknown,
+): Promise<
+  ActionResult<{
+    id: string;
+    pendingApproval?: boolean;
+    approvalRequestId?: string;
+    requestNumber?: string;
+  }>
+> {
+  const parsed = budgetCreateSchema.safeParse(input);
+  if (!parsed.success) {
+    return { status: "error", message: formatZodError(parsed.error) };
+  }
+
+  const bounds = computeBudgetPeriodBounds(
+    parsed.data.periodType,
+    parsed.data.startDate,
+    parsed.data.endDate,
+  );
+  if (!bounds.ok) {
+    return {
+      status: "error",
+      message: bounds.errorMessage ?? "Invalid budget period dates.",
+    };
+  }
+
+  try {
+    const { supabase, user } = await requireAuthedUserAndWorkspace(
+      parsed.data.workspaceId,
+    );
+
+    if (parsed.data.scopeType === "project" && parsed.data.projectId) {
+      const { data: pr } = await supabase
+        .from("projects")
+        .select("id")
+        .eq("id", parsed.data.projectId)
+        .eq("workspace_id", parsed.data.workspaceId)
+        .maybeSingle();
+      if (!pr) {
+        return {
+          status: "error",
+          message: "Selected project does not belong to the chosen workspace.",
+        };
+      }
+    }
+
+    const policyCheck = await checkWorkspaceApprovalPolicyRequirement(
+      supabase,
+      {
+        workspaceId: parsed.data.workspaceId,
+        operationType: "budget_create",
+        amount: parsed.data.amount,
+        category:
+          parsed.data.scopeType === "category" ? parsed.data.category : null,
+      },
+    );
+
+    if (policyCheck.requiresApproval) {
+      const { data: rpcRes, error: rpcError } = await supabase.rpc(
+        "submit_approval_request",
+        {
+          p_workspace_id: parsed.data.workspaceId,
+          p_operation_type: "budget_create",
+          p_amount: parsed.data.amount,
+          p_summary: `Create budget: ${parsed.data.name}`,
+          p_payload: {
+            workspaceId: parsed.data.workspaceId,
+            name: parsed.data.name,
+            budgetKind: parsed.data.budgetKind,
+            scopeType: parsed.data.scopeType,
+            amount: parsed.data.amount,
+            category:
+              parsed.data.scopeType === "category" ? parsed.data.category : null,
+            projectId:
+              parsed.data.scopeType === "project" ? parsed.data.projectId : null,
+            periodType: parsed.data.periodType,
+            isRecurring:
+              parsed.data.periodType === "custom" ? false : parsed.data.isRecurring,
+            startDate: bounds.startDate,
+            endDate: bounds.endDate,
+            alertThresholds: parsed.data.alertThresholds,
+            notes: parsed.data.notes,
+          },
+          p_as_draft: false,
+        },
+      );
+
+      if (rpcError || !rpcRes) {
+        return { status: "error", message: formatDbError(rpcError) };
+      }
+
+      const out = rpcRes as { id?: string; request_number?: string };
+      revalidateAllModules();
+      return {
+        status: "success",
+        message: `Submitted budget creation (${out.request_number ?? "request"}) for maker-checker approval.`,
+        data: {
+          id: "",
+          pendingApproval: true,
+          approvalRequestId: out.id,
+          requestNumber: out.request_number,
+        },
+      };
+    }
+
+    const { data, error } = await supabase
+      .from("budgets")
+      .insert({
+        workspace_id: parsed.data.workspaceId,
+        name: parsed.data.name,
+        budget_kind: parsed.data.budgetKind,
+        scope_type: parsed.data.scopeType,
+        amount: parsed.data.amount,
+        currency: "INR",
+        category:
+          parsed.data.scopeType === "category" ? parsed.data.category : null,
+        project_id:
+          parsed.data.scopeType === "project" ? parsed.data.projectId : null,
+        period_type: parsed.data.periodType,
+        is_recurring:
+          parsed.data.periodType === "custom" ? false : parsed.data.isRecurring,
+        start_date: bounds.startDate,
+        end_date: bounds.endDate,
+        alert_thresholds: parsed.data.alertThresholds,
+        status: "active",
+        notes: parsed.data.notes,
+        created_by: user.id,
+      })
+      .select("id")
+      .single();
+
+    if (error || !data) {
+      return { status: "error", message: formatDbError(error) };
+    }
+
+    await supabase.rpc("sync_my_notifications", {
+      p_workspace_ids: [parsed.data.workspaceId],
+    });
+
+    revalidateAllModules();
+    return {
+      status: "success",
+      message: "Budget created.",
+      data: { id: data.id },
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message: err instanceof Error ? err.message : "Unable to create budget.",
+    };
+  }
+}
+
+export async function updateBudgetAction(
+  input: unknown,
+): Promise<
+  ActionResult<{
+    id: string;
+    pendingApproval?: boolean;
+    approvalRequestId?: string;
+    requestNumber?: string;
+  }>
+> {
+  const parsed = budgetUpdateSchema.safeParse(input);
+  if (!parsed.success) {
+    return { status: "error", message: formatZodError(parsed.error) };
+  }
+
+  const bounds = computeBudgetPeriodBounds(
+    parsed.data.periodType,
+    parsed.data.startDate,
+    parsed.data.endDate,
+  );
+  if (!bounds.ok) {
+    return {
+      status: "error",
+      message: bounds.errorMessage ?? "Invalid budget period dates.",
+    };
+  }
+
+  try {
+    const { supabase } = await requireAuthedUserAndWorkspace(
+      parsed.data.workspaceId,
+    );
+
+    if (parsed.data.scopeType === "project" && parsed.data.projectId) {
+      const { data: pr } = await supabase
+        .from("projects")
+        .select("id")
+        .eq("id", parsed.data.projectId)
+        .eq("workspace_id", parsed.data.workspaceId)
+        .maybeSingle();
+      if (!pr) {
+        return {
+          status: "error",
+          message: "Selected project does not belong to the chosen workspace.",
+        };
+      }
+    }
+
+    const { data: existingBudget } = await supabase
+      .from("budgets")
+      .select(
+        "id, name, amount, scope_type, category, project_id, period_type, start_date, end_date",
+      )
+      .eq("id", parsed.data.budgetId)
+      .eq("workspace_id", parsed.data.workspaceId)
+      .maybeSingle();
+
+    if (!existingBudget) {
+      return { status: "error", message: "Budget not found or unauthorized." };
+    }
+
+    const nextCategory =
+      parsed.data.scopeType === "category" ? parsed.data.category : null;
+    const nextProjectId =
+      parsed.data.scopeType === "project" ? parsed.data.projectId : null;
+    const isMaterialChange =
+      toPaise(parsed.data.amount) !== toPaise(existingBudget.amount) ||
+      parsed.data.scopeType !== existingBudget.scope_type ||
+      nextCategory !== existingBudget.category ||
+      nextProjectId !== existingBudget.project_id ||
+      parsed.data.periodType !== existingBudget.period_type ||
+      bounds.startDate !== existingBudget.start_date ||
+      bounds.endDate !== existingBudget.end_date;
+
+    if (isMaterialChange) {
+      const policyCheck = await checkWorkspaceApprovalPolicyRequirement(
+        supabase,
+        {
+          workspaceId: parsed.data.workspaceId,
+          operationType: "budget_update",
+          amount: Math.max(
+            parsed.data.amount,
+            Number(existingBudget.amount ?? 0),
+          ),
+          category: nextCategory ?? existingBudget.category,
+        },
+      );
+
+      if (policyCheck.requiresApproval) {
+        const { data: rpcRes, error: rpcError } = await supabase.rpc(
+          "submit_approval_request",
+          {
+            p_workspace_id: parsed.data.workspaceId,
+            p_operation_type: "budget_update",
+            p_amount: parsed.data.amount,
+            p_summary: `Update budget: ${parsed.data.name}`,
+            p_payload: {
+              workspaceId: parsed.data.workspaceId,
+              budgetId: parsed.data.budgetId,
+              name: parsed.data.name,
+              scopeType: parsed.data.scopeType,
+              amount: parsed.data.amount,
+              previousAmount: Number(existingBudget.amount ?? 0),
+              category: nextCategory,
+              projectId: nextProjectId,
+              periodType: parsed.data.periodType,
+              isRecurring:
+                parsed.data.periodType === "custom" ? false : parsed.data.isRecurring,
+              startDate: bounds.startDate,
+              endDate: bounds.endDate,
+              alertThresholds: parsed.data.alertThresholds,
+              notes: parsed.data.notes,
+            },
+            p_as_draft: false,
+          },
+        );
+
+        if (rpcError || !rpcRes) {
+          return { status: "error", message: formatDbError(rpcError) };
+        }
+
+        const out = rpcRes as { id?: string; request_number?: string };
+        revalidateAllModules();
+        revalidatePath(`/budgets/${parsed.data.budgetId}`);
+        return {
+          status: "success",
+          message: `Submitted budget amendment (${out.request_number ?? "request"}) for maker-checker approval.`,
+          data: {
+            id: parsed.data.budgetId,
+            pendingApproval: true,
+            approvalRequestId: out.id,
+            requestNumber: out.request_number,
+          },
+        };
+      }
+    }
+
+    const { data, error } = await supabase
+      .from("budgets")
+      .update({
+        name: parsed.data.name,
+        scope_type: parsed.data.scopeType,
+        amount: parsed.data.amount,
+        category:
+          parsed.data.scopeType === "category" ? parsed.data.category : null,
+        project_id:
+          parsed.data.scopeType === "project" ? parsed.data.projectId : null,
+        period_type: parsed.data.periodType,
+        is_recurring:
+          parsed.data.periodType === "custom" ? false : parsed.data.isRecurring,
+        start_date: bounds.startDate,
+        end_date: bounds.endDate,
+        alert_thresholds: parsed.data.alertThresholds,
+        notes: parsed.data.notes,
+      })
+      .eq("id", parsed.data.budgetId)
+      .eq("workspace_id", parsed.data.workspaceId)
+      .select("id")
+      .maybeSingle();
+
+    if (error) {
+      return { status: "error", message: formatDbError(error) };
+    }
+    if (!data) {
+      return { status: "error", message: "Budget not found or unauthorized." };
+    }
+
+    await supabase.rpc("sync_my_notifications", {
+      p_workspace_ids: [parsed.data.workspaceId],
+    });
+
+    revalidateAllModules();
+    revalidatePath(`/budgets/${parsed.data.budgetId}`);
+    return {
+      status: "success",
+      message: "Budget updated.",
+      data: { id: data.id },
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message: err instanceof Error ? err.message : "Unable to update budget.",
+    };
+  }
+}
+
+export async function setBudgetStatusAction(
+  input: unknown,
+): Promise<ActionResult> {
+  const parsed = budgetStatusUpdateSchema.safeParse(input);
+  if (!parsed.success) {
+    return { status: "error", message: formatZodError(parsed.error) };
+  }
+
+  try {
+    const { supabase } = await requireAuthedUserAndWorkspace(
+      parsed.data.workspaceId,
+    );
+
+    const { data, error } = await supabase
+      .from("budgets")
+      .update({ status: parsed.data.status })
+      .eq("id", parsed.data.budgetId)
+      .eq("workspace_id", parsed.data.workspaceId)
+      .select("id")
+      .maybeSingle();
+
+    if (error) {
+      return { status: "error", message: formatDbError(error) };
+    }
+    if (!data) {
+      return { status: "error", message: "Budget not found or unauthorized." };
+    }
+
+    revalidateAllModules();
+    revalidatePath(`/budgets/${parsed.data.budgetId}`);
+    return {
+      status: "success",
+      message: `Budget marked as ${parsed.data.status}.`,
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message:
+        err instanceof Error ? err.message : "Unable to update budget status.",
+    };
+  }
+}
+
+export async function duplicateBudgetForNextPeriodAction(input: {
+  budgetId: string;
+  workspaceId: string;
+}): Promise<
+  ActionResult<{
+    id: string;
+    pendingApproval?: boolean;
+    approvalRequestId?: string;
+    requestNumber?: string;
+  }>
+> {
+  const schema = z.object({
+    budgetId: z.string().uuid("Invalid budget ID."),
+    workspaceId: z.string().uuid("Invalid workspace ID."),
+  });
+  const parsed = schema.safeParse(input);
+  if (!parsed.success) {
+    return { status: "error", message: formatZodError(parsed.error) };
+  }
+
+  try {
+    const { supabase, user } = await requireAuthedUserAndWorkspace(
+      parsed.data.workspaceId,
+    );
+
+    const { data: src, error: fetchErr } = await supabase
+      .from("budgets")
+      .select(
+        "id, workspace_id, name, budget_kind, scope_type, amount, category, project_id, period_type, is_recurring, start_date, end_date, alert_thresholds, notes",
+      )
+      .eq("id", parsed.data.budgetId)
+      .eq("workspace_id", parsed.data.workspaceId)
+      .maybeSingle();
+
+    if (fetchErr || !src) {
+      return { status: "error", message: "Source budget not found." };
+    }
+
+    const periodType = src.period_type as BudgetPeriodType;
+    let nextStart = src.start_date;
+    let nextEnd = src.end_date;
+
+    if (periodType !== "custom") {
+      const next = computeNextRecurringBudgetPeriod(periodType, src.start_date);
+      if (next) {
+        nextStart = next.startDate;
+        nextEnd = next.endDate;
+      }
+    }
+
+    const copyName = `${src.name} (Copy)`;
+    const policyCheck = await checkWorkspaceApprovalPolicyRequirement(
+      supabase,
+      {
+        workspaceId: src.workspace_id,
+        operationType: "budget_create",
+        amount: Number(src.amount),
+        category: src.scope_type === "category" ? src.category : null,
+      },
+    );
+
+    if (policyCheck.requiresApproval) {
+      const { data: rpcRes, error: rpcError } = await supabase.rpc(
+        "submit_approval_request",
+        {
+          p_workspace_id: src.workspace_id,
+          p_operation_type: "budget_create",
+          p_amount: Number(src.amount),
+          p_summary: `Create budget: ${copyName}`,
+          p_payload: {
+            workspaceId: src.workspace_id,
+            name: copyName,
+            budgetKind: src.budget_kind,
+            scopeType: src.scope_type,
+            amount: Number(src.amount),
+            category: src.category,
+            projectId: src.project_id,
+            periodType,
+            isRecurring: periodType === "custom" ? false : src.is_recurring,
+            startDate: nextStart,
+            endDate: nextEnd,
+            alertThresholds: src.alert_thresholds,
+            notes: src.notes,
+          },
+          p_as_draft: false,
+        },
+      );
+
+      if (rpcError || !rpcRes) {
+        return { status: "error", message: formatDbError(rpcError) };
+      }
+
+      const out = rpcRes as { id?: string; request_number?: string };
+      revalidateAllModules();
+      return {
+        status: "success",
+        message: `Submitted budget copy (${out.request_number ?? "request"}) for maker-checker approval.`,
+        data: {
+          id: "",
+          pendingApproval: true,
+          approvalRequestId: out.id,
+          requestNumber: out.request_number,
+        },
+      };
+    }
+
+    const { data: created, error: insertErr } = await supabase
+      .from("budgets")
+      .insert({
+        workspace_id: src.workspace_id,
+        name: copyName,
+        budget_kind: src.budget_kind,
+        scope_type: src.scope_type,
+        amount: src.amount,
+        currency: "INR",
+        category: src.category,
+        project_id: src.project_id,
+        period_type: periodType,
+        is_recurring: periodType === "custom" ? false : src.is_recurring,
+        start_date: nextStart,
+        end_date: nextEnd,
+        alert_thresholds: src.alert_thresholds,
+        status: "active",
+        notes: src.notes,
+        created_by: user.id,
+      })
+      .select("id")
+      .single();
+
+    if (insertErr || !created) {
+      return { status: "error", message: formatDbError(insertErr) };
+    }
+
+    revalidateAllModules();
+    return {
+      status: "success",
+      message: `Duplicated budget for ${nextStart} to ${nextEnd}.`,
+      data: { id: created.id },
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message:
+        err instanceof Error ? err.message : "Unable to duplicate budget.",
+    };
+  }
+}
+
+export async function advanceRecurringBudgetsAction(
+  workspaceIds: string[],
+): Promise<ActionResult<{ advanced: number }>> {
+  if (!Array.isArray(workspaceIds) || workspaceIds.length === 0) {
+    return { status: "success", data: { advanced: 0 } };
+  }
+  try {
+    const supabase = await createSupabaseActionClient();
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
+    if (authError || !user) {
+      return { status: "error", message: "Authentication required." };
+    }
+
+    const { data, error } = await supabase.rpc(
+      "advance_my_recurring_budgets",
+      { p_workspace_ids: workspaceIds },
+    );
+    if (error) {
+      return { status: "error", message: formatDbError(error) };
+    }
+
+    const advanced = Number((data as { advanced?: number } | null)?.advanced ?? 0);
+    if (advanced > 0) {
+      revalidateAllModules();
+    }
+    return {
+      status: "success",
+      message:
+        advanced > 0
+          ? `Advanced ${advanced} recurring budget period${advanced === 1 ? "" : "s"}.`
+          : "All recurring budgets are already in the current period.",
+      data: { advanced },
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message:
+        err instanceof Error ? err.message : "Unable to advance budgets.",
+    };
+  }
+}
+
+export async function upsertApprovalPolicyAction(
+  input: unknown,
+): Promise<ActionResult<{ id: string; policyVersion: number }>> {
+  const parsed = approvalPolicyUpsertSchema.safeParse(input);
+  if (!parsed.success) {
+    return { status: "error", message: formatZodError(parsed.error) };
+  }
+
+  try {
+    const { supabase, user } = await requireAuthedUserAndWorkspace(
+      parsed.data.workspaceId,
+    );
+
+    const [{ data: memberRow }, { data: wsRow }] = await Promise.all([
+      supabase
+        .from("workspace_members")
+        .select("role, status")
+        .eq("workspace_id", parsed.data.workspaceId)
+        .eq("user_id", user.id)
+        .eq("status", "active")
+        .maybeSingle(),
+      supabase
+        .from("workspaces")
+        .select("owner_user_id")
+        .eq("id", parsed.data.workspaceId)
+        .maybeSingle(),
+    ]);
+
+    const effectiveRole =
+      memberRow?.role ??
+      (wsRow?.owner_user_id === user.id ? "owner" : null);
+
+    if (effectiveRole !== "owner" && effectiveRole !== "admin") {
+      return {
+        status: "error",
+        message: "Only workspace owners or admins can configure approval policies.",
+      };
+    }
+
+    const { data: existing } = await supabase
+      .from("approval_policies")
+      .select("id, policy_version")
+      .eq("workspace_id", parsed.data.workspaceId)
+      .eq("operation_type", parsed.data.operationType)
+      .maybeSingle();
+
+    const cleanCats = Array.from(
+      new Set(parsed.data.categoryRules.map((c) => c.trim()).filter(Boolean)),
+    );
+    const cleanTiers = [...parsed.data.amountTiers].sort(
+      (a, b) => a.minAmount - b.minAmount,
+    );
+    const nextVersion = existing ? Number(existing.policy_version ?? 1) + 1 : 1;
+
+    const { data, error } = await supabase
+      .from("approval_policies")
+      .upsert(
+        {
+          workspace_id: parsed.data.workspaceId,
+          operation_type: parsed.data.operationType,
+          is_enabled: parsed.data.isEnabled,
+          require_all_operations: parsed.data.requireAllOperations,
+          min_amount: parsed.data.minAmount,
+          category_rules: cleanCats,
+          amount_tiers: cleanTiers,
+          eligible_roles: parsed.data.eligibleRoles,
+          required_approvals: parsed.data.requiredApprovals,
+          policy_version: nextVersion,
+          updated_by: user.id,
+        },
+        { onConflict: "workspace_id,operation_type" },
+      )
+      .select("id, policy_version")
+      .single();
+
+    if (error || !data) {
+      return { status: "error", message: formatDbError(error) };
+    }
+
+    revalidateAllModules();
+    return {
+      status: "success",
+      message: `${parsed.data.operationType === "money_out" ? "Money Out" : "Budget Change"} approval policy updated (v${data.policy_version}).`,
+      data: { id: data.id, policyVersion: Number(data.policy_version) },
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message:
+        err instanceof Error ? err.message : "Unable to update approval policy.",
+    };
+  }
+}
+
+export async function decideApprovalRequestAction(
+  input: unknown,
+): Promise<
+  ActionResult<{
+    status: string;
+    requestId: string;
+    executedEntityType?: "transaction" | "budget" | null;
+    executedEntityId?: string | null;
+    approvalsCount?: number;
+    requiredApprovals?: number;
+  }>
+> {
+  const parsed = approvalDecisionSchema.safeParse(input);
+  if (!parsed.success) {
+    return { status: "error", message: formatZodError(parsed.error) };
+  }
+
+  try {
+    const supabase = await createSupabaseActionClient();
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
+    if (authError || !user) {
+      return { status: "error", message: "Authentication required." };
+    }
+
+    const { data, error } = await supabase.rpc("process_approval_decision", {
+      p_request_id: parsed.data.requestId,
+      p_decision: parsed.data.decision,
+      p_comment: parsed.data.comment ?? null,
+    });
+
+    if (error || !data) {
+      return { status: "error", message: formatDbError(error) };
+    }
+
+    const res = data as {
+      status?: string;
+      request_id?: string;
+      executed_entity_type?: "transaction" | "budget" | null;
+      executed_entity_id?: string | null;
+      approvals_count?: number;
+      required_approvals?: number;
+    };
+
+    revalidateAllModules();
+    revalidatePath(`/approvals/${parsed.data.requestId}`);
+    if (res.executed_entity_type === "transaction" && res.executed_entity_id) {
+      revalidatePath(`/money/${res.executed_entity_id}`);
+    }
+    if (res.executed_entity_type === "budget" && res.executed_entity_id) {
+      revalidatePath(`/budgets/${res.executed_entity_id}`);
+    }
+
+    const msg =
+      res.status === "approved"
+        ? "Approved and executed in workspace ledger."
+        : res.status === "pending"
+          ? `Approval recorded (${res.approvals_count ?? 1}/${res.required_approvals ?? 2}). Awaiting additional approver.`
+          : res.status === "rejected"
+            ? "Request rejected."
+            : "Request cancelled.";
+
+    return {
+      status: "success",
+      message: msg,
+      data: {
+        status: res.status ?? parsed.data.decision,
+        requestId: res.request_id ?? parsed.data.requestId,
+        executedEntityType: res.executed_entity_type ?? null,
+        executedEntityId: res.executed_entity_id ?? null,
+        approvalsCount: res.approvals_count,
+        requiredApprovals: res.required_approvals,
+      },
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message:
+        err instanceof Error ? err.message : "Unable to process approval decision.",
+    };
+  }
+}
+
+export async function saveMoneyOutApprovalDraftAction(
+  input: unknown,
+): Promise<ActionResult<{ id: string; requestNumber: string }>> {
+  const parsed = transactionCreateSchema.safeParse(input);
+  if (!parsed.success) {
+    return { status: "error", message: formatZodError(parsed.error) };
+  }
+  if (parsed.data.direction !== "out") {
+    return {
+      status: "error",
+      message: "Approval drafts are currently supported for Money Out payments.",
+    };
+  }
+
+  try {
+    const { supabase } = await requireAuthedUserAndWorkspace(
+      parsed.data.workspaceId,
+    );
+
+    const { data, error } = await supabase.rpc("submit_approval_request", {
+      p_workspace_id: parsed.data.workspaceId,
+      p_operation_type: "money_out",
+      p_amount: parsed.data.amount,
+      p_summary: parsed.data.purpose,
+      p_payload: {
+        workspaceId: parsed.data.workspaceId,
+        personId: parsed.data.personId ?? null,
+        projectId: parsed.data.projectId ?? null,
+        obligationId: parsed.data.obligationId ?? null,
+        direction: "out",
+        amount: parsed.data.amount,
+        transactionDate: new Date(parsed.data.transactionDate).toISOString(),
+        purpose: parsed.data.purpose,
+        category: parsed.data.category,
+        paymentMethod: parsed.data.paymentMethod,
+        referenceNumber: parsed.data.referenceNumber ?? null,
+        status: parsed.data.status,
+        notes: parsed.data.notes ?? null,
+      },
+      p_as_draft: true,
+    });
+
+    if (error || !data) {
+      return { status: "error", message: formatDbError(error) };
+    }
+
+    const out = data as { id: string; request_number: string };
+    revalidateAllModules();
+    return {
+      status: "success",
+      message: `Saved draft request ${out.request_number}.`,
+      data: { id: out.id, requestNumber: out.request_number },
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message:
+        err instanceof Error ? err.message : "Unable to save approval draft.",
+    };
+  }
+}
+
+const draftUpdateSchema = z.object({
+  requestId: z.string().uuid("Invalid draft request ID."),
+  summary: z.string().trim().min(2, "Summary is too short.").max(240),
+  amount: z.coerce.number().positive("Amount must be greater than zero."),
+  payload: z.record(z.string(), z.unknown()),
+  submitNow: z.boolean().default(true),
+});
+
+export async function updateAndSubmitDraftApprovalAction(
+  input: unknown,
+): Promise<ActionResult<{ id: string; requestNumber: string; status: string }>> {
+  const parsed = draftUpdateSchema.safeParse(input);
+  if (!parsed.success) {
+    return { status: "error", message: formatZodError(parsed.error) };
+  }
+
+  try {
+    const supabase = await createSupabaseActionClient();
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
+    if (authError || !user) {
+      return { status: "error", message: "Authentication required." };
+    }
+
+    const { data, error } = await supabase.rpc(
+      "update_and_submit_draft_approval",
+      {
+        p_request_id: parsed.data.requestId,
+        p_amount: parsed.data.amount,
+        p_summary: parsed.data.summary,
+        p_payload: parsed.data.payload,
+        p_submit_now: parsed.data.submitNow,
+      },
+    );
+
+    if (error || !data) {
+      return { status: "error", message: formatDbError(error) };
+    }
+
+    const out = data as {
+      id: string;
+      request_number: string;
+      status: string;
+    };
+    revalidateAllModules();
+    revalidatePath(`/approvals/${parsed.data.requestId}`);
+    return {
+      status: "success",
+      message: parsed.data.submitNow
+        ? `Submitted draft ${out.request_number} for approval.`
+        : `Updated draft ${out.request_number}.`,
+      data: {
+        id: out.id,
+        requestNumber: out.request_number,
+        status: out.status,
+      },
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message:
+        err instanceof Error ? err.message : "Unable to update draft request.",
     };
   }
 }

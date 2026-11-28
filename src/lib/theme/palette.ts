@@ -47,7 +47,12 @@ export const MODULE_ICON_TONES = {
   tasks: "bg-[var(--money-in-bg)] border-[var(--money-in-border)] text-[var(--money-in-text)]",
   documents: "bg-[#FCE6D2] border-[#F4C39B] text-[#7D471F]",
   reports: "bg-[var(--payable-bg)] border-[var(--payable-border)] text-[var(--payable-text)]",
+  budgets: "bg-[#FAEDC5] border-[#F5DE78] text-[#79591C]",
+  approvals: "bg-[#FCE6D2] border-[#F4C39B] text-[#7D471F]",
   activity: "bg-[#E7EEF9] border-[#BFCFE8] text-[#223F6B]",
+  recycleBin: "bg-[#FCE6D2] border-[#F4C39B] text-[#7D471F]",
+  recurring: "bg-[#E7F5ED] border-[#B2DEC5] text-[#1C5E3B]",
+  notifications: "bg-[#FBE4EF] border-[#F1B6D2] text-[#6E2E4E]",
   personal: "bg-[var(--net-bg)] border-[var(--net-border)] text-[var(--net-text)]",
 } as const;
 

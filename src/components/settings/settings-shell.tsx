@@ -19,8 +19,11 @@ import {
 } from "@/components/cache/module-cache-bridge";
 import { InlineRoutePendingState } from "@/components/feedback/status-states";
 import { CustomCategoriesCard } from "@/components/settings/custom-categories-card";
+import { ApprovalPoliciesCard } from "@/components/settings/approval-policies-card";
 import { VoucherBrandingCard } from "@/components/settings/voucher-branding-card";
+import type { WorkspaceMemberRole } from "@/lib/approvals/approval-utils";
 import type {
+  ApprovalPolicyRecord,
   WorkspaceCustomCategory,
   WorkspaceVoucherBranding,
 } from "@/types/workspace";
@@ -60,11 +63,19 @@ export function SettingsShell({
   initialTab = "profile",
   customCategoriesByWorkspace = {},
   voucherBrandingByWorkspace = {},
+  approvalPolicies = [],
+  rolesByWorkspace = {},
+  activeMemberCountsByWorkspace = {},
+  approvalsSchemaPending = false,
 }: {
   r2Configured?: boolean;
-  initialTab?: "profile" | "workspaces" | "categories" | "security";
+  initialTab?: "profile" | "workspaces" | "categories" | "approvals" | "security";
   customCategoriesByWorkspace?: Record<string, WorkspaceCustomCategory[]>;
   voucherBrandingByWorkspace?: Record<string, WorkspaceVoucherBranding>;
+  approvalPolicies?: ApprovalPolicyRecord[];
+  rolesByWorkspace?: Record<string, WorkspaceMemberRole>;
+  activeMemberCountsByWorkspace?: Record<string, number>;
+  approvalsSchemaPending?: boolean;
 }) {
   const { user, workspaces } = useWorkspace();
 
@@ -107,6 +118,10 @@ export function SettingsShell({
           <TabsTrigger value="categories">
             <Tag className="h-3.5 w-3.5" />
             Categories
+          </TabsTrigger>
+          <TabsTrigger value="approvals">
+            <ShieldCheck className="h-3.5 w-3.5" />
+            Approvals
           </TabsTrigger>
           <TabsTrigger value="security">
             <ShieldCheck className="h-3.5 w-3.5" />
@@ -260,6 +275,15 @@ export function SettingsShell({
           />
         </TabsContent>
 
+        <TabsContent value="approvals">
+          <ApprovalPoliciesCard
+            initialPolicies={approvalPolicies}
+            rolesByWorkspace={rolesByWorkspace}
+            activeMemberCountsByWorkspace={activeMemberCountsByWorkspace}
+            schemaPending={approvalsSchemaPending}
+          />
+        </TabsContent>
+
         <TabsContent value="security" className="space-y-4">
           <Card>
             <CardHeader className="border-b border-[var(--border)]">
@@ -383,6 +407,10 @@ function SecurityRow({
 interface CachedSettingsPayload {
   customCategoriesByWorkspace: Record<string, WorkspaceCustomCategory[]>;
   voucherBrandingByWorkspace: Record<string, WorkspaceVoucherBranding>;
+  approvalPolicies?: ApprovalPolicyRecord[];
+  rolesByWorkspace?: Record<string, WorkspaceMemberRole>;
+  activeMemberCountsByWorkspace?: Record<string, number>;
+  approvalsSchemaPending?: boolean;
 }
 
 export function SettingsCacheSync({
@@ -406,7 +434,7 @@ export function SettingsCachedFallback({
   initialTab = "profile",
 }: {
   r2Configured?: boolean;
-  initialTab?: "profile" | "workspaces" | "categories" | "security";
+  initialTab?: "profile" | "workspaces" | "categories" | "approvals" | "security";
 }) {
   const cached = useCachedModuleSnapshot<CachedSettingsPayload>("settings");
   if (!cached || !cached.data?.customCategoriesByWorkspace) {
@@ -426,6 +454,12 @@ export function SettingsCachedFallback({
         initialTab={initialTab}
         customCategoriesByWorkspace={cached.data.customCategoriesByWorkspace}
         voucherBrandingByWorkspace={cached.data.voucherBrandingByWorkspace ?? {}}
+        approvalPolicies={cached.data.approvalPolicies ?? []}
+        rolesByWorkspace={cached.data.rolesByWorkspace ?? {}}
+        activeMemberCountsByWorkspace={
+          cached.data.activeMemberCountsByWorkspace ?? {}
+        }
+        approvalsSchemaPending={cached.data.approvalsSchemaPending ?? false}
       />
     </>
   );

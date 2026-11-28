@@ -229,9 +229,39 @@ describe("audit query authorization, scoping, and pagination filters", () => {
     });
     assert.equal(valid.ok, true);
     assert.deepEqual(valid.targetWorkspaceIds, [wsB]);
-    assert.deepEqual(valid.entityTypes, ["transaction", "payment_obligations"]);
+    assert.deepEqual(valid.entityTypes, [
+      "transaction",
+      "payment_obligations",
+      "recurring_schedules",
+      "budgets",
+      "approval_requests",
+      "approval_policies",
+    ]);
     assert.equal(valid.actionLikePattern, "%.updated");
+    assert.deepEqual(valid.actionPatterns, [
+      "%.updated",
+      "%.approved",
+      "%.step_approved",
+      "%.paused",
+      "%.resumed",
+      "%.completed",
+      "%.cancelled",
+    ]);
     assert.equal(valid.safePage, 1);
+
+    const remFilter = resolveAuditQueryFilters({
+      scopedWorkspaceIds: [wsA],
+      moduleFilter: "reminders",
+      actionKind: "delete",
+      currentUserId: currentUser,
+      hasPrivilegedActorView: true,
+    });
+    assert.deepEqual(remFilter.entityTypes, ["reminders"]);
+    assert.deepEqual(remFilter.actionPatterns, [
+      "%.deleted",
+      "%.soft_deleted",
+      "%.rejected",
+    ]);
     assert.equal(valid.safePageSize, 50);
     assert.equal(valid.fromIso, "2026-11-01T00:00:00.000Z");
     assert.equal(valid.toIso, "2026-11-28T23:59:59.999Z");

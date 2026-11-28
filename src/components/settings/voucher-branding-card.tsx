@@ -1,7 +1,9 @@
 "use client";
 
 import * as React from "react";
+import { useRouter } from "next/navigation";
 import { Building2, ImagePlus, Loader2, Lock, Trash2 } from "lucide-react";
+import { invalidateModulesForDomain } from "@/lib/cache/module-data-cache";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -24,6 +26,7 @@ export function VoucherBrandingCard({
 }: {
   initialBrandingByWorkspace: Record<string, WorkspaceVoucherBranding>;
 }) {
+  const router = useRouter();
   const { workspaces } = useWorkspace();
   const editableWorkspaces = React.useMemo(
     () => workspaces.filter((w) => w.kind !== "consolidated"),
@@ -122,6 +125,8 @@ export function VoucherBrandingCard({
       ...prev,
       [selectedWsId]: res.data!,
     }));
+    invalidateModulesForDomain("workspace");
+    router.refresh();
     setStatusMsg({
       type: "success",
       text: "Payment voucher branding saved.",

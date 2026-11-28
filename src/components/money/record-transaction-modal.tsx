@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import {
   AlertCircle,
   ArrowDownLeft,
@@ -141,6 +142,11 @@ export function RecordTransactionModal({
   const [proofFiles, setProofFiles] = React.useState<File[]>([]);
   const [savedTxWithoutProof, setSavedTxWithoutProof] =
     React.useState<TransactionRecord | null>(null);
+  const [submittedApproval, setSubmittedApproval] = React.useState<{
+    requestId?: string;
+    requestNumber?: string;
+    message: string;
+  } | null>(null);
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [showAddCategory, setShowAddCategory] = React.useState(false);
@@ -327,6 +333,20 @@ export function RecordTransactionModal({
       return;
     }
 
+    if (res.data.pendingApproval) {
+      invalidateModulesForDomain("approval");
+      window.dispatchEvent(new CustomEvent("business-os:notifications-updated"));
+      setSaving(false);
+      setSubmittedApproval({
+        requestId: res.data.approvalRequestId,
+        requestNumber: res.data.requestNumber,
+        message:
+          res.message ??
+          "Submitted for maker-checker approval before affecting ledger balances.",
+      });
+      return;
+    }
+
     if (saving || savedTxWithoutProof) return;
     const savedRecord: TransactionRecord = {
       id: res.data.id,
@@ -391,6 +411,7 @@ export function RecordTransactionModal({
     if (recipientMode === "new") {
       invalidateModulesForDomain("person");
     }
+    window.dispatchEvent(new CustomEvent("business-os:notifications-updated"));
 
     if (uploadErrors.length > 0) {
       setSavedTxWithoutProof(savedRecord);
@@ -924,6 +945,32 @@ export function RecordTransactionModal({
               </div>
             )}
 
+            {submittedApproval && (
+              <div className="flex flex-col gap-2 rounded-[12px] border border-[var(--pending-border)] bg-[var(--pending-bg)] px-3.5 py-2.5 text-xs text-[var(--pending-text)]">
+                <div className="font-semibold">
+                  Pending Maker-Checker Approval{" "}
+                  {submittedApproval.requestNumber
+                    ? `(${submittedApproval.requestNumber})`
+                    : ""}
+                </div>
+                <p>{submittedApproval.message}</p>
+                {proofFiles.length > 0 && (
+                  <p className="text-[11px] opacity-90">
+                    Proof attachments can be added directly on the transaction after approval.
+                  </p>
+                )}
+                {submittedApproval.requestId && (
+                  <Link
+                    href={`/approvals/${submittedApproval.requestId}`}
+                    onClick={onClose}
+                    className="font-semibold underline underline-offset-2"
+                  >
+                    Open approval request →
+                  </Link>
+                )}
+              </div>
+            )}
+
             {error && (
               <div className="flex items-start gap-2 rounded-[12px] border border-[var(--payable-border)] bg-[var(--payable-bg)] px-3.5 py-2.5 text-xs text-[var(--payable-text)]">
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -934,7 +981,7 @@ export function RecordTransactionModal({
 
           {/* Sticky Footer */}
           <div className="flex items-center justify-end gap-2.5 border-t border-[var(--border)] bg-[var(--surface)] px-5 py-3.5">
-            {savedTxWithoutProof ? (
+            {savedTxWithoutProof || submittedApproval ? (
               <button
                 type="button"
                 onClick={onClose}

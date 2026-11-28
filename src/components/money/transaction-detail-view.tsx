@@ -159,6 +159,7 @@ export function TransactionDetailView({
     setDeleting(false);
     if (res.status === "success") {
       invalidateModulesForDomain("transaction");
+      invalidateModulesForDomain("document");
       router.push("/money");
       router.refresh();
     } else {
@@ -249,7 +250,7 @@ export function TransactionDetailView({
     }
     invalidateModulesForDomain("document");
     invalidateModulesForDomain("transaction");
-    setProofMsg({ type: "success", text: "Attachment removed." });
+    setProofMsg({ type: "success", text: "Attachment moved to Recycle Bin." });
     router.refresh();
   }
 
@@ -424,10 +425,10 @@ export function TransactionDetailView({
                     onClick={() => setConfirmDelete(true)}
                   >
                     <Trash2 className="h-3.5 w-3.5 text-[var(--money-out-accent)]" />
-                    Delete
+                    Move to Recycle Bin
                   </Button>
                 ) : (
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <Button
                       type="button"
                       variant="danger"
@@ -438,7 +439,7 @@ export function TransactionDetailView({
                       {deleting && (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       )}
-                      Confirm Delete
+                      Confirm Move to Bin
                     </Button>
                     <Button
                       type="button"

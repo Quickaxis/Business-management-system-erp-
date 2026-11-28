@@ -11,6 +11,11 @@ const PUBLIC_AUTH_ROUTES = new Set([
   "/auth/error",
 ]);
 
+const CRON_API_ROUTES = new Set([
+  "/api/notifications/cron",
+  "/api/recurring/cron",
+]);
+
 const REDIRECT_IF_AUTHENTICATED = new Set([
   "/login",
   "/forgot-password",
@@ -20,6 +25,7 @@ const AUTH_REFRESH_LEEWAY_SECONDS = 90;
 
 function isPublicRoute(pathname: string): boolean {
   if (PUBLIC_AUTH_ROUTES.has(pathname)) return true;
+  if (CRON_API_ROUTES.has(pathname)) return true;
   if (pathname.startsWith("/auth/")) return true;
   return false;
 }

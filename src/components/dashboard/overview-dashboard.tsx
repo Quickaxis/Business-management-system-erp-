@@ -4,10 +4,12 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
+  AlarmClock,
   AlertCircle,
   ArrowDownLeft,
   ArrowRight,
   ArrowUpRight,
+  Bell,
   Building2,
   CheckCircle2,
   Circle,
@@ -17,7 +19,10 @@ import {
   Plus,
   Receipt,
   Scale,
+  ShieldCheck,
   User,
+  Wallet,
+  XCircle,
 } from "lucide-react";
 import {
   BackgroundSyncBanner,
@@ -39,11 +44,18 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { useWorkspace } from "@/context/workspace-context";
-import { updateTaskStatusAction } from "@/lib/actions/business-actions";
+import {
+  setReminderStatusAction,
+  updateTaskStatusAction,
+} from "@/lib/actions/business-actions";
 import { invalidateModulesForDomain } from "@/lib/cache/module-data-cache";
 import type { DashboardSummaryData } from "@/lib/data/business-queries";
 import { isSettledPaymentStatus } from "@/lib/finance/financial-rules";
 import { formatCurrency, formatHeaderDate, getGreeting } from "@/lib/format";
+import {
+  formatReminderIstSchedule,
+  NOTIFICATION_CATEGORY_LABELS,
+} from "@/lib/notifications/notification-utils";
 import {
   getTransactionStatusBadgeVariant,
   MODULE_ICON_TONES,
@@ -112,6 +124,9 @@ export function OverviewDashboard({
   const [togglingTaskId, setTogglingTaskId] = React.useState<string | null>(
     null,
   );
+  const [busyReminderId, setBusyReminderId] = React.useState<string | null>(
+    null,
+  );
 
   const companyCount = workspaces.filter((w) => w.kind === "company").length;
   const hasAnyFinancials =
@@ -149,7 +164,22 @@ export function OverviewDashboard({
     const nextStatus = currentStatus === "completed" ? "pending" : "completed";
     await updateTaskStatusAction(taskId, workspaceId, nextStatus);
     invalidateModulesForDomain("task");
+    window.dispatchEvent(new CustomEvent("business-os:notifications-updated"));
     setTogglingTaskId(null);
+    router.refresh();
+  }
+
+  async function handleQuickReminderStatus(
+    reminderId: string,
+    workspaceId: string,
+    status: "completed" | "dismissed",
+  ) {
+    setBusyReminderId(reminderId);
+    await setReminderStatusAction({ reminderId, workspaceId, status });
+    invalidateModulesForDomain("reminder");
+    window.dispatchEvent(new CustomEvent("business-os:notifications-updated"));
+    setBusyReminderId(null);
+    router.refresh();
   }
 
   return (
@@ -484,6 +514,343 @@ export function OverviewDashboard({
           </CardContent>
         </Card>
       </section>
+
+      {/* Notifications & Upcoming Reminders Strip */}
+      <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <Card className="flex flex-col">
+          <CardHeader className="flex flex-row items-center justify-between border-b border-[var(--border)] pb-3">
+            <div className="flex items-center gap-2">
+              <Bell className="h-4 w-4 text-[#6E2E4E]" />
+              <div>
+                <CardTitle className="flex items-center gap-2">
+                  <span>Alerts & Notifications</span>
+                  {summary.unreadNotificationCount > 0 && (
+                    <Badge variant="negative" className="h-4 px-1.5 text-[10px]">
+                      {summary.unreadNotificationCount} unread
+                    </Badge>
+                  )}
+                </CardTitle>
+                <CardDescription>
+                  Financial dues, recurring runs & operational alerts
+                </CardDescription>
+              </div>
+            </div>
+            <Link
+              href="/notifications"
+              className={cn(
+                buttonVariants({ variant: "ghost", size: "sm" }),
+                "text-xs",
+              )}
+            >
+              Open Center
+            </Link>
+          </CardHeader>
+          <CardContent className="pt-3 space-y-2">
+            {summary.notificationsSchemaPending ? (
+              <div className="rounded-xl border border-[var(--pending-border)] bg-[var(--pending-bg)] p-3 text-xs text-[var(--pending-text)]">
+                Notifications table awaits migration 012. Existing dashboard metrics remain active.
+              </div>
+            ) : summary.recentNotifications.length === 0 ? (
+              <div className="py-6 text-center text-xs text-[var(--muted-foreground)]">
+                All caught up — no active alerts in this scope.
+              </div>
+            ) : (
+              summary.recentNotifications.slice(0, 4).map((notif) => (
+                <Link
+                  key={notif.id}
+                  href={notif.actionHref}
+                  className={cn(
+                    "flex items-start justify-between gap-2.5 rounded-xl border border-[var(--border)] p-2.5 transition-colors hover:bg-[var(--surface-subtle)]",
+                    !notif.isRead && "bg-[var(--surface-subtle)]/70",
+                  )}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      {!notif.isRead && (
+                        <span
+                          className={cn(
+                            "h-2 w-2 shrink-0 rounded-full",
+                            notif.severity === "critical"
+                              ? "bg-[var(--money-out-accent)]"
+                              : notif.severity === "warning"
+                                ? "bg-[var(--pending-accent)]"
+                                : "bg-[var(--money-in-accent)]",
+                          )}
+                        />
+                      )}
+                      <span className="truncate text-xs font-semibold text-[var(--foreground)]">
+                        {notif.title}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 truncate text-[11px] text-[var(--muted-foreground)]">
+                      {notif.body ?? notif.workspaceName}
+                    </div>
+                  </div>
+                  <Badge variant="neutral" className="shrink-0 text-[10px]">
+                    {NOTIFICATION_CATEGORY_LABELS[notif.category]}
+                  </Badge>
+                </Link>
+              ))
+            )}
+          </CardContent>
+        </Card>
+
+        <Card className="flex flex-col">
+          <CardHeader className="flex flex-row items-center justify-between border-b border-[var(--border)] pb-3">
+            <div className="flex items-center gap-2">
+              <AlarmClock className="h-4 w-4 text-[#79591C]" />
+              <div>
+                <CardTitle className="flex items-center gap-2">
+                  <span>Upcoming Reminders</span>
+                  {summary.overdueItemsCount > 0 && (
+                    <Badge variant="warning" className="h-4 px-1.5 text-[10px]">
+                      {summary.overdueItemsCount} overdue
+                    </Badge>
+                  )}
+                </CardTitle>
+                <CardDescription>
+                  Scheduled reminders & quick actions
+                </CardDescription>
+              </div>
+            </div>
+            <Link
+              href="/notifications?tab=reminders&new=1"
+              className={cn(
+                buttonVariants({ variant: "outline", size: "sm" }),
+                "text-xs h-8",
+              )}
+            >
+              <Plus className="h-3 w-3" />
+              Reminder
+            </Link>
+          </CardHeader>
+          <CardContent className="pt-3 space-y-2">
+            {summary.notificationsSchemaPending ? (
+              <div className="rounded-xl border border-[var(--pending-border)] bg-[var(--pending-bg)] p-3 text-xs text-[var(--pending-text)]">
+                Reminders module awaits migration 012.
+              </div>
+            ) : summary.upcomingReminders.length === 0 ? (
+              <div className="py-6 text-center text-xs text-[var(--muted-foreground)]">
+                No pending reminders scheduled.
+              </div>
+            ) : (
+              summary.upcomingReminders.slice(0, 4).map((rem) => (
+                <div
+                  key={rem.id}
+                  className="flex items-center justify-between gap-2.5 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)]/55 p-2.5"
+                >
+                  <Link
+                    href="/notifications?tab=reminders"
+                    className="min-w-0 flex-1"
+                  >
+                    <div className="truncate text-xs font-semibold text-[var(--foreground)]">
+                      {rem.title}
+                    </div>
+                    <div className="mt-0.5 truncate text-[11px] text-[var(--muted-foreground)]">
+                      {formatReminderIstSchedule(rem.dueDate, rem.dueTime)} ·{" "}
+                      {rem.workspaceName}
+                    </div>
+                  </Link>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <Button
+                      type="button"
+                      size="icon-sm"
+                      variant="ghost"
+                      disabled={busyReminderId === rem.id}
+                      onClick={() =>
+                        void handleQuickReminderStatus(
+                          rem.id,
+                          rem.workspaceId,
+                          "completed",
+                        )
+                      }
+                      aria-label="Complete reminder"
+                      title="Mark completed"
+                      className="h-7 w-7 text-[var(--money-in-text)]"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                    </Button>
+                    <Button
+                      type="button"
+                      size="icon-sm"
+                      variant="ghost"
+                      disabled={busyReminderId === rem.id}
+                      onClick={() =>
+                        void handleQuickReminderStatus(
+                          rem.id,
+                          rem.workspaceId,
+                          "dismissed",
+                        )
+                      }
+                      aria-label="Dismiss reminder"
+                      title="Dismiss reminder"
+                      className="h-7 w-7 text-[var(--muted-foreground)]"
+                    >
+                      <XCircle className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                </div>
+              ))
+            )}
+          </CardContent>
+        </Card>
+      </section>
+
+      {/* Pending Approvals Snapshot */}
+      {((summary.pendingApprovalsCount ?? 0) > 0 ||
+        summary.approvalsSchemaPending) && (
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between border-b border-[var(--border)] pb-3">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="h-4 w-4 text-[#255469]" />
+              <div>
+                <CardTitle className="flex items-center gap-2">
+                  <span>Pending Approvals</span>
+                  {(summary.pendingApprovalsForMeCount ?? 0) > 0 && (
+                    <Badge variant="warning" className="h-4 px-1.5 text-[10px]">
+                      {summary.pendingApprovalsForMeCount} awaiting your review
+                    </Badge>
+                  )}
+                </CardTitle>
+                <CardDescription>
+                  Maker-checker authorizations ({summary.pendingApprovalsCount ?? 0} total pending in scope)
+                </CardDescription>
+              </div>
+            </div>
+            <Link
+              href="/approvals"
+              className={cn(
+                buttonVariants({ variant: "ghost", size: "sm" }),
+                "text-xs",
+              )}
+            >
+              Open Approvals
+            </Link>
+          </CardHeader>
+          <CardContent className="pt-3">
+            {summary.approvalsSchemaPending ? (
+              <div className="rounded-xl border border-[var(--pending-border)] bg-[var(--pending-bg)] p-3 text-xs text-[var(--pending-text)]">
+                Approval workflow tables await migration 015. Existing operations remain active.
+              </div>
+            ) : (summary.pendingApprovalsForMe?.length ?? 0) === 0 ? (
+              <div className="flex items-center justify-between gap-2 text-xs text-[var(--muted-foreground)]">
+                <span>
+                  {summary.pendingApprovalsCount ?? 0} pending request(s) in queue — none eligible for your decision right now.
+                </span>
+                <Link
+                  href="/approvals"
+                  className="font-semibold text-[var(--foreground)] underline underline-offset-2"
+                >
+                  View Queue
+                </Link>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                {(summary.pendingApprovalsForMe ?? []).map((req) => (
+                  <Link
+                    key={req.id}
+                    href={`/approvals/${req.id}`}
+                    className="flex items-center justify-between gap-2.5 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)]/55 p-2.5 transition-colors hover:bg-[var(--surface-subtle)]"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-semibold text-[var(--foreground)]">
+                        {req.requestNumber} · {req.summary}
+                      </div>
+                      <div className="mt-0.5 truncate text-[11px] text-[var(--muted-foreground)]">
+                        {req.requesterName} · {req.workspaceName}
+                      </div>
+                    </div>
+                    {req.amount !== null && (
+                      <span className="shrink-0 text-xs font-bold tabular-nums text-[var(--foreground)]">
+                        {formatCurrency(req.amount)}
+                      </span>
+                    )}
+                  </Link>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Active Budgets Snapshot */}
+      {((summary.activeBudgets && summary.activeBudgets.length > 0) ||
+        summary.budgetsSchemaPending) && (
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between border-b border-[var(--border)] pb-3">
+            <div className="flex items-center gap-2">
+              <Wallet className="h-4 w-4 text-[#79591C]" />
+              <div>
+                <CardTitle className="flex items-center gap-2">
+                  <span>Active Budgets</span>
+                  {(summary.budgetPortfolio?.overBudgetCount ?? 0) > 0 && (
+                    <Badge variant="negative" className="h-4 px-1.5 text-[10px]">
+                      {summary.budgetPortfolio?.overBudgetCount} over limit
+                    </Badge>
+                  )}
+                </CardTitle>
+                <CardDescription>
+                  Expense limits & income targets ({activeWorkspace.name})
+                </CardDescription>
+              </div>
+            </div>
+            <Link
+              href="/budgets"
+              className={cn(
+                buttonVariants({ variant: "ghost", size: "sm" }),
+                "text-xs",
+              )}
+            >
+              Open Budgets
+            </Link>
+          </CardHeader>
+          <CardContent className="pt-3">
+            {summary.budgetsSchemaPending ? (
+              <div className="rounded-xl border border-[var(--pending-border)] bg-[var(--pending-bg)] p-3 text-xs text-[var(--pending-text)]">
+                Budgets module awaits migration 014. Existing ledger panels remain active.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
+                {(summary.activeBudgets ?? []).slice(0, 3).map((b) => (
+                  <Link
+                    key={b.id}
+                    href={`/budgets/${b.id}`}
+                    className="rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)]/55 p-3 space-y-2 hover:bg-[var(--surface-subtle)] transition-colors"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="truncate font-semibold text-[var(--foreground)]">
+                        {b.name}
+                      </span>
+                      <span className="shrink-0 font-semibold tabular-nums">
+                        {b.percentUsed}%
+                      </span>
+                    </div>
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--surface)] border border-[var(--border)]">
+                      <div
+                        className={cn(
+                          "h-full",
+                          b.budgetKind === "income_target" || b.healthTone === "normal"
+                            ? "bg-[var(--money-in-accent)]"
+                            : b.healthTone === "warning"
+                              ? "bg-[var(--pending-accent)]"
+                              : "bg-[var(--money-out-accent)]",
+                        )}
+                        style={{ width: `${Math.min(100, b.percentUsed)}%` }}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] text-[var(--muted-foreground)] tabular-nums">
+                      <span>
+                        {formatCurrency(b.actualAmount)} / {formatCurrency(b.amount)}
+                      </span>
+                      <span>{b.workspaceName}</span>
+                    </div>
+                  </Link>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       {/* Receivables/Payables, Follow-ups, and Upcoming Tasks */}
       <section className="grid grid-cols-1 gap-4 lg:grid-cols-3">

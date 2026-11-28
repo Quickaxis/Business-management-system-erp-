@@ -1,9 +1,12 @@
 "use client";
 
+import * as React from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   Bell,
   Building2,
+  CheckCheck,
   Command,
   Layers,
   Lock,
@@ -25,8 +28,31 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useWorkspace } from "@/context/workspace-context";
-import { clearAllModuleCache } from "@/lib/cache/module-data-cache";
+import {
+  markAllNotificationsReadAction,
+  markNotificationReadAction,
+} from "@/lib/actions/business-actions";
 import { signOutAction } from "@/lib/auth/actions";
+import {
+  clearAllModuleCache,
+  invalidateModulesForDomain,
+} from "@/lib/cache/module-data-cache";
+import {
+  NOTIFICATION_CATEGORY_LABELS,
+} from "@/lib/notifications/notification-utils";
+import { cn } from "@/lib/utils";
+import type { NotificationRecord } from "@/types/workspace";
+
+function formatCompactNotifTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return new Intl.DateTimeFormat("en-IN", {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(d);
+}
 
 function getInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -36,9 +62,11 @@ function getInitials(name: string): string {
 }
 
 export function TopBar() {
+  const router = useRouter();
   const {
     user,
     workspaces,
+    scopedWorkspaceIds,
     openQuickCapture,
     setIsSearchOpen,
     setActiveWorkspaceId,
@@ -47,6 +75,95 @@ export function TopBar() {
 
   const personalWorkspace = workspaces.find((w) => w.kind === "personal");
   const initials = getInitials(user.fullName);
+  const scopeKey = scopedWorkspaceIds.join(",");
+
+  const [unreadCount, setUnreadCount] = React.useState(0);
+  const [recentNotifs, setRecentNotifs] = React.useState<NotificationRecord[]>([]);
+  const [menuOpen, setMenuOpen] = React.useState(false);
+
+  const loadNotificationsSummary = React.useCallback(
+    async (withSync: boolean) => {
+      if (!scopeKey) return;
+      try {
+        const res = await fetch(
+          `/api/notifications?limit=6${withSync ? "&sync=1" : ""}`,
+          { cache: "no-store" },
+        );
+        if (!res.ok) return;
+        const json = (await res.json()) as {
+          unreadCount?: number;
+          notifications?: NotificationRecord[];
+        };
+        setUnreadCount(Number(json.unreadCount ?? 0));
+        setRecentNotifs(json.notifications ?? []);
+      } catch {
+        // Keep header non-blocking on transient network issues
+      }
+    },
+    [scopeKey],
+  );
+
+  React.useEffect(() => {
+    if (!scopeKey) return;
+    let cancelled = false;
+    fetch(`/api/notifications?limit=6&sync=1`, { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then(
+        (
+          json: {
+            unreadCount?: number;
+            notifications?: NotificationRecord[];
+          } | null,
+        ) => {
+          if (!cancelled && json) {
+            setUnreadCount(Number(json.unreadCount ?? 0));
+            setRecentNotifs(json.notifications ?? []);
+          }
+        },
+      )
+      .catch(() => {
+        // Ignore transient header polling errors
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [scopeKey]);
+
+  React.useEffect(() => {
+    function handleRefresh() {
+      void loadNotificationsSummary(false);
+    }
+    window.addEventListener("business-os:notifications-updated", handleRefresh);
+    window.addEventListener("business-os:record-mutated", handleRefresh);
+    return () => {
+      window.removeEventListener(
+        "business-os:notifications-updated",
+        handleRefresh,
+      );
+      window.removeEventListener("business-os:record-mutated", handleRefresh);
+    };
+  }, [loadNotificationsSummary]);
+
+  async function handleNotificationClick(item: NotificationRecord) {
+    setMenuOpen(false);
+    if (!item.isRead) {
+      setUnreadCount((c) => Math.max(0, c - 1));
+      setRecentNotifs((prev) =>
+        prev.map((n) => (n.id === item.id ? { ...n, isRead: true } : n)),
+      );
+      await markNotificationReadAction({ notificationId: item.id, isRead: true });
+      invalidateModulesForDomain("notification");
+    }
+    router.push(item.actionHref);
+  }
+
+  async function handleMarkAllRead() {
+    setUnreadCount(0);
+    setRecentNotifs((prev) => prev.map((n) => ({ ...n, isRead: true })));
+    await markAllNotificationsReadAction({ workspaceIds: scopedWorkspaceIds });
+    invalidateModulesForDomain("notification");
+    window.dispatchEvent(new CustomEvent("business-os:notifications-updated"));
+  }
 
   return (
     <header className="sticky top-0 z-30 flex h-[56px] md:h-[60px] items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--surface)] px-3.5 sm:px-5 lg:px-6">
@@ -129,52 +246,129 @@ export function TopBar() {
         </Button>
 
         {/* Notifications Popover */}
-        <DropdownMenu>
+        <DropdownMenu
+          open={menuOpen}
+          onOpenChange={(open) => {
+            setMenuOpen(open);
+            if (open) {
+              void loadNotificationsSummary(true);
+            }
+          }}
+        >
           <DropdownMenuTrigger asChild>
             <Button
               variant="outline"
               size="icon-sm"
               className="relative h-9 w-9"
-              aria-label="Notifications"
+              aria-label={
+                unreadCount > 0
+                  ? `Notifications (${unreadCount} unread)`
+                  : "Notifications"
+              }
             >
               <Bell
                 className="h-4 w-4 text-[var(--foreground)]"
                 strokeWidth={1.75}
               />
+              {unreadCount > 0 && (
+                <span className="absolute -top-1 -right-1 flex min-w-[18px] h-[18px] items-center justify-center rounded-full bg-[var(--money-out-accent)] px-1 text-[10px] font-bold text-white shadow-xs">
+                  {unreadCount > 99 ? "99+" : unreadCount}
+                </span>
+              )}
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-[290px]">
-            <DropdownMenuLabel>Reminders & Alerts</DropdownMenuLabel>
+          <DropdownMenuContent align="end" className="w-[330px] max-w-[92vw]">
+            <div className="flex items-center justify-between px-2.5 py-2">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold text-[var(--foreground)]">
+                  Notifications
+                </span>
+                {unreadCount > 0 && (
+                  <Badge variant="negative" className="h-4 px-1.5 text-[10px]">
+                    {unreadCount} unread
+                  </Badge>
+                )}
+              </div>
+              {unreadCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void handleMarkAllRead()}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--primary)] hover:underline cursor-pointer"
+                >
+                  <CheckCheck className="h-3 w-3" />
+                  Mark all read
+                </button>
+              )}
+            </div>
             <DropdownMenuSeparator />
-            <div className="space-y-1.5 p-2 text-xs">
-              <Link
-                href="/leads"
-                className="block rounded-lg p-2 hover:bg-[var(--surface-subtle)] text-[var(--foreground)]"
-              >
-                <div className="font-medium">Check today&apos;s follow-ups</div>
-                <div className="text-[11px] text-[var(--muted-foreground)]">
-                  Open Leads & Follow-ups →
+            <div className="max-h-[320px] overflow-y-auto p-1.5 space-y-1">
+              {recentNotifs.length === 0 ? (
+                <div className="py-6 px-3 text-center text-xs text-[var(--muted-foreground)]">
+                  No active alerts in this workspace scope.
                 </div>
+              ) : (
+                recentNotifs.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => void handleNotificationClick(item)}
+                    className={cn(
+                      "w-full rounded-lg px-2.5 py-2 text-left transition-colors cursor-pointer",
+                      item.isRead
+                        ? "hover:bg-[var(--surface-subtle)] opacity-75"
+                        : "bg-[var(--surface-subtle)]/80 hover:bg-[var(--surface-subtle)]",
+                    )}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        {!item.isRead && (
+                          <span
+                            className={cn(
+                              "h-2 w-2 shrink-0 rounded-full",
+                              item.severity === "critical"
+                                ? "bg-[var(--money-out-accent)]"
+                                : item.severity === "warning"
+                                  ? "bg-[var(--pending-accent)]"
+                                  : "bg-[var(--money-in-accent)]",
+                            )}
+                          />
+                        )}
+                        <span className="truncate text-xs font-semibold text-[var(--foreground)]">
+                          {item.title}
+                        </span>
+                      </span>
+                      <span className="shrink-0 text-[10px] text-[var(--muted-foreground)]">
+                        {NOTIFICATION_CATEGORY_LABELS[item.category]}
+                      </span>
+                    </div>
+                    {item.body && (
+                      <div className="mt-0.5 truncate text-[11px] text-[var(--muted-foreground)]">
+                        {item.body}
+                      </div>
+                    )}
+                    <div className="mt-1 flex items-center justify-between text-[10px] text-[var(--muted-foreground)]">
+                      <span>{item.workspaceName}</span>
+                      <span>{formatCompactNotifTime(item.createdAt)}</span>
+                    </div>
+                  </button>
+                ))
+              )}
+            </div>
+            <DropdownMenuSeparator />
+            <div className="flex items-center justify-between gap-2 p-1.5">
+              <Link
+                href="/notifications"
+                onClick={() => setMenuOpen(false)}
+                className="flex-1 rounded-lg px-2.5 py-1.5 text-center text-xs font-semibold text-[var(--foreground)] hover:bg-[var(--surface-subtle)]"
+              >
+                Open Notification Center →
               </Link>
               <Link
-                href="/tasks"
-                className="block rounded-lg p-2 hover:bg-[var(--surface-subtle)] text-[var(--foreground)]"
+                href="/notifications?tab=reminders&new=1"
+                onClick={() => setMenuOpen(false)}
+                className="rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] px-2.5 py-1.5 text-xs font-medium text-[var(--foreground)] hover:bg-[var(--surface-hover)]"
               >
-                <div className="font-medium">Review due tasks</div>
-                <div className="text-[11px] text-[var(--muted-foreground)]">
-                  Open Tasks →
-                </div>
-              </Link>
-              <Link
-                href="/money?tab=payables"
-                className="block rounded-lg p-2 hover:bg-[var(--surface-subtle)] text-[var(--foreground)]"
-              >
-                <div className="font-medium">
-                  Upcoming payables & receivables
-                </div>
-                <div className="text-[11px] text-[var(--muted-foreground)]">
-                  Open Money →
-                </div>
+                + Reminder
               </Link>
             </div>
           </DropdownMenuContent>

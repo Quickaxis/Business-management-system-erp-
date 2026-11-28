@@ -1,45 +1,42 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { requireAuthenticatedAppContext } from "@/lib/auth/session";
 import { queryPaginatedReportsTransactions } from "@/lib/data/business-queries";
-import type { DateRangePreset } from "@/types/workspace";
-
-const VALID_PRESETS = new Set<DateRangePreset>([
-  "today",
-  "week",
-  "month",
-  "last_month",
-  "year",
-  "custom",
-]);
+import { validateReportFilterParams } from "@/lib/reports/report-utils";
 
 export async function GET(request: NextRequest) {
   const { workspaces, activeWorkspace, scopedWorkspaceIds } =
     await requireAuthenticatedAppContext();
 
+  const headers = {
+    "Cache-Control": "private, no-store, max-age=0",
+  };
+
   const sp = request.nextUrl.searchParams;
-  const presetParam = sp.get("period") ?? "month";
-  const preset: DateRangePreset = VALID_PRESETS.has(presetParam as DateRangePreset)
-    ? (presetParam as DateRangePreset)
-    : "month";
+  const validated = validateReportFilterParams({
+    scopedWorkspaceIds,
+    isConsolidated: activeWorkspace.kind === "consolidated",
+    period: sp.get("period"),
+    from: sp.get("from"),
+    to: sp.get("to"),
+    ws: sp.get("ws"),
+    direction: sp.get("direction"),
+    category: sp.get("category"),
+    personId: sp.get("personId"),
+    projectId: sp.get("projectId"),
+    method: sp.get("method"),
+    q: sp.get("q"),
+    sortBy: sp.get("sortBy"),
+    sortDir: sp.get("sortDir"),
+    page: Number(sp.get("page") ?? "1") || 1,
+    pageSize: Number(sp.get("pageSize") ?? "25") || 25,
+  });
 
-  const customFrom = sp.get("from") ?? undefined;
-  const customTo = sp.get("to") ?? undefined;
-  const wsParam = sp.get("ws")?.trim() ?? "all";
-
-  // Strictly enforce authenticated workspace isolation (All Companies excludes Personal)
-  const targetWorkspaceIds =
-    activeWorkspace.kind === "consolidated" &&
-    wsParam !== "all" &&
-    scopedWorkspaceIds.includes(wsParam)
-      ? [wsParam]
-      : scopedWorkspaceIds;
-
-  const page = Number(sp.get("page") ?? "1") || 1;
-  const pageSize = Number(sp.get("pageSize") ?? "25") || 25;
-  const search = sp.get("q") ?? "";
-  const personId = sp.get("personId") ?? "all";
-  const category = sp.get("category") ?? "all";
-  const paymentMethod = sp.get("method") ?? "all";
+  if (!validated.ok) {
+    return NextResponse.json(
+      { error: validated.errorMessage ?? "Invalid report filter parameters." },
+      { status: 403, headers },
+    );
+  }
 
   const wsMap = new Map(
     workspaces
@@ -48,26 +45,29 @@ export async function GET(request: NextRequest) {
   );
 
   const result = await queryPaginatedReportsTransactions({
-    targetWorkspaceIds,
+    targetWorkspaceIds: validated.targetWorkspaceIds,
     wsMap,
-    preset,
-    customFrom,
-    customTo,
-    page,
-    pageSize,
-    search,
-    personId,
-    category,
-    paymentMethod,
+    preset: validated.preset,
+    customFrom: validated.customFrom,
+    customTo: validated.customTo,
+    page: validated.page,
+    pageSize: validated.pageSize,
+    search: validated.search,
+    direction: validated.direction,
+    personId: validated.personId,
+    projectId: validated.projectId,
+    category: validated.category,
+    paymentMethod: validated.paymentMethod,
+    sortBy: validated.sortBy,
+    sortDir: validated.sortDir,
   });
 
   if (result.schemaPending || result.errorMessage) {
     return NextResponse.json(
       { error: result.errorMessage ?? "Unable to load report transactions." },
-      { status: 503 },
+      { status: 503, headers },
     );
   }
 
-  return NextResponse.json(result.data);
+  return NextResponse.json(result.data, { headers });
 }
-

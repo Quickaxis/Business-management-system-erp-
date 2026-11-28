@@ -15,6 +15,7 @@ const VALID_MODULES = new Set<AuditModuleKey>([
   "documents",
   "leads",
   "tasks",
+  "reminders",
   "other",
 ]);
 

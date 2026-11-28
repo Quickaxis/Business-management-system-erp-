@@ -34,11 +34,25 @@ export async function GET(
   }
 
   // RLS guarantees only authorized workspace members can read this document metadata
-  const { data: doc, error } = await supabase
+  let { data: doc, error } = await supabase
     .from("document_metadata")
     .select("id, workspace_id, r2_object_key, mime_type, file_name")
     .eq("id", parsed.data)
+    .is("deleted_at", null)
     .maybeSingle();
+
+  if (
+    error &&
+    (error.code === "42703" ||
+      error.code === "PGRST204" ||
+      /could not find the .+ column/i.test(error.message ?? ""))
+  ) {
+    ({ data: doc, error } = await supabase
+      .from("document_metadata")
+      .select("id, workspace_id, r2_object_key, mime_type, file_name")
+      .eq("id", parsed.data)
+      .maybeSingle());
+  }
 
   if (error || !doc) {
     return NextResponse.json({ error: "Document not found." }, { status: 404 });

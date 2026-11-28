@@ -82,8 +82,18 @@ export async function GET(request: NextRequest) {
     });
   }
 
-  if (!workspaceId) {
+  if (!workspaceId || !/^[0-9a-f-]{36}$/i.test(workspaceId)) {
     return NextResponse.json({ people: [] });
+  }
+
+  const { data: wsAccess } = await supabase
+    .from("workspaces")
+    .select("id")
+    .eq("id", workspaceId)
+    .maybeSingle();
+
+  if (!wsAccess) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
   const [peopleRes, linksRes] = await Promise.all([

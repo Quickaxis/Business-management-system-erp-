@@ -12,7 +12,12 @@ export type ModuleCacheKey =
   | "tasks"
   | "documents"
   | "reports"
+  | "budgets"
+  | "approvals"
+  | "recurring"
+  | "notifications"
   | "activity"
+  | "recycleBin"
   | "settings"
   | "personal";
 
@@ -163,6 +168,7 @@ export type MutationDomain =
   | "person"
   | "upi"
   | "transaction"
+  | "recurring"
   | "obligation"
   | "lead"
   | "project"
@@ -170,20 +176,29 @@ export type MutationDomain =
   | "document"
   | "note"
   | "category"
+  | "reminder"
+  | "notification"
+  | "budget"
+  | "approval"
   | "workspace"
   | "all";
 
 const DOMAIN_INVALIDATION_MAP: Record<MutationDomain, readonly ModuleCacheKey[]> = {
-  person: ["people", "dashboard", "money", "documents", "tasks", "reports", "activity"],
+  person: ["people", "dashboard", "money", "documents", "tasks", "reports", "recurring", "notifications", "activity", "personal"],
   upi: ["people", "activity"],
-  transaction: ["money", "dashboard", "people", "projects", "reports", "personal", "activity"],
-  obligation: ["money", "dashboard", "people", "reports", "personal", "activity"],
-  lead: ["leads", "dashboard", "documents", "tasks", "activity"],
-  project: ["projects", "money", "documents", "tasks", "activity"],
-  task: ["tasks", "dashboard", "projects", "activity"],
-  document: ["documents", "money", "people", "activity"],
+  transaction: ["money", "dashboard", "people", "projects", "reports", "budgets", "approvals", "personal", "recurring", "notifications", "activity", "recycleBin"],
+  recurring: ["recurring", "money", "dashboard", "people", "projects", "reports", "budgets", "personal", "notifications", "activity"],
+  budget: ["budgets", "approvals", "reports", "dashboard", "personal", "notifications", "activity"],
+  approval: ["approvals", "money", "budgets", "dashboard", "reports", "people", "projects", "personal", "notifications", "settings", "activity"],
+  obligation: ["money", "dashboard", "people", "reports", "personal", "notifications", "activity"],
+  lead: ["leads", "dashboard", "documents", "tasks", "notifications", "activity"],
+  project: ["projects", "money", "dashboard", "reports", "documents", "tasks", "budgets", "recurring", "personal", "notifications", "activity"],
+  task: ["tasks", "dashboard", "projects", "notifications", "activity"],
+  document: ["documents", "money", "people", "activity", "recycleBin"],
   note: ["documents", "activity"],
-  category: ["settings", "money", "reports", "activity"],
+  category: ["settings", "money", "reports", "budgets", "recurring", "activity"],
+  reminder: ["notifications", "dashboard", "activity"],
+  notification: ["notifications", "dashboard"],
   workspace: [
     "dashboard",
     "people",
@@ -193,7 +208,12 @@ const DOMAIN_INVALIDATION_MAP: Record<MutationDomain, readonly ModuleCacheKey[]>
     "tasks",
     "documents",
     "reports",
+    "budgets",
+    "approvals",
+    "recurring",
+    "notifications",
     "activity",
+    "recycleBin",
     "settings",
     "personal",
   ],
@@ -206,7 +226,12 @@ const DOMAIN_INVALIDATION_MAP: Record<MutationDomain, readonly ModuleCacheKey[]>
     "tasks",
     "documents",
     "reports",
+    "budgets",
+    "approvals",
+    "recurring",
+    "notifications",
     "activity",
+    "recycleBin",
     "settings",
     "personal",
   ],
@@ -235,8 +260,18 @@ export function getModuleCacheKeyForHref(href: string): ModuleCacheKey | null {
       return "documents";
     case "/reports":
       return "reports";
+    case "/budgets":
+      return "budgets";
+    case "/approvals":
+      return "approvals";
+    case "/recurring":
+      return "recurring";
+    case "/notifications":
+      return "notifications";
     case "/activity":
       return "activity";
+    case "/recycle-bin":
+      return "recycleBin";
     case "/settings":
       return "settings";
     case "/personal":

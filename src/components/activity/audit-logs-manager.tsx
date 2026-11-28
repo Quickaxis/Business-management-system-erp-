@@ -52,6 +52,7 @@ const MODULE_FILTER_OPTIONS: { value: AuditModuleKey | "all"; label: string }[] 
   { value: "documents", label: "Documents & Proofs" },
   { value: "leads", label: "Leads" },
   { value: "tasks", label: "Tasks" },
+  { value: "reminders", label: "Reminders" },
 ];
 
 const ACTION_FILTER_OPTIONS: { value: AuditActionKind | "all"; label: string }[] = [

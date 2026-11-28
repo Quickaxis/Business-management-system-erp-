@@ -1,17 +1,23 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { requireAuthenticatedAppContext } from "@/lib/auth/session";
 import {
+  getApprovalsCenterData,
+  getBudgetsListData,
   getDashboardSummary,
   getDocumentsAndNotes,
   getLeadsList,
   getMoneyData,
+  getNotificationsAndRemindersData,
   getPeopleList,
   getProjectsList,
+  getRecurringSchedulesData,
   getReportsData,
   getTasksList,
+  getWorkspaceApprovalPolicies,
   getWorkspaceCustomCategoriesMap,
   getWorkspaceVoucherBrandingMap,
   queryPaginatedAuditLogs,
+  queryPaginatedRecycleBinItems,
   type QueryResult,
 } from "@/lib/data/business-queries";
 
@@ -106,8 +112,45 @@ export async function GET(request: NextRequest) {
       );
       return buildPreloadResponse(payloadMeta, res, headers);
     }
+    case "budgets": {
+      const res = await getBudgetsListData(scopedWorkspaceIds, workspaces);
+      return buildPreloadResponse(payloadMeta, res, headers);
+    }
+    case "approvals": {
+      const res = await getApprovalsCenterData(
+        scopedWorkspaceIds,
+        workspaces,
+        user.id,
+      );
+      return buildPreloadResponse(payloadMeta, res, headers);
+    }
+    case "recurring": {
+      const res = await getRecurringSchedulesData(
+        scopedWorkspaceIds,
+        workspaces,
+      );
+      return buildPreloadResponse(payloadMeta, res, headers);
+    }
+    case "notifications": {
+      const res = await getNotificationsAndRemindersData({
+        scopedWorkspaceIds,
+        workspaces,
+        userId: user.id,
+        syncDue: false,
+      });
+      return buildPreloadResponse(payloadMeta, res, headers);
+    }
     case "activity": {
       const res = await queryPaginatedAuditLogs({
+        scopedWorkspaceIds,
+        workspaces,
+        currentUserId: user.id,
+        currentUserName: user.fullName,
+      });
+      return buildPreloadResponse(payloadMeta, res, headers);
+    }
+    case "recycleBin": {
+      const res = await queryPaginatedRecycleBinItems({
         scopedWorkspaceIds,
         workspaces,
         currentUserId: user.id,
@@ -119,15 +162,27 @@ export async function GET(request: NextRequest) {
       const realWorkspaceIds = workspaces
         .filter((w) => w.kind !== "consolidated")
         .map((w) => w.id);
-      const [customCategoriesByWorkspace, voucherBrandingByWorkspace] =
-        await Promise.all([
-          getWorkspaceCustomCategoriesMap(realWorkspaceIds),
-          getWorkspaceVoucherBrandingMap(realWorkspaceIds),
-        ]);
+      const [
+        customCategoriesByWorkspace,
+        voucherBrandingByWorkspace,
+        approvalPoliciesBundle,
+      ] = await Promise.all([
+        getWorkspaceCustomCategoriesMap(realWorkspaceIds),
+        getWorkspaceVoucherBrandingMap(realWorkspaceIds),
+        getWorkspaceApprovalPolicies(workspaces, user.id),
+      ]);
       return NextResponse.json(
         {
           ...payloadMeta,
-          data: { customCategoriesByWorkspace, voucherBrandingByWorkspace },
+          data: {
+            customCategoriesByWorkspace,
+            voucherBrandingByWorkspace,
+            approvalPolicies: approvalPoliciesBundle.policies,
+            rolesByWorkspace: approvalPoliciesBundle.rolesByWorkspace,
+            activeMemberCountsByWorkspace:
+              approvalPoliciesBundle.activeMemberCountsByWorkspace,
+            approvalsSchemaPending: approvalPoliciesBundle.schemaPending,
+          },
           schemaPending: false,
         },
         { headers },

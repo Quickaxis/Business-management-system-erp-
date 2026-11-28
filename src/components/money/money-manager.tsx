@@ -12,6 +12,7 @@ import {
   IndianRupee,
   Loader2,
   Plus,
+  Repeat,
   Search,
   X,
 } from "lucide-react";
@@ -470,6 +471,13 @@ export function MoneyManager({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/recurring"
+            className="inline-flex h-8 items-center gap-1.5 rounded-[10px] border border-[var(--border-strong)] bg-[var(--surface)] px-2.5 text-xs font-medium text-[var(--foreground)] transition-colors hover:bg-[var(--surface-subtle)]"
+          >
+            <Repeat className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+            Recurring
+          </Link>
           <Button
             size="sm"
             variant="outline"

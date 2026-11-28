@@ -190,6 +190,11 @@ export function PersonDetailView({
   const [payError, setPayError] = React.useState<string | null>(null);
   const [recentOutTx, setRecentOutTx] =
     React.useState<TransactionRecord | null>(null);
+  const [pendingApprovalBanner, setPendingApprovalBanner] = React.useState<{
+    requestId?: string;
+    requestNumber?: string;
+    message: string;
+  } | null>(null);
   const [voucherTx, setVoucherTx] = React.useState<TransactionRecord | null>(
     null,
   );
@@ -369,6 +374,26 @@ export function PersonDetailView({
       setPayError(res.message ?? "Unable to save payment.");
       return;
     }
+    if (res.data.pendingApproval) {
+      setPaySaving(false);
+      setAmount("");
+      setPurpose("");
+      setRefNumber("");
+      setPayNotes("");
+      setProofFile(null);
+      setPayOpen(false);
+      setPendingApprovalBanner({
+        requestId: res.data.approvalRequestId,
+        requestNumber: res.data.requestNumber,
+        message:
+          res.message ??
+          `Submitted ${res.data.requestNumber ?? "payment"} for maker-checker approval.`,
+      });
+      invalidateModulesForDomain("approval");
+      window.dispatchEvent(new CustomEvent("business-os:notifications-updated"));
+      router.refresh();
+      return;
+    }
     const targetWs = workspaces.find((w) => w.id === payWorkspaceId);
     const savedTxRecord: TransactionRecord = {
       id: res.data.id,
@@ -427,6 +452,7 @@ export function PersonDetailView({
     setProofFile(null);
     setPayOpen(false);
     invalidateModulesForDomain("transaction");
+    window.dispatchEvent(new CustomEvent("business-os:notifications-updated"));
     router.refresh();
   }
 
@@ -1180,6 +1206,38 @@ export function PersonDetailView({
                   Net: {filteredTotals.net >= 0 ? "+" : ""}
                   {formatCurrency(filteredTotals.net)}
                 </span>
+              </div>
+            </div>
+          )}
+          {pendingApprovalBanner && (
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-[var(--pending-border)] bg-[var(--pending-bg)] px-3 py-2 text-xs text-[var(--pending-text)]">
+              <span>
+                <strong className="font-semibold">
+                  Pending Approval{" "}
+                  {pendingApprovalBanner.requestNumber
+                    ? `(${pendingApprovalBanner.requestNumber})`
+                    : ""}
+                  :
+                </strong>{" "}
+                {pendingApprovalBanner.message}
+              </span>
+              <div className="flex items-center gap-2">
+                {pendingApprovalBanner.requestId && (
+                  <Link
+                    href={`/approvals/${pendingApprovalBanner.requestId}`}
+                    className="font-semibold underline underline-offset-2"
+                  >
+                    Open Request
+                  </Link>
+                )}
+                <button
+                  type="button"
+                  aria-label="Dismiss approval notice"
+                  onClick={() => setPendingApprovalBanner(null)}
+                  className="rounded p-1 hover:bg-black/5 cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
               </div>
             </div>
           )}

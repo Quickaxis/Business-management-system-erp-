@@ -33,6 +33,7 @@ import {
   recordTransactionAction,
 } from "@/lib/actions/business-actions";
 import { uploadDocumentToR2Client } from "@/lib/r2/upload-proof-client";
+import { invalidateModulesForDomain } from "@/lib/cache/module-data-cache";
 import { SELECT_CONTROL_CLASS } from "@/lib/theme/palette";
 import { cn } from "@/lib/utils";
 import {
@@ -96,49 +97,49 @@ const RECORD_TYPES: {
   icon: typeof StickyNote;
   activeClass: string;
 }[] = [
-  {
-    id: "money_out",
-    label: "Money Out",
-    icon: ArrowUpRight,
-    activeClass:
-      "border-[var(--money-out-border)] bg-[var(--money-out-bg)] text-[var(--money-out-text)]",
-  },
-  {
-    id: "money_in",
-    label: "Money In",
-    icon: ArrowDownLeft,
-    activeClass:
-      "border-[var(--money-in-border)] bg-[var(--money-in-bg)] text-[var(--money-in-text)]",
-  },
-  {
-    id: "expense",
-    label: "Expense",
-    icon: Receipt,
-    activeClass:
-      "border-[#F4C39B] bg-[#FDEEE1] text-[#7D471F]",
-  },
-  {
-    id: "lead",
-    label: "Lead",
-    icon: Target,
-    activeClass:
-      "border-[#F1B6D2] bg-[#FCEBF3] text-[#6E2E4E]",
-  },
-  {
-    id: "task",
-    label: "Task",
-    icon: CheckSquare,
-    activeClass:
-      "border-[var(--receivable-border)] bg-[var(--receivable-bg)] text-[var(--receivable-text)]",
-  },
-  {
-    id: "note",
-    label: "Note",
-    icon: StickyNote,
-    activeClass:
-      "border-[var(--payable-border)] bg-[var(--payable-bg)] text-[var(--payable-text)]",
-  },
-];
+    {
+      id: "money_out",
+      label: "Money Out",
+      icon: ArrowUpRight,
+      activeClass:
+        "border-[var(--money-out-border)] bg-[var(--money-out-bg)] text-[var(--money-out-text)]",
+    },
+    {
+      id: "money_in",
+      label: "Money In",
+      icon: ArrowDownLeft,
+      activeClass:
+        "border-[var(--money-in-border)] bg-[var(--money-in-bg)] text-[var(--money-in-text)]",
+    },
+    {
+      id: "expense",
+      label: "Expense",
+      icon: Receipt,
+      activeClass:
+        "border-[#F4C39B] bg-[#FDEEE1] text-[#7D471F]",
+    },
+    {
+      id: "lead",
+      label: "Lead",
+      icon: Target,
+      activeClass:
+        "border-[#F1B6D2] bg-[#FCEBF3] text-[#6E2E4E]",
+    },
+    {
+      id: "task",
+      label: "Task",
+      icon: CheckSquare,
+      activeClass:
+        "border-[var(--receivable-border)] bg-[var(--receivable-bg)] text-[var(--receivable-text)]",
+    },
+    {
+      id: "note",
+      label: "Note",
+      icon: StickyNote,
+      activeClass:
+        "border-[var(--payable-border)] bg-[var(--payable-bg)] text-[var(--payable-text)]",
+    },
+  ];
 
 export function QuickCaptureDialog() {
   const router = useRouter();
@@ -423,7 +424,10 @@ export function QuickCaptureDialog() {
       });
 
       res = txRes;
-      if (txRes.status === "success" && proofFile && r2Configured && txRes.data?.id) {
+      if (txRes.status === "success" && txRes.data?.pendingApproval) {
+        invalidateModulesForDomain("approval");
+        window.dispatchEvent(new CustomEvent("business-os:notifications-updated"));
+      } else if (txRes.status === "success" && proofFile && r2Configured && txRes.data?.id) {
         const uploadResult = await uploadDocumentToR2Client({
           workspaceId: targetWorkspaceId,
           category: "payment_proofs",
@@ -476,11 +480,18 @@ export function QuickCaptureDialog() {
 
     setSuccessMsg(res.message ?? "Saved.");
     resetFields();
+    const mappedMutationType =
+      quickCaptureType === "money_out" ||
+        quickCaptureType === "money_in" ||
+        quickCaptureType === "expense"
+        ? "transaction"
+        : quickCaptureType;
+    window.dispatchEvent(new CustomEvent("business-os:notifications-updated"));
     let handledByActiveView = false;
     if (typeof window !== "undefined") {
       const event = new CustomEvent("business-os:record-mutated", {
         cancelable: true,
-        detail: { type: quickCaptureType, workspaceId: targetWorkspaceId },
+        detail: { type: mappedMutationType, workspaceId: targetWorkspaceId },
       });
       handledByActiveView = !window.dispatchEvent(event);
     }
@@ -560,165 +571,165 @@ export function QuickCaptureDialog() {
           {(quickCaptureType === "money_out" ||
             quickCaptureType === "money_in" ||
             quickCaptureType === "expense") && (
-            <div className="space-y-3">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
-                    Amount (₹) *
-                  </label>
-                  <Input
-                    type="number"
-                    min="1"
-                    step="0.01"
-                    required
-                    autoFocus
-                    value={amount}
-                    onChange={(e) => setAmount(e.target.value)}
-                    placeholder="Enter amount"
-                    className="tabular-nums"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
-                    Date *
-                  </label>
-                  <Input
-                    type="date"
-                    required
-                    value={txDate}
-                    onChange={(e) => setTxDate(e.target.value)}
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
-                  Purpose *
-                </label>
-                <Input
-                  required
-                  value={purpose}
-                  onChange={(e) => setPurpose(e.target.value)}
-                  placeholder="Enter purpose or description"
-                />
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <div className="mb-1 flex items-center justify-between">
-                    <label className="text-xs font-medium text-[var(--foreground)]">
-                      {quickCaptureType === "money_in"
-                        ? "Received from"
-                        : "Person receiving money"}
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
+                      Amount (₹) *
                     </label>
-                    <button
-                      type="button"
-                      onClick={() => setInlineNewPerson((v) => !v)}
-                      className="text-[11px] font-medium text-[var(--net-text)] hover:underline cursor-pointer"
-                    >
-                      {inlineNewPerson ? "Choose existing" : "+ Quick add"}
-                    </button>
+                    <Input
+                      type="number"
+                      min="1"
+                      step="0.01"
+                      required
+                      autoFocus
+                      value={amount}
+                      onChange={(e) => setAmount(e.target.value)}
+                      placeholder="Enter amount"
+                      className="tabular-nums"
+                    />
                   </div>
-                  {!inlineNewPerson ? (
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
+                      Date *
+                    </label>
+                    <Input
+                      type="date"
+                      required
+                      value={txDate}
+                      onChange={(e) => setTxDate(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
+                    Purpose *
+                  </label>
+                  <Input
+                    required
+                    value={purpose}
+                    onChange={(e) => setPurpose(e.target.value)}
+                    placeholder="Enter purpose or description"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <div className="mb-1 flex items-center justify-between">
+                      <label className="text-xs font-medium text-[var(--foreground)]">
+                        {quickCaptureType === "money_in"
+                          ? "Received from"
+                          : "Person receiving money"}
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setInlineNewPerson((v) => !v)}
+                        className="text-[11px] font-medium text-[var(--net-text)] hover:underline cursor-pointer"
+                      >
+                        {inlineNewPerson ? "Choose existing" : "+ Quick add"}
+                      </button>
+                    </div>
+                    {!inlineNewPerson ? (
+                      <select
+                        value={personId}
+                        onChange={(e) => setPersonId(e.target.value)}
+                        disabled={!targetWorkspaceId}
+                        className={SELECT_CONTROL_CLASS}
+                      >
+                        <option value="">
+                          {targetWorkspaceId
+                            ? quickCaptureType === "money_in"
+                              ? "General receipt — no contact"
+                              : "General expense — no contact"
+                            : "Select workspace first"}
+                        </option>
+                        {peopleOptions.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.fullName}
+                            {p.mobile ? ` · ${p.mobile}` : ""}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <div className="space-y-2">
+                        <Input
+                          placeholder="Person name *"
+                          required
+                          value={newPersonName}
+                          onChange={(e) => setNewPersonName(e.target.value)}
+                        />
+                        <div className="grid grid-cols-2 gap-2">
+                          <Input
+                            placeholder="Mobile"
+                            value={newPersonMobile}
+                            onChange={(e) => setNewPersonMobile(e.target.value)}
+                          />
+                          <select
+                            value={newPersonRole}
+                            onChange={(e) =>
+                              setNewPersonRole(e.target.value as PersonRole)
+                            }
+                            className={SELECT_CONTROL_CLASS}
+                          >
+                            {PERSON_ROLES.map((r) => (
+                              <option key={r} value={r}>
+                                {PERSON_ROLE_LABELS[r]}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
+                      Payment method
+                    </label>
                     <select
-                      value={personId}
-                      onChange={(e) => setPersonId(e.target.value)}
-                      disabled={!targetWorkspaceId}
+                      value={paymentMethod}
+                      onChange={(e) =>
+                        setPaymentMethod(e.target.value as PaymentMethod)
+                      }
                       className={SELECT_CONTROL_CLASS}
                     >
-                      <option value="">
-                        {targetWorkspaceId
-                          ? quickCaptureType === "money_in"
-                            ? "General receipt — no contact"
-                            : "General expense — no contact"
-                          : "Select workspace first"}
-                      </option>
-                      {peopleOptions.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.fullName}
-                          {p.mobile ? ` · ${p.mobile}` : ""}
+                      {PAYMENT_METHODS.map((m) => (
+                        <option key={m} value={m}>
+                          {m.replace("_", " ").toUpperCase()}
                         </option>
                       ))}
                     </select>
-                  ) : (
-                    <div className="space-y-2">
-                      <Input
-                        placeholder="Person name *"
-                        required
-                        value={newPersonName}
-                        onChange={(e) => setNewPersonName(e.target.value)}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
+                      UPI / Bank Reference (optional)
+                    </label>
+                    <Input
+                      value={referenceNumber}
+                      onChange={(e) => setReferenceNumber(e.target.value)}
+                      placeholder="Enter transaction reference"
+                    />
+                  </div>
+                  {r2Configured && (
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
+                        Attach Proof (optional)
+                      </label>
+                      <input
+                        type="file"
+                        accept=".pdf,.jpg,.jpeg,.png,.webp,.heic"
+                        onChange={(e) => setProofFile(e.target.files?.[0] ?? null)}
+                        className="block w-full text-xs text-[var(--muted-foreground)] file:mr-2 file:rounded-[10px] file:border file:border-[var(--border)] file:bg-[var(--surface-subtle)] file:px-2.5 file:py-1.5 file:text-xs file:font-medium file:text-[var(--foreground)]"
                       />
-                      <div className="grid grid-cols-2 gap-2">
-                        <Input
-                          placeholder="Mobile"
-                          value={newPersonMobile}
-                          onChange={(e) => setNewPersonMobile(e.target.value)}
-                        />
-                        <select
-                          value={newPersonRole}
-                          onChange={(e) =>
-                            setNewPersonRole(e.target.value as PersonRole)
-                          }
-                          className={SELECT_CONTROL_CLASS}
-                        >
-                          {PERSON_ROLES.map((r) => (
-                            <option key={r} value={r}>
-                              {PERSON_ROLE_LABELS[r]}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
                     </div>
                   )}
                 </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
-                    Payment method
-                  </label>
-                  <select
-                    value={paymentMethod}
-                    onChange={(e) =>
-                      setPaymentMethod(e.target.value as PaymentMethod)
-                    }
-                    className={SELECT_CONTROL_CLASS}
-                  >
-                    {PAYMENT_METHODS.map((m) => (
-                      <option key={m} value={m}>
-                        {m.replace("_", " ").toUpperCase()}
-                      </option>
-                    ))}
-                  </select>
-                </div>
               </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
-                    UPI / Bank Reference (optional)
-                  </label>
-                  <Input
-                    value={referenceNumber}
-                    onChange={(e) => setReferenceNumber(e.target.value)}
-                    placeholder="Enter transaction reference"
-                  />
-                </div>
-                {r2Configured && (
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
-                      Attach Proof (optional)
-                    </label>
-                    <input
-                      type="file"
-                      accept=".pdf,.jpg,.jpeg,.png,.webp,.heic"
-                      onChange={(e) => setProofFile(e.target.files?.[0] ?? null)}
-                      className="block w-full text-xs text-[var(--muted-foreground)] file:mr-2 file:rounded-[10px] file:border file:border-[var(--border)] file:bg-[var(--surface-subtle)] file:px-2.5 file:py-1.5 file:text-xs file:font-medium file:text-[var(--foreground)]"
-                    />
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
+            )}
 
           {/* Lead Fields */}
           {quickCaptureType === "lead" && (
@@ -964,8 +975,8 @@ export function QuickCaptureDialog() {
             <Button type="submit" size="sm" disabled={saving}>
               {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               {quickCaptureType === "money_out" ||
-              quickCaptureType === "money_in" ||
-              quickCaptureType === "expense"
+                quickCaptureType === "money_in" ||
+                quickCaptureType === "expense"
                 ? "Record"
                 : "Save"}
             </Button>

@@ -39,11 +39,25 @@ export async function POST(request: NextRequest) {
   }
 
   // RLS guarantees only authorized workspace members can read document metadata
-  const { data: doc, error } = await supabase
+  let { data: doc, error } = await supabase
     .from("document_metadata")
     .select("id, workspace_id, r2_object_key, file_name")
     .eq("id", parsed.data.documentId)
+    .is("deleted_at", null)
     .maybeSingle();
+
+  if (
+    error &&
+    (error.code === "42703" ||
+      error.code === "PGRST204" ||
+      /could not find the .+ column/i.test(error.message ?? ""))
+  ) {
+    ({ data: doc, error } = await supabase
+      .from("document_metadata")
+      .select("id, workspace_id, r2_object_key, file_name")
+      .eq("id", parsed.data.documentId)
+      .maybeSingle());
+  }
 
   if (error || !doc) {
     return NextResponse.json({ error: "Document not found." }, { status: 404 });

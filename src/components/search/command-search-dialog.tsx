@@ -23,7 +23,11 @@ import {
 } from "@/components/ui/dialog";
 import { useWorkspace } from "@/context/workspace-context";
 import { formatCurrency } from "@/lib/format";
-import { DESKTOP_PRIMARY_NAV } from "@/lib/navigation";
+import {
+  DESKTOP_BOTTOM_NAV,
+  DESKTOP_PRIMARY_NAV,
+  MOBILE_MORE_NAV,
+} from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 
 interface LiveSearchResults {
@@ -152,13 +156,21 @@ export function CommandSearchDialog() {
     [workspaces, normalized],
   );
 
-  const matchedModules = React.useMemo(
-    () =>
-      DESKTOP_PRIMARY_NAV.filter((item) =>
-        item.label.toLowerCase().includes(normalized),
-      ).slice(0, 6),
-    [normalized],
-  );
+  const matchedModules = React.useMemo(() => {
+    const unique = new Map<string, (typeof DESKTOP_PRIMARY_NAV)[number]>();
+    for (const item of [
+      ...DESKTOP_PRIMARY_NAV,
+      ...DESKTOP_BOTTOM_NAV,
+      ...MOBILE_MORE_NAV,
+    ]) {
+      if (!unique.has(item.href)) {
+        unique.set(item.href, item);
+      }
+    }
+    return Array.from(unique.values())
+      .filter((item) => item.label.toLowerCase().includes(normalized))
+      .slice(0, 8);
+  }, [normalized]);
 
   function navigateTo(href: string) {
     setQuery("");

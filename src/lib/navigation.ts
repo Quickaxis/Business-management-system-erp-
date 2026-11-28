@@ -1,4 +1,5 @@
 import {
+  Bell,
   Building2,
   CheckSquare,
   FileText,
@@ -8,10 +9,14 @@ import {
   IndianRupee,
   LayoutDashboard,
   PieChart,
+  Repeat,
   Settings,
+  ShieldCheck,
   Target,
+  Trash2,
   User,
   Users,
+  Wallet,
   type LucideIcon,
 } from "lucide-react";
 
@@ -29,13 +34,18 @@ export const DESKTOP_PRIMARY_NAV: NavItem[] = [
   { id: "money", label: "Money", href: "/money", icon: IndianRupee },
   { id: "leads", label: "Leads", href: "/leads", icon: Target },
   { id: "projects", label: "Projects", href: "/projects", icon: FolderKanban },
+  { id: "budgets", label: "Budgets", href: "/budgets", icon: Wallet },
+  { id: "approvals", label: "Approvals", href: "/approvals", icon: ShieldCheck },
+  { id: "recurring", label: "Recurring", href: "/recurring", icon: Repeat },
   { id: "tasks", label: "Tasks", href: "/tasks", icon: CheckSquare },
   { id: "documents", label: "Documents", href: "/documents", icon: FileText },
   { id: "reports", label: "Reports", href: "/reports", icon: PieChart },
+  { id: "notifications", label: "Notifications", href: "/notifications", icon: Bell },
   { id: "activity", label: "Activity", href: "/activity", icon: History },
 ];
 
 export const DESKTOP_BOTTOM_NAV: NavItem[] = [
+  { id: "recycle-bin", label: "Recycle Bin", href: "/recycle-bin", icon: Trash2 },
   { id: "settings", label: "Settings", href: "/settings", icon: Settings },
 ];
 
@@ -52,9 +62,14 @@ export const MOBILE_MORE_NAV: NavItem[] = [
   { id: "personal", label: "Personal", href: "/personal", icon: User },
   { id: "leads", label: "Leads", href: "/leads", icon: Target },
   { id: "projects", label: "Projects", href: "/projects", icon: FolderKanban },
+  { id: "budgets", label: "Budgets", href: "/budgets", icon: Wallet },
+  { id: "approvals", label: "Approvals", href: "/approvals", icon: ShieldCheck },
+  { id: "recurring", label: "Recurring", href: "/recurring", icon: Repeat },
   { id: "tasks", label: "Tasks", href: "/tasks", icon: CheckSquare },
   { id: "documents", label: "Documents", href: "/documents", icon: FileText },
   { id: "reports", label: "Reports", href: "/reports", icon: PieChart },
+  { id: "notifications", label: "Notifications", href: "/notifications", icon: Bell },
   { id: "activity", label: "Activity", href: "/activity", icon: History },
+  { id: "recycle-bin", label: "Recycle Bin", href: "/recycle-bin", icon: Trash2 },
   { id: "settings", label: "Settings", href: "/settings", icon: Settings },
 ];

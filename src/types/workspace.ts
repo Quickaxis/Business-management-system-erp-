@@ -108,8 +108,14 @@ export type DateRangePreset =
   | "week"
   | "month"
   | "last_month"
+  | "quarter"
   | "year"
   | "custom";
+
+export type ComparisonMode =
+  | "previous_period"
+  | "previous_month"
+  | "previous_year";
 
 export interface MonthlyCashFlowPoint {
   month: string;
@@ -276,13 +282,13 @@ export interface LeadActivityRecord {
   workspaceId: string;
   leadId: string;
   activityType:
-    | "note"
-    | "call"
-    | "meeting"
-    | "follow_up"
-    | "status_change"
-    | "quotation"
-    | "conversion";
+  | "note"
+  | "call"
+  | "meeting"
+  | "follow_up"
+  | "status_change"
+  | "quotation"
+  | "conversion";
   summary: string;
   createdAt: string;
 }
@@ -362,6 +368,227 @@ import type {
   AuditChangeDiff,
   AuditModuleKey,
 } from "../lib/audit/audit-log-utils.ts";
+import type {
+  RecurringCustomUnit,
+  RecurringExecutionMode,
+  RecurringFrequency,
+  RecurringScheduleStatus,
+} from "../lib/finance/recurring.ts";
+import type {
+  NotificationCategory,
+  NotificationEntityType,
+  NotificationEventType,
+  NotificationSeverity,
+  ReminderLinkableEntityType,
+  ReminderPriority,
+  ReminderStatus,
+} from "../lib/notifications/notification-utils.ts";
+import type {
+  BudgetHealthTone,
+  BudgetKind,
+  BudgetPeriodType,
+  BudgetScopeType,
+  BudgetStatus,
+} from "../lib/budgets/budget-utils.ts";
+import type {
+  ApprovalAmountTier,
+  ApprovalDecisionAction,
+  ApprovalOperationType,
+  ApprovalPolicyOperationType,
+  ApprovalRequestStatus,
+  EligibleApproverRole,
+  WorkspaceMemberRole,
+} from "../lib/approvals/approval-utils.ts";
+
+export interface RecurringScheduleRecord {
+  id: string;
+  workspaceId: string;
+  workspaceName: string;
+  workspaceKind: "company" | "personal";
+  personId: string | null;
+  personName: string | null;
+  projectId: string | null;
+  projectName: string | null;
+  direction: "in" | "out";
+  title: string;
+  amount: number;
+  currency: "INR";
+  category: string;
+  paymentMethod: PaymentMethod;
+  notes: string | null;
+  frequency: RecurringFrequency;
+  customInterval: number;
+  customUnit: RecurringCustomUnit;
+  executionMode: RecurringExecutionMode;
+  startDate: string;
+  endDate: string | null;
+  anchorDay: number;
+  nextRunDate: string | null;
+  lastRunDate: string | null;
+  occurrencesGenerated: number;
+  status: RecurringScheduleStatus;
+  createdAt: string;
+}
+
+export interface RecurringOccurrenceRecord {
+  id: string;
+  scheduleId: string;
+  workspaceId: string;
+  occurrenceDate: string;
+  status: "generated" | "skipped";
+  transactionId: string | null;
+  createdAt: string;
+}
+
+export interface NotificationRecord {
+  id: string;
+  workspaceId: string;
+  workspaceName: string;
+  workspaceKind: "company" | "personal";
+  userId: string;
+  category: NotificationCategory;
+  eventType: NotificationEventType;
+  severity: NotificationSeverity;
+  title: string;
+  body: string | null;
+  entityType: NotificationEntityType | null;
+  entityId: string | null;
+  actionHref: string;
+  dueDate: string | null;
+  isRead: boolean;
+  readAt: string | null;
+  createdAt: string;
+}
+
+export interface ReminderRecord {
+  id: string;
+  workspaceId: string;
+  workspaceName: string;
+  workspaceKind: "company" | "personal";
+  userId: string;
+  title: string;
+  description: string | null;
+  dueDate: string;
+  dueTime: string | null;
+  dueAt: string;
+  priority: ReminderPriority;
+  status: ReminderStatus;
+  entityType: ReminderLinkableEntityType | null;
+  entityId: string | null;
+  entityLabel: string | null;
+  completedAt: string | null;
+  dismissedAt: string | null;
+  createdAt: string;
+}
+
+export interface BudgetPeriodRecord {
+  id: string;
+  budgetId: string;
+  workspaceId: string;
+  periodLabel: string;
+  periodStart: string;
+  periodEnd: string;
+  allocatedAmount: number;
+  status: "active" | "closed";
+  actualAmount?: number;
+  pendingAmount?: number;
+  percentUsed?: number;
+  createdAt: string;
+}
+
+export interface BudgetRecord {
+  id: string;
+  workspaceId: string;
+  workspaceName: string;
+  workspaceKind: "company" | "personal";
+  name: string;
+  budgetKind: BudgetKind;
+  scopeType: BudgetScopeType;
+  amount: number;
+  currency: "INR";
+  category: string | null;
+  projectId: string | null;
+  projectName: string | null;
+  periodType: BudgetPeriodType;
+  isRecurring: boolean;
+  startDate: string;
+  endDate: string;
+  alertThresholds: number[];
+  status: BudgetStatus;
+  notes: string | null;
+  actualAmount: number;
+  pendingAmount: number;
+  remainingAmount: number;
+  overAmount: number;
+  percentUsed: number;
+  percentWithPending: number;
+  healthTone: BudgetHealthTone;
+  settledTxCount: number;
+  pendingTxCount: number;
+  prevActualAmount: number;
+  createdAt: string;
+}
+
+export interface ApprovalPolicyRecord {
+  id?: string;
+  workspaceId: string;
+  workspaceName: string;
+  operationType: ApprovalPolicyOperationType;
+  isEnabled: boolean;
+  requireAllOperations: boolean;
+  minAmount: number;
+  categoryRules: string[];
+  amountTiers: ApprovalAmountTier[];
+  eligibleRoles: EligibleApproverRole[];
+  requiredApprovals: number;
+  policyVersion: number;
+  updatedAt?: string;
+}
+
+export interface ApprovalDecisionRecord {
+  id: string;
+  requestId: string;
+  workspaceId: string;
+  actorUserId: string;
+  actorName: string;
+  actorRole: WorkspaceMemberRole | string;
+  decision: ApprovalDecisionAction;
+  comment: string | null;
+  createdAt: string;
+}
+
+export interface ApprovalRequestRecord {
+  id: string;
+  requestNumber: string;
+  workspaceId: string;
+  workspaceName: string;
+  workspaceKind: "company" | "personal";
+  requesterUserId: string;
+  requesterName: string;
+  operationType: ApprovalOperationType;
+  status: ApprovalRequestStatus;
+  amount: number | null;
+  summary: string;
+  payload: Record<string, unknown>;
+  policyId: string | null;
+  policyVersion: number;
+  policySnapshot: {
+    eligibleRoles?: EligibleApproverRole[];
+    requiredApprovals?: number;
+    minAmount?: number;
+    categoryRules?: string[];
+  };
+  requiredApprovals: number;
+  approvalsCount: number;
+  executedEntityType: "transaction" | "budget" | null;
+  executedEntityId: string | null;
+  decisionReason: string | null;
+  decidedBy: string | null;
+  decidedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  decisions?: ApprovalDecisionRecord[];
+}
 
 export interface AuditLogItem {
   id: string;

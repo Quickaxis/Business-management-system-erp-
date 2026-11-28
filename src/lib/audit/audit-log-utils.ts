@@ -7,6 +7,7 @@ export type AuditModuleKey =
   | "documents"
   | "leads"
   | "tasks"
+  | "reminders"
   | "other";
 
 export type AuditActionKind = "create" | "update" | "delete" | "restore";
@@ -98,7 +99,14 @@ export function sanitizeAuditMetadata(
 
 export function resolveAuditModuleKey(entityType: string): AuditModuleKey {
   const normalized = entityType.trim().toLowerCase();
-  if (normalized === "transaction" || normalized === "payment_obligations") {
+  if (
+    normalized === "transaction" ||
+    normalized === "payment_obligations" ||
+    normalized === "recurring_schedules" ||
+    normalized === "budgets" ||
+    normalized === "approval_requests" ||
+    normalized === "approval_policies"
+  ) {
     return "finance";
   }
   if (normalized === "people" || normalized === "person_workspace_links") {
@@ -122,6 +130,9 @@ export function resolveAuditModuleKey(entityType: string): AuditModuleKey {
   if (normalized === "tasks") {
     return "tasks";
   }
+  if (normalized === "reminders" || normalized === "notifications") {
+    return "reminders";
+  }
   return "other";
 }
 
@@ -134,6 +145,7 @@ const MODULE_LABELS: Record<AuditModuleKey, string> = {
   documents: "Documents",
   leads: "Leads",
   tasks: "Tasks",
+  reminders: "Reminders",
   other: "System",
 };
 
@@ -143,8 +155,17 @@ export function resolveAuditActionKind(
 ): AuditActionKind {
   const lower = action.trim().toLowerCase();
   if (lower.endsWith(".restored")) return "restore";
-  if (lower.endsWith(".deleted")) return "delete";
-  if (lower.endsWith(".created")) return "create";
+  if (lower.endsWith(".deleted") || lower.endsWith(".soft_deleted")) {
+    return "delete";
+  }
+  if (lower.endsWith(".cancelled")) return "delete";
+  if (
+    lower.endsWith(".created") ||
+    lower.endsWith(".occurrence_generated") ||
+    lower.endsWith(".submitted")
+  ) {
+    return "create";
+  }
 
   if (metadata && Array.isArray(metadata.changes)) {
     const activeChange = (metadata.changes as Record<string, unknown>[]).find(
@@ -239,7 +260,15 @@ export function formatActionLabel(
           : "Transaction";
     if (lower.endsWith(".created")) return `${dirLabel} Created`;
     if (lower.endsWith(".updated")) return `${dirLabel} Updated`;
-    if (lower.endsWith(".deleted")) return `${dirLabel} Deleted`;
+    if (lower.endsWith(".soft_deleted")) {
+      return `${dirLabel} Moved to Recycle Bin`;
+    }
+    if (lower.endsWith(".restored")) return `${dirLabel} Restored`;
+    if (lower.endsWith(".deleted")) {
+      return metadata?.permanent
+        ? `${dirLabel} Permanently Deleted`
+        : `${dirLabel} Deleted`;
+    }
   }
 
   const labelMap: Record<string, string> = {
@@ -257,8 +286,11 @@ export function formatActionLabel(
     "workspace.updated": "Workspace Updated",
     "workspace_settings.updated": "Workspace Settings Updated",
     "document_metadata.created": "Document Attached",
-    "document_metadata.deleted": "Document Removed",
-    "document_metadata.updated": "Document Updated",
+    "document_metadata.soft_deleted": "Document Moved to Recycle Bin",
+    "document_metadata.restored": "Document Restored",
+    "document_metadata.deleted": metadata?.permanent
+      ? "Document Permanently Deleted"
+      : "Document Removed",
     "leads.created": "Lead Created",
     "leads.updated": "Lead Updated",
     "leads.deleted": "Lead Deleted",
@@ -268,6 +300,34 @@ export function formatActionLabel(
     "payment_obligations.created": "Obligation Created",
     "payment_obligations.updated": "Obligation Updated",
     "payment_obligations.deleted": "Obligation Deleted",
+    "recurring_schedules.created": "Recurring Schedule Created",
+    "recurring_schedules.updated": "Recurring Schedule Updated",
+    "recurring_schedules.paused": "Recurring Schedule Paused",
+    "recurring_schedules.resumed": "Recurring Schedule Resumed",
+    "recurring_schedules.cancelled": "Recurring Schedule Cancelled",
+    "recurring_schedules.completed": "Recurring Schedule Completed",
+    "recurring_schedules.occurrence_generated": "Recurring Occurrence Generated",
+    "recurring_schedules.occurrence_skipped": "Recurring Occurrence Skipped",
+    "reminders.created": "Reminder Created",
+    "reminders.updated": "Reminder Updated",
+    "reminders.completed": "Reminder Completed",
+    "reminders.dismissed": "Reminder Dismissed",
+    "reminders.reopened": "Reminder Reopened",
+    "reminders.deleted": "Reminder Deleted",
+    "budgets.created": "Budget Created",
+    "budgets.updated": "Budget Updated",
+    "budgets.paused": "Budget Paused",
+    "budgets.resumed": "Budget Resumed",
+    "budgets.completed": "Budget Completed",
+    "budgets.archived": "Budget Archived",
+    "approval_policies.created": "Approval Policy Created",
+    "approval_policies.updated": "Approval Policy Updated",
+    "approval_requests.draft_saved": "Approval Draft Saved",
+    "approval_requests.submitted": "Request Submitted",
+    "approval_requests.step_approved": "Approval Step Recorded",
+    "approval_requests.approved": "Request Approved",
+    "approval_requests.rejected": "Request Rejected",
+    "approval_requests.cancelled": "Request Cancelled",
   };
 
   if (labelMap[lower]) return labelMap[lower];
@@ -300,6 +360,11 @@ export function resolveAuditEntityHref(
   if (t === "projects") return "/projects";
   if (t === "tasks") return "/tasks";
   if (t === "document_metadata") return "/documents";
+  if (t === "recurring_schedules") return "/recurring";
+  if (t === "reminders") return "/notifications?tab=reminders";
+  if (t === "budgets") return `/budgets/${entityId}`;
+  if (t === "approval_requests") return `/approvals/${entityId}`;
+  if (t === "approval_policies") return "/settings?tab=approvals";
   return null;
 }
 
@@ -307,7 +372,14 @@ const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const AUDIT_MODULE_ENTITY_TYPES: Record<AuditModuleKey, readonly string[]> = {
-  finance: ["transaction", "payment_obligations"],
+  finance: [
+    "transaction",
+    "payment_obligations",
+    "recurring_schedules",
+    "budgets",
+    "approval_requests",
+    "approval_policies",
+  ],
   people: ["people", "person_workspace_links"],
   upi: ["person_upi_accounts"],
   projects: ["projects", "project_person_links"],
@@ -315,6 +387,7 @@ export const AUDIT_MODULE_ENTITY_TYPES: Record<AuditModuleKey, readonly string[]
   documents: ["document_metadata"],
   leads: ["leads", "lead_activities"],
   tasks: ["tasks"],
+  reminders: ["reminders"],
   other: ["other"],
 };
 
@@ -324,6 +397,7 @@ export interface AuditQueryFilterResolution {
   targetWorkspaceIds: string[];
   entityTypes: readonly string[] | null;
   actionLikePattern: string | null;
+  actionPatterns?: string[];
   actorUserId: string | null;
   fromIso: string | null;
   toIso: string | null;
@@ -450,10 +524,28 @@ export function resolveAuditQueryFilters({
   }
 
   let actionLikePattern: string | null = null;
-  if (actionKind === "create") actionLikePattern = "%.created";
-  else if (actionKind === "update") actionLikePattern = "%.updated";
-  else if (actionKind === "delete") actionLikePattern = "%.deleted";
-  else if (actionKind === "restore") actionLikePattern = "%.restored";
+  let actionPatterns: string[] = [];
+  if (actionKind === "create") {
+    actionLikePattern = "%.created";
+    actionPatterns = ["%.created", "%.submitted", "%.occurrence_generated"];
+  } else if (actionKind === "update") {
+    actionLikePattern = "%.updated";
+    actionPatterns = [
+      "%.updated",
+      "%.approved",
+      "%.step_approved",
+      "%.paused",
+      "%.resumed",
+      "%.completed",
+      "%.cancelled",
+    ];
+  } else if (actionKind === "delete") {
+    actionLikePattern = "%.deleted";
+    actionPatterns = ["%.deleted", "%.soft_deleted", "%.rejected"];
+  } else if (actionKind === "restore") {
+    actionLikePattern = "%.restored";
+    actionPatterns = ["%.restored"];
+  }
 
   let fromIso = fromDate.trim()
     ? parseStrictCalendarIso(fromDate, false)
@@ -473,6 +565,7 @@ export function resolveAuditQueryFilters({
     entityTypes:
       moduleFilter !== "all" ? AUDIT_MODULE_ENTITY_TYPES[moduleFilter] : null,
     actionLikePattern,
+    actionPatterns,
     actorUserId: validatedActor,
     fromIso,
     toIso,

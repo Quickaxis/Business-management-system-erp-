@@ -1,4 +1,5 @@
 import type {
+  ComparisonMode,
   DateRangePreset,
   PaymentStatus,
   TransactionRecord,
@@ -140,6 +141,46 @@ export function summarizeTransactions(
   };
 }
 
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+
+function getIstCalendarParts(date: Date): {
+  year: number;
+  month: number; // 1-based
+  day: number;
+  dayOfWeek: number; // 0 = Sun .. 6 = Sat
+} {
+  const istShifted = new Date(date.getTime() + IST_OFFSET_MS);
+  return {
+    year: istShifted.getUTCFullYear(),
+    month: istShifted.getUTCMonth() + 1,
+    day: istShifted.getUTCDate(),
+    dayOfWeek: istShifted.getUTCDay(),
+  };
+}
+
+function makeIstDayBoundary(
+  year: number,
+  month1Based: number,
+  day: number,
+  endOfDay: boolean,
+): Date {
+  // Normalize overflow/underflow days (e.g. month - 1 or day = 0) safely via Date.UTC
+  const base = new Date(Date.UTC(year, month1Based - 1, day));
+  const y = base.getUTCFullYear();
+  const m = base.getUTCMonth();
+  const d = base.getUTCDate();
+  const utcMs = Date.UTC(
+    y,
+    m,
+    d,
+    endOfDay ? 23 : 0,
+    endOfDay ? 59 : 0,
+    endOfDay ? 59 : 0,
+    endOfDay ? 999 : 0,
+  ) - IST_OFFSET_MS;
+  return new Date(utcMs);
+}
+
 function parseCalendarDate(
   raw: string,
   endOfDay: boolean,
@@ -147,19 +188,23 @@ function parseCalendarDate(
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw.trim());
   if (match) {
     const year = Number(match[1]);
-    const month = Number(match[2]) - 1;
+    const month = Number(match[2]);
     const day = Number(match[3]);
-    const d = endOfDay
-      ? new Date(year, month, day, 23, 59, 59, 999)
-      : new Date(year, month, day, 0, 0, 0, 0);
-    return Number.isNaN(d.getTime()) ? null : d;
+    const check = new Date(Date.UTC(year, month - 1, day));
+    if (
+      check.getUTCFullYear() !== year ||
+      check.getUTCMonth() !== month - 1 ||
+      check.getUTCDate() !== day
+    ) {
+      return null;
+    }
+    return makeIstDayBoundary(year, month, day, endOfDay);
   }
 
   const parsed = new Date(raw);
   if (Number.isNaN(parsed.getTime())) return null;
-  if (endOfDay) parsed.setHours(23, 59, 59, 999);
-  else parsed.setHours(0, 0, 0, 0);
-  return parsed;
+  const parts = getIstCalendarParts(parsed);
+  return makeIstDayBoundary(parts.year, parts.month, parts.day, endOfDay);
 }
 
 export function resolveDateBounds(
@@ -167,170 +212,142 @@ export function resolveDateBounds(
   customFrom?: string,
   customTo?: string,
   referenceDate: Date = new Date(),
+  compareMode: ComparisonMode = "previous_period",
 ): {
   fromIso: string;
   toIso: string;
   prevFromIso: string;
   prevToIso: string;
   label: string;
+  compareLabel: string;
 } {
-  const startOfToday = new Date(
-    referenceDate.getFullYear(),
-    referenceDate.getMonth(),
-    referenceDate.getDate(),
-    0,
-    0,
-    0,
-    0,
-  );
-  const endOfToday = new Date(
-    referenceDate.getFullYear(),
-    referenceDate.getMonth(),
-    referenceDate.getDate(),
-    23,
-    59,
-    59,
-    999,
-  );
+  const ist = getIstCalendarParts(referenceDate);
+  const startOfToday = makeIstDayBoundary(ist.year, ist.month, ist.day, false);
+  const endOfToday = makeIstDayBoundary(ist.year, ist.month, ist.day, true);
+
+  let fromD: Date;
+  let toD: Date;
+  let defaultPrevFrom: Date;
+  let defaultPrevTo: Date;
+  let label: string;
 
   if (preset === "today") {
-    const prevStart = new Date(startOfToday);
-    prevStart.setDate(prevStart.getDate() - 1);
-    const prevEnd = new Date(endOfToday);
-    prevEnd.setDate(prevEnd.getDate() - 1);
-    return {
-      fromIso: startOfToday.toISOString(),
-      toIso: endOfToday.toISOString(),
-      prevFromIso: prevStart.toISOString(),
-      prevToIso: prevEnd.toISOString(),
-      label: "Today",
-    };
-  }
-
-  if (preset === "week") {
-    const day = startOfToday.getDay();
-    const diffToMon = day === 0 ? 6 : day - 1;
-    const weekStart = new Date(startOfToday);
-    weekStart.setDate(weekStart.getDate() - diffToMon);
-    const prevStart = new Date(weekStart);
-    prevStart.setDate(prevStart.getDate() - 7);
-    const prevEnd = new Date(weekStart.getTime() - 1);
-    return {
-      fromIso: weekStart.toISOString(),
-      toIso: endOfToday.toISOString(),
-      prevFromIso: prevStart.toISOString(),
-      prevToIso: prevEnd.toISOString(),
-      label: "This Week",
-    };
-  }
-
-  if (preset === "last_month") {
-    const start = new Date(
-      referenceDate.getFullYear(),
-      referenceDate.getMonth() - 1,
-      1,
+    fromD = startOfToday;
+    toD = endOfToday;
+    defaultPrevFrom = makeIstDayBoundary(ist.year, ist.month, ist.day - 1, false);
+    defaultPrevTo = makeIstDayBoundary(ist.year, ist.month, ist.day - 1, true);
+    label = "Today";
+  } else if (preset === "week") {
+    const diffToMon = ist.dayOfWeek === 0 ? 6 : ist.dayOfWeek - 1;
+    fromD = makeIstDayBoundary(ist.year, ist.month, ist.day - diffToMon, false);
+    toD = endOfToday;
+    defaultPrevFrom = makeIstDayBoundary(
+      ist.year,
+      ist.month,
+      ist.day - diffToMon - 7,
+      false,
     );
-    const end = new Date(
-      referenceDate.getFullYear(),
-      referenceDate.getMonth(),
-      0,
-      23,
-      59,
-      59,
-      999,
+    defaultPrevTo = makeIstDayBoundary(
+      ist.year,
+      ist.month,
+      ist.day - diffToMon - 1,
+      true,
     );
-    const prevStart = new Date(
-      referenceDate.getFullYear(),
-      referenceDate.getMonth() - 2,
-      1,
-    );
-    const prevEnd = new Date(
-      referenceDate.getFullYear(),
-      referenceDate.getMonth() - 1,
-      0,
-      23,
-      59,
-      59,
-      999,
-    );
-    return {
-      fromIso: start.toISOString(),
-      toIso: end.toISOString(),
-      prevFromIso: prevStart.toISOString(),
-      prevToIso: prevEnd.toISOString(),
-      label: "Last Month",
-    };
-  }
-
-  if (preset === "year") {
-    const start = new Date(referenceDate.getFullYear(), 0, 1);
-    const prevStart = new Date(referenceDate.getFullYear() - 1, 0, 1);
-    const prevEnd = new Date(
-      referenceDate.getFullYear() - 1,
-      11,
-      31,
-      23,
-      59,
-      59,
-      999,
-    );
-    return {
-      fromIso: start.toISOString(),
-      toIso: endOfToday.toISOString(),
-      prevFromIso: prevStart.toISOString(),
-      prevToIso: prevEnd.toISOString(),
-      label: "This Year",
-    };
-  }
-
-  if (preset === "custom" && customFrom && customTo) {
-    let fromD = parseCalendarDate(customFrom, false);
-    let toD = parseCalendarDate(customTo, true);
-    if (fromD && toD) {
-      if (fromD.getTime() > toD.getTime()) {
-        const normalizedFrom = parseCalendarDate(customTo, false)!;
-        const normalizedTo = parseCalendarDate(customFrom, true)!;
-        fromD = normalizedFrom;
-        toD = normalizedTo;
+    label = "This Week";
+  } else if (preset === "last_month") {
+    fromD = makeIstDayBoundary(ist.year, ist.month - 1, 1, false);
+    toD = makeIstDayBoundary(ist.year, ist.month, 0, true);
+    defaultPrevFrom = makeIstDayBoundary(ist.year, ist.month - 2, 1, false);
+    defaultPrevTo = makeIstDayBoundary(ist.year, ist.month - 1, 0, true);
+    label = "Last Month";
+  } else if (preset === "quarter") {
+    const qStartMonth = Math.floor((ist.month - 1) / 3) * 3 + 1;
+    fromD = makeIstDayBoundary(ist.year, qStartMonth, 1, false);
+    toD = endOfToday;
+    defaultPrevFrom = makeIstDayBoundary(ist.year, qStartMonth - 3, 1, false);
+    defaultPrevTo = makeIstDayBoundary(ist.year, qStartMonth, 0, true);
+    label = "This Quarter";
+  } else if (preset === "year") {
+    fromD = makeIstDayBoundary(ist.year, 1, 1, false);
+    toD = endOfToday;
+    defaultPrevFrom = makeIstDayBoundary(ist.year - 1, 1, 1, false);
+    defaultPrevTo = makeIstDayBoundary(ist.year - 1, 12, 31, true);
+    label = "This Year";
+  } else if (preset === "custom" && customFrom && customTo) {
+    const parsedFrom = parseCalendarDate(customFrom, false);
+    const parsedTo = parseCalendarDate(customTo, true);
+    if (parsedFrom && parsedTo) {
+      if (parsedFrom.getTime() > parsedTo.getTime()) {
+        fromD = parseCalendarDate(customTo, false)!;
+        toD = parseCalendarDate(customFrom, true)!;
+      } else {
+        fromD = parsedFrom;
+        toD = parsedTo;
       }
       const span = Math.max(1, toD.getTime() - fromD.getTime());
-      const prevEnd = new Date(fromD.getTime() - 1);
-      const prevStart = new Date(prevEnd.getTime() - span);
-      return {
-        fromIso: fromD.toISOString(),
-        toIso: toD.toISOString(),
-        prevFromIso: prevStart.toISOString(),
-        prevToIso: prevEnd.toISOString(),
-        label: "Custom Range",
-      };
+      defaultPrevTo = new Date(fromD.getTime() - 1);
+      defaultPrevFrom = new Date(defaultPrevTo.getTime() - span);
+      label = "Custom Range";
+    } else {
+      fromD = makeIstDayBoundary(ist.year, ist.month, 1, false);
+      toD = endOfToday;
+      defaultPrevFrom = makeIstDayBoundary(ist.year, ist.month - 1, 1, false);
+      defaultPrevTo = makeIstDayBoundary(ist.year, ist.month, 0, true);
+      label = "This Month";
     }
+  } else {
+    fromD = makeIstDayBoundary(ist.year, ist.month, 1, false);
+    toD = endOfToday;
+    defaultPrevFrom = makeIstDayBoundary(ist.year, ist.month - 1, 1, false);
+    defaultPrevTo = makeIstDayBoundary(ist.year, ist.month, 0, true);
+    label = "This Month";
   }
 
-  const monthStart = new Date(
-    referenceDate.getFullYear(),
-    referenceDate.getMonth(),
-    1,
-  );
-  const prevStart = new Date(
-    referenceDate.getFullYear(),
-    referenceDate.getMonth() - 1,
-    1,
-  );
-  const prevEnd = new Date(
-    referenceDate.getFullYear(),
-    referenceDate.getMonth(),
-    0,
-    23,
-    59,
-    59,
-    999,
-  );
+  let prevFrom = defaultPrevFrom;
+  let prevTo = defaultPrevTo;
+  let compareLabel = "vs Prior Period";
+
+  if (compareMode === "previous_month") {
+    const fromParts = getIstCalendarParts(fromD);
+    const toParts = getIstCalendarParts(toD);
+    prevFrom = makeIstDayBoundary(
+      fromParts.year,
+      fromParts.month - 1,
+      fromParts.day,
+      false,
+    );
+    prevTo = makeIstDayBoundary(
+      toParts.year,
+      toParts.month - 1,
+      toParts.day,
+      true,
+    );
+    compareLabel = "vs Previous Month";
+  } else if (compareMode === "previous_year") {
+    const fromParts = getIstCalendarParts(fromD);
+    const toParts = getIstCalendarParts(toD);
+    prevFrom = makeIstDayBoundary(
+      fromParts.year - 1,
+      fromParts.month,
+      fromParts.day,
+      false,
+    );
+    prevTo = makeIstDayBoundary(
+      toParts.year - 1,
+      toParts.month,
+      toParts.day,
+      true,
+    );
+    compareLabel = "vs Previous Year";
+  }
+
   return {
-    fromIso: monthStart.toISOString(),
-    toIso: endOfToday.toISOString(),
-    prevFromIso: prevStart.toISOString(),
-    prevToIso: prevEnd.toISOString(),
-    label: "This Month",
+    fromIso: fromD.toISOString(),
+    toIso: toD.toISOString(),
+    prevFromIso: prevFrom.toISOString(),
+    prevToIso: prevTo.toISOString(),
+    label,
+    compareLabel,
   };
 }
 
