@@ -11,7 +11,10 @@ import {
   getWorkspaceCustomCategoriesMap,
   getWorkspaceVoucherBrandingMap,
 } from "@/lib/data/business-queries";
-import { isR2Configured } from "@/lib/r2/client";
+import {
+  isStorageConfigured,
+  verifyActiveStorageHealth,
+} from "@/lib/storage/service";
 
 export const metadata: Metadata = {
   title: "Settings",
@@ -31,10 +34,12 @@ async function SettingsContent({
     customCategoriesByWorkspace,
     voucherBrandingByWorkspace,
     approvalPoliciesBundle,
+    storageHealth,
   ] = await Promise.all([
     getWorkspaceCustomCategoriesMap(realWorkspaceIds),
     getWorkspaceVoucherBrandingMap(realWorkspaceIds),
     getWorkspaceApprovalPolicies(workspaces, user.id),
+    verifyActiveStorageHealth(),
   ]);
 
   const initialTab =
@@ -60,7 +65,15 @@ async function SettingsContent({
       />
       <SettingsShell
         key={initialTab}
-        r2Configured={isR2Configured()}
+        r2Configured={isStorageConfigured()}
+        r2Status={{
+          providerLabel: storageHealth.providerLabel,
+          configured: storageHealth.configured,
+          status: storageHealth.status,
+          bucketReachable: storageHealth.bucketReachable,
+          uploadDownloadAvailable: storageHealth.uploadDownloadAvailable,
+          lastVerifiedAt: storageHealth.lastVerifiedAt,
+        }}
         initialTab={initialTab}
         customCategoriesByWorkspace={customCategoriesByWorkspace}
         voucherBrandingByWorkspace={voucherBrandingByWorkspace}
@@ -82,7 +95,7 @@ export default function SettingsPage({
 }) {
   return (
     <Suspense
-      fallback={<SettingsCachedFallback r2Configured={isR2Configured()} />}
+      fallback={<SettingsCachedFallback r2Configured={isStorageConfigured()} />}
     >
       <SettingsContent searchParams={searchParams} />
     </Suspense>

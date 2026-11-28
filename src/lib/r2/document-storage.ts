@@ -1,0 +1,27 @@
+import "server-only";
+
+export {
+  cleanupStorageObjectAfterPermanentDelete,
+  createStorageSignedDownloadUrl,
+  createStorageSignedUpload,
+  deleteStorageObject,
+  evaluateStorageConfiguration,
+  fetchAuthorizedDocumentForRead,
+  getActiveStorageProvider,
+  getStorageObjectHeaderBytes,
+  getStorageObjectStream,
+  headStorageObject,
+  insertDocumentMetadataWithStorageRollback,
+  isProviderAvailable,
+  isStorageConfigured,
+  putStorageObject,
+  signStorageUploadIntentToken,
+  verifyActiveStorageHealth,
+  verifyActiveUserAndWorkspaceForStorage,
+  verifyStorageUploadIntentToken,
+  type AuthorizedDocumentRecord,
+  type StorageHealthState,
+  type StorageHealthStatus,
+  type StorageProviderId,
+  type StorageUploadIntentPayload,
+} from "@/lib/storage/service";

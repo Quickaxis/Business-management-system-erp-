@@ -5,7 +5,8 @@ import { InlineRoutePendingState } from "@/components/feedback/status-states";
 import { AppShell } from "@/components/layout/app-shell";
 import { WorkspaceProvider } from "@/context/workspace-context";
 import { requireAuthenticatedAppContext } from "@/lib/auth/session";
-import { isR2Configured } from "@/lib/r2/client";
+import { isCurrentUserPlatformSuperAdmin } from "@/lib/auth/super-admin";
+import { isStorageConfigured } from "@/lib/storage/service";
 
 async function AuthenticatedAppShell({
   children,
@@ -14,15 +15,19 @@ async function AuthenticatedAppShell({
 }) {
   // Defer request-time auth & Supabase SDK calls out of Next.js 16 static prerendering
   await connection();
-  const { user, workspaces, activeWorkspaceId } =
-    await requireAuthenticatedAppContext();
+  const [{ user, workspaces, activeWorkspaceId }, isSuperAdmin] =
+    await Promise.all([
+      requireAuthenticatedAppContext(),
+      isCurrentUserPlatformSuperAdmin(),
+    ]);
 
   return (
     <WorkspaceProvider
       initialUser={user}
       initialWorkspaces={workspaces}
       initialActiveWorkspaceId={activeWorkspaceId}
-      r2Configured={isR2Configured()}
+      r2Configured={isStorageConfigured()}
+      isPlatformSuperAdmin={isSuperAdmin}
     >
       <AppShell>{children}</AppShell>
     </WorkspaceProvider>

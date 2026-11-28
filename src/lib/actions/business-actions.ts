@@ -1,7 +1,21 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { createR2PresignedUrl, isR2Configured } from "@/lib/r2/client";
+import {
+  inspectFileSignature,
+  isValidWorkspaceObjectKey,
+  validateUploadFileMetadata,
+} from "@/lib/r2/client";
+import {
+  cleanupStorageObjectAfterPermanentDelete,
+  getActiveStorageProvider,
+  getStorageObjectHeaderBytes,
+  headStorageObject,
+  insertDocumentMetadataWithStorageRollback,
+  isProviderAvailable,
+  isStorageConfigured,
+  type StorageProviderId,
+} from "@/lib/storage/service";
 import { createSupabaseActionClient } from "@/lib/supabase/action";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import {
@@ -104,14 +118,28 @@ async function requireAuthedUserAndWorkspace(workspaceId: string) {
     throw new Error("Your session has expired. Please sign in again.");
   }
 
-  const { data: ws } = await supabase
+  const wsExt = await supabase
     .from("workspaces")
-    .select("id")
+    .select("id, status")
     .eq("id", workspaceId)
     .maybeSingle();
 
-  if (!ws) {
+  const wsRes =
+    wsExt.error && isMissingColumnError(wsExt.error)
+      ? await supabase
+          .from("workspaces")
+          .select("id")
+          .eq("id", workspaceId)
+          .maybeSingle()
+      : wsExt;
+
+  if (!wsRes.data) {
     throw new Error("You are not authorized for the selected workspace.");
+  }
+  if ((wsRes.data as { status?: string }).status === "suspended") {
+    throw new Error(
+      "This workspace is currently suspended by Platform Administration.",
+    );
   }
 
   return { supabase, user };
@@ -1728,11 +1756,22 @@ export async function saveDocumentMetadataAction(
     };
   }
 
-  const expectedPrefix = `workspaces/${parsed.data.workspaceId}/`;
-  if (!parsed.data.r2ObjectKey.startsWith(expectedPrefix)) {
+  if (!isValidWorkspaceObjectKey(parsed.data.r2ObjectKey, parsed.data.workspaceId)) {
     return {
       status: "error",
-      message: "Storage object key does not belong to the selected workspace.",
+      message: "Storage object key does not follow canonical workspace isolation rules.",
+    };
+  }
+
+  const fileCheck = validateUploadFileMetadata({
+    fileName: parsed.data.fileName,
+    mimeType: parsed.data.mimeType,
+    fileSizeBytes: parsed.data.fileSizeBytes,
+  });
+  if (!fileCheck.ok || !fileCheck.normalizedMimeType || !fileCheck.sanitizedFileName) {
+    return {
+      status: "error",
+      message: fileCheck.error ?? "Invalid file metadata.",
     };
   }
 
@@ -1740,34 +1779,68 @@ export async function saveDocumentMetadataAction(
     const { supabase, user } = await requireAuthedUserAndWorkspace(
       parsed.data.workspaceId,
     );
+    const activeProvider = getActiveStorageProvider();
 
-    const { data, error } = await supabase
-      .from("document_metadata")
-      .insert({
-        workspace_id: parsed.data.workspaceId,
-        category: parsed.data.category,
-        title: parsed.data.title,
-        file_name: parsed.data.fileName,
-        mime_type: parsed.data.mimeType,
-        file_size_bytes: parsed.data.fileSizeBytes,
-        r2_object_key: parsed.data.r2ObjectKey,
-        person_id: parsed.data.personId ?? null,
-        transaction_id: parsed.data.transactionId ?? null,
-        project_id: parsed.data.projectId ?? null,
-        uploaded_by: user.id,
-      })
-      .select("id")
-      .single();
+    if (isStorageConfigured()) {
+      const headRes = await headStorageObject(
+        supabase,
+        activeProvider,
+        parsed.data.r2ObjectKey,
+      );
+      if (!headRes.ok) {
+        return {
+          status: "error",
+          message: headRes.error,
+        };
+      }
+      const headerRes = await getStorageObjectHeaderBytes(
+        supabase,
+        activeProvider,
+        parsed.data.r2ObjectKey,
+        64,
+      );
+      if (!headerRes.ok) {
+        return {
+          status: "error",
+          message: headerRes.error,
+        };
+      }
+      const sigRes = inspectFileSignature(
+        headerRes.bytes,
+        fileCheck.normalizedMimeType,
+      );
+      if (!sigRes.ok) {
+        return {
+          status: "error",
+          message: sigRes.error ?? "Uploaded file signature verification failed.",
+        };
+      }
+    }
 
-    if (error || !data) {
-      return { status: "error", message: formatDbError(error) };
+    const insertRes = await insertDocumentMetadataWithStorageRollback(supabase, {
+      userId: user.id,
+      workspaceId: parsed.data.workspaceId,
+      storageProvider: activeProvider,
+      category: parsed.data.category,
+      title: parsed.data.title,
+      fileName: fileCheck.sanitizedFileName,
+      mimeType: fileCheck.normalizedMimeType,
+      fileSizeBytes: parsed.data.fileSizeBytes,
+      objectKey: parsed.data.r2ObjectKey,
+      personId: parsed.data.personId ?? null,
+      transactionId: parsed.data.transactionId ?? null,
+      projectId: parsed.data.projectId ?? null,
+    });
+
+    if (!insertRes.ok) {
+      return { status: "error", message: insertRes.error };
     }
 
     revalidateAllModules();
     return {
       status: "success",
       message: "Document recorded.",
-      data: { id: data.id },
+      data: { id: insertRes.id },
     };
   } catch (err) {
     return {
@@ -2382,12 +2455,41 @@ export async function restoreRecycledItemAction(
       };
     }
 
-    const { data: docExisting, error: docFetchErr } = await supabase
+    let docProvider: StorageProviderId = "r2";
+    let docObjectKey = "";
+    let docExisting: {
+      id: string;
+      workspace_id: string;
+      title: string;
+      file_name: string;
+      r2_object_key: string;
+      transaction_id: string | null;
+      person_id: string | null;
+      deleted_at: string | null;
+      storage_provider?: string | null;
+      storage_object_key?: string | null;
+    } | null = null;
+
+    const fullRestoreRes = await supabase
       .from("document_metadata")
-      .select("id, workspace_id, title, file_name, transaction_id, person_id, deleted_at")
+      .select("id, workspace_id, title, file_name, storage_provider, storage_object_key, r2_object_key, transaction_id, person_id, deleted_at")
       .eq("id", parsed.data.id)
       .eq("workspace_id", parsed.data.workspaceId)
       .maybeSingle();
+
+    let docFetchErr = fullRestoreRes.error;
+    docExisting = fullRestoreRes.data;
+
+    if (isMissingColumnError(docFetchErr)) {
+      const legacyRestoreRes = await supabase
+        .from("document_metadata")
+        .select("id, workspace_id, title, file_name, r2_object_key, transaction_id, person_id, deleted_at")
+        .eq("id", parsed.data.id)
+        .eq("workspace_id", parsed.data.workspaceId)
+        .maybeSingle();
+      docFetchErr = legacyRestoreRes.error;
+      docExisting = legacyRestoreRes.data;
+    }
 
     if (isMissingColumnError(docFetchErr)) {
       return {
@@ -2407,6 +2509,9 @@ export async function restoreRecycledItemAction(
         message: "This document has already been restored.",
       };
     }
+
+    docProvider = docExisting.storage_provider === "supabase" ? "supabase" : "r2";
+    docObjectKey = docExisting.storage_object_key ?? docExisting.r2_object_key;
 
     const { data: restoredDoc, error: docRestoreErr } = await supabase
       .from("document_metadata")
@@ -2435,9 +2540,21 @@ export async function restoreRecycledItemAction(
       revalidatePath(`/people/${restoredDoc.person_id}`);
     }
 
+    let restoreNote = "";
+    if (
+      isProviderAvailable(docProvider) &&
+      isValidWorkspaceObjectKey(docObjectKey, docExisting.workspace_id)
+    ) {
+      const headRes = await headStorageObject(supabase, docProvider, docObjectKey);
+      if (!headRes.ok && headRes.code === "OBJECT_NOT_FOUND") {
+        restoreNote =
+          " (Note: underlying storage object could not be located in private bucket.)";
+      }
+    }
+
     return {
       status: "success",
-      message: `Restored "${docExisting.title || docExisting.file_name}".`,
+      message: `Restored "${docExisting.title || docExisting.file_name}".${restoreNote}`,
       data: {
         id: parsed.data.id,
         entityType: "document_metadata",
@@ -2466,7 +2583,7 @@ export async function permanentlyDeleteRecycledItemAction(
   }
 
   try {
-    const { supabase } = await requireAuthedUserAndWorkspaceOwner(
+    const { supabase, user } = await requireAuthedUserAndWorkspaceOwner(
       parsed.data.workspaceId,
     );
 
@@ -2531,19 +2648,42 @@ export async function permanentlyDeleteRecycledItemAction(
       };
     }
 
-    const [{ data: doc, error: docFetchErr }, { count: qrRefCount }] =
-      await Promise.all([
-        supabase
-          .from("document_metadata")
-          .select("id, workspace_id, title, file_name, r2_object_key, transaction_id, deleted_at")
-          .eq("id", parsed.data.id)
-          .eq("workspace_id", parsed.data.workspaceId)
-          .maybeSingle(),
-        supabase
-          .from("person_upi_accounts")
-          .select("id", { count: "exact", head: true })
-          .eq("qr_document_id", parsed.data.id),
-      ]);
+    const [fullDocRes, { count: qrRefCount }] = await Promise.all([
+      supabase
+        .from("document_metadata")
+        .select("id, workspace_id, title, file_name, storage_provider, storage_object_key, r2_object_key, transaction_id, deleted_at")
+        .eq("id", parsed.data.id)
+        .eq("workspace_id", parsed.data.workspaceId)
+        .maybeSingle(),
+      supabase
+        .from("person_upi_accounts")
+        .select("id", { count: "exact", head: true })
+        .eq("qr_document_id", parsed.data.id),
+    ]);
+
+    let docFetchErr = fullDocRes.error;
+    let doc: {
+      id: string;
+      workspace_id: string;
+      title: string;
+      file_name: string;
+      r2_object_key: string;
+      transaction_id: string | null;
+      deleted_at: string | null;
+      storage_provider?: string | null;
+      storage_object_key?: string | null;
+    } | null = fullDocRes.data;
+
+    if (isMissingColumnError(docFetchErr)) {
+      const legacyDocRes = await supabase
+        .from("document_metadata")
+        .select("id, workspace_id, title, file_name, r2_object_key, transaction_id, deleted_at")
+        .eq("id", parsed.data.id)
+        .eq("workspace_id", parsed.data.workspaceId)
+        .maybeSingle();
+      docFetchErr = legacyDocRes.error;
+      doc = legacyDocRes.data;
+    }
 
     if (isMissingColumnError(docFetchErr)) {
       return {
@@ -2557,6 +2697,10 @@ export async function permanentlyDeleteRecycledItemAction(
         message: "Document not found or access denied.",
       };
     }
+
+    const docProvider: StorageProviderId =
+      doc.storage_provider === "supabase" ? "supabase" : "r2";
+    const docObjectKey = doc.storage_object_key ?? doc.r2_object_key;
 
     const docEligibility = evaluatePermanentDeleteEligibility({
       entityType: "document_metadata",
@@ -2572,6 +2716,24 @@ export async function permanentlyDeleteRecycledItemAction(
       };
     }
 
+    const refCheckRes = await supabase
+      .from("document_metadata")
+      .select("id", { count: "exact", head: true })
+      .or(
+        `storage_object_key.eq.${docObjectKey},r2_object_key.eq.${docObjectKey}`,
+      )
+      .neq("id", parsed.data.id);
+
+    let sameObjectRefCount = refCheckRes.count;
+    if (refCheckRes.error && isMissingColumnError(refCheckRes.error)) {
+      const legacyRefCheck = await supabase
+        .from("document_metadata")
+        .select("id", { count: "exact", head: true })
+        .eq("r2_object_key", docObjectKey)
+        .neq("id", parsed.data.id);
+      sameObjectRefCount = legacyRefCheck.count;
+    }
+
     const { error: docDelErr } = await supabase
       .from("document_metadata")
       .delete()
@@ -2583,21 +2745,25 @@ export async function permanentlyDeleteRecycledItemAction(
       return { status: "error", message: formatDbError(docDelErr) };
     }
 
-    // Purge Cloudflare R2 object ONLY after confirmed permanent metadata deletion
-    if (
-      isR2Configured() &&
-      doc.r2_object_key.startsWith(`workspaces/${doc.workspace_id}/`) &&
-      !doc.r2_object_key.includes("..")
-    ) {
-      try {
-        const signedDeleteUrl = createR2PresignedUrl({
-          method: "DELETE",
-          objectKey: doc.r2_object_key,
-          expiresSeconds: 60,
-        });
-        await fetch(signedDeleteUrl, { method: "DELETE" });
-      } catch {
-        // Best-effort storage cleanup after confirmed DB removal
+    let cleanupNotice = "";
+    // Purge underlying storage object ONLY after confirmed permanent DB deletion
+    // and only when no other document metadata row shares this object key
+    if ((sameObjectRefCount ?? 0) === 0) {
+      const cleanupRes = await cleanupStorageObjectAfterPermanentDelete(
+        supabase,
+        {
+          workspaceId: doc.workspace_id,
+          documentId: doc.id,
+          storageProvider: docProvider,
+          objectKey: docObjectKey,
+          requestedBy: user.id,
+        },
+      );
+
+      if (!cleanupRes.purgedFromStorage) {
+        cleanupNotice = cleanupRes.cleanupQueued
+          ? " Storage file purge failed and has been queued for background cleanup."
+          : " Storage file purge could not complete immediately and was recorded in audit logs for retry.";
       }
     }
 
@@ -2607,7 +2773,7 @@ export async function permanentlyDeleteRecycledItemAction(
     }
     return {
       status: "success",
-      message: `Permanently deleted "${doc.title || doc.file_name}".`,
+      message: `Permanently deleted "${doc.title || doc.file_name}".${cleanupNotice}`,
     };
   } catch (err) {
     return {

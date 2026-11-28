@@ -19,6 +19,7 @@ interface WorkspaceContextValue {
   activeWorkspace: Workspace;
   scopedWorkspaceIds: string[];
   r2Configured: boolean;
+  isPlatformSuperAdmin: boolean;
   setActiveWorkspaceId: (id: string) => void;
   isSidebarCollapsed: boolean;
   setIsSidebarCollapsed: React.Dispatch<React.SetStateAction<boolean>>;
@@ -44,12 +45,14 @@ export function WorkspaceProvider({
   initialWorkspaces,
   initialActiveWorkspaceId,
   r2Configured = false,
+  isPlatformSuperAdmin = false,
   children,
 }: {
   initialUser: AuthenticatedUser;
   initialWorkspaces: Workspace[];
   initialActiveWorkspaceId: string;
   r2Configured?: boolean;
+  isPlatformSuperAdmin?: boolean;
   children: React.ReactNode;
 }) {
   const router = useRouter();
@@ -176,6 +179,7 @@ export function WorkspaceProvider({
       activeWorkspace,
       scopedWorkspaceIds,
       r2Configured,
+      isPlatformSuperAdmin,
       setActiveWorkspaceId,
       isSidebarCollapsed,
       setIsSidebarCollapsed,
@@ -195,6 +199,7 @@ export function WorkspaceProvider({
       activeWorkspace,
       scopedWorkspaceIds,
       r2Configured,
+      isPlatformSuperAdmin,
       setActiveWorkspaceId,
       isSidebarCollapsed,
       isQuickCaptureOpen,

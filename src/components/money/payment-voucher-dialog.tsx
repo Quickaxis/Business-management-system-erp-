@@ -607,7 +607,7 @@ function PaymentVoucherDialogInner({
 
             {!r2Configured && (
               <p className="rounded-xl border border-[var(--pending-border)] bg-[var(--pending-bg)] px-3 py-2 text-[11px] text-[var(--pending-text)]">
-                Cloudflare R2 persistent storage is not configured yet. Images attached here are embedded in your PDF export now, but are <strong>not saved permanently</strong>.
+                Private document storage is not configured yet. Images attached here are embedded in your PDF export now, but are <strong>not saved permanently</strong>.
               </p>
             )}
 

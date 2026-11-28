@@ -1,6 +1,11 @@
 "use client";
 
-import { saveDocumentMetadataAction } from "@/lib/actions/business-actions";
+import {
+  R2_DIRECT_SERVER_UPLOAD_MAX_BYTES,
+  R2_MAX_FILE_BYTES,
+  validateUploadFileMetadata,
+} from "@/lib/r2/storage-validation";
+import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import type { DocumentCategory } from "@/types/workspace";
 
 export async function uploadDocumentToR2Client({
@@ -11,6 +16,7 @@ export async function uploadDocumentToR2Client({
   personId = null,
   transactionId = null,
   projectId = null,
+  onProgress,
 }: {
   workspaceId: string;
   category: DocumentCategory;
@@ -19,17 +25,72 @@ export async function uploadDocumentToR2Client({
   personId?: string | null;
   transactionId?: string | null;
   projectId?: string | null;
-}): Promise<{ ok: boolean; documentId?: string; error?: string }> {
+  onProgress?: (label: string) => void;
+}): Promise<{ ok: boolean; documentId?: string; fileName?: string; mimeType?: string; error?: string }> {
+  const effectiveMime = file.type || "application/octet-stream";
+  const preCheck = validateUploadFileMetadata({
+    fileName: file.name,
+    mimeType: effectiveMime,
+    fileSizeBytes: file.size,
+  });
+
+  if (!preCheck.ok || !preCheck.normalizedMimeType || !preCheck.sanitizedFileName) {
+    return {
+      ok: false,
+      error: preCheck.error ?? "Unsupported file type or size.",
+    };
+  }
+
+  if (file.size > R2_MAX_FILE_BYTES) {
+    return { ok: false, error: "File exceeds maximum 15 MB limit." };
+  }
+
   try {
+    // Files up to 4 MB upload directly through our Next.js server (/api/documents/upload)
+    // with full-buffer magic-byte verification and no CORS configuration needed.
+    if (file.size <= R2_DIRECT_SERVER_UPLOAD_MAX_BYTES) {
+      onProgress?.(`Uploading ${preCheck.sanitizedFileName}...`);
+      const formData = new FormData();
+      formData.set("file", file);
+      formData.set("workspaceId", workspaceId);
+      formData.set("category", category);
+      formData.set("title", title.trim() || preCheck.sanitizedFileName);
+      if (personId) formData.set("personId", personId);
+      if (transactionId) formData.set("transactionId", transactionId);
+      if (projectId) formData.set("projectId", projectId);
+
+      const uploadRes = await fetch("/api/documents/upload", {
+        method: "POST",
+        body: formData,
+      });
+
+      const uploadData = await uploadRes.json().catch(() => ({}));
+      if (!uploadRes.ok || !uploadData.documentId) {
+        return {
+          ok: false,
+          error: uploadData.error ?? "Unable to upload document to private storage.",
+        };
+      }
+
+      return {
+        ok: true,
+        documentId: uploadData.documentId,
+        fileName: uploadData.fileName ?? preCheck.sanitizedFileName,
+        mimeType: uploadData.mimeType ?? preCheck.normalizedMimeType,
+      };
+    }
+
+    // Larger files (4 MB - 15 MB): signed upload URL -> direct upload -> server verification
+    onProgress?.("Preparing secure signed upload...");
     const intentRes = await fetch("/api/documents/upload-url", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         workspaceId,
         category,
-        title: title.trim() || file.name,
+        title: title.trim() || preCheck.sanitizedFileName,
         fileName: file.name,
-        mimeType: file.type || "application/octet-stream",
+        mimeType: preCheck.normalizedMimeType,
         fileSizeBytes: file.size,
         personId,
         transactionId,
@@ -37,52 +98,88 @@ export async function uploadDocumentToR2Client({
       }),
     });
 
-    const intentData = await intentRes.json();
-    if (!intentRes.ok || !intentData.uploadUrl || !intentData.objectKey) {
+    const intentData = await intentRes.json().catch(() => ({}));
+    if (!intentRes.ok || !intentData.uploadUrl || !intentData.uploadToken) {
       return {
         ok: false,
         error: intentData.error ?? "Unable to prepare document upload.",
       };
     }
 
-    const putRes = await fetch(intentData.uploadUrl, {
-      method: "PUT",
-      headers: {
-        "Content-Type": file.type || "application/octet-stream",
-      },
-      body: file,
+    onProgress?.(`Uploading ${preCheck.sanitizedFileName}...`);
+
+    if (intentData.uploadMode === "supabase_signed_upload") {
+      if (
+        !intentData.bucketId ||
+        !intentData.objectPath ||
+        !intentData.signedToken
+      ) {
+        return {
+          ok: false,
+          error: "Incomplete Supabase signed upload details returned by server.",
+        };
+      }
+      const supabase = createSupabaseBrowserClient();
+      const { error: signedUpErr } = await supabase.storage
+        .from(intentData.bucketId)
+        .uploadToSignedUrl(intentData.objectPath, intentData.signedToken, file, {
+          contentType: intentData.mimeType ?? preCheck.normalizedMimeType,
+          cacheControl: "0",
+        });
+
+      if (signedUpErr) {
+        return {
+          ok: false,
+          error:
+            signedUpErr.message ||
+            "Private Supabase Storage rejected the signed upload.",
+        };
+      }
+    } else {
+      const putRes = await fetch(intentData.uploadUrl, {
+        method: "PUT",
+        headers: {
+          "Content-Type": intentData.mimeType ?? preCheck.normalizedMimeType,
+        },
+        body: file,
+      });
+
+      if (!putRes.ok) {
+        return {
+          ok: false,
+          error: "Private storage bucket rejected the uploaded file.",
+        };
+      }
+    }
+
+    onProgress?.("Verifying signature & saving metadata...");
+    const completeRes = await fetch("/api/documents/complete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        uploadToken: intentData.uploadToken,
+      }),
     });
 
-    if (!putRes.ok) {
+    const completeData = await completeRes.json().catch(() => ({}));
+    if (!completeRes.ok || !completeData.documentId) {
       return {
         ok: false,
-        error: "Storage bucket rejected the uploaded file.",
+        error:
+          completeData.error ??
+          "File uploaded but failed server verification and metadata saving.",
       };
     }
 
-    const metaRes = await saveDocumentMetadataAction({
-      workspaceId,
-      category,
-      title: title.trim() || file.name,
-      fileName: file.name,
-      mimeType: file.type || "application/octet-stream",
-      fileSizeBytes: file.size,
-      r2ObjectKey: intentData.objectKey,
-      personId,
-      transactionId,
-      projectId,
-    });
-
-    if (metaRes.status === "error") {
-      return {
-        ok: false,
-        error: metaRes.message ?? "File uploaded but failed to save metadata.",
-      };
-    }
-
-    return { ok: true, documentId: metaRes.data?.id };
+    return {
+      ok: true,
+      documentId: completeData.documentId,
+      fileName: completeData.fileName ?? preCheck.sanitizedFileName,
+      mimeType: completeData.mimeType ?? preCheck.normalizedMimeType,
+    };
   } catch {
-    return { ok: false, error: "Network error while uploading proof file." };
+    return { ok: false, error: "Network error while uploading file." };
   }
 }
 
+export const uploadDocumentToStorageClient = uploadDocumentToR2Client;

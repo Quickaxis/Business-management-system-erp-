@@ -18,9 +18,11 @@ async function AuthErrorBody({
   const message =
     reason === "not_configured"
       ? "Supabase environment variables are not configured yet."
-      : reason === "verification_failed"
-        ? "This email verification or reset link is invalid or has expired."
-        : "Authentication callback could not be completed. Please try signing in again.";
+      : reason === "account_suspended"
+        ? "Your account has been temporarily suspended by a Platform Administrator. Contact support to restore access."
+        : reason === "verification_failed"
+          ? "This email verification or reset link is invalid or has expired."
+          : "Authentication callback could not be completed. Please try signing in again.";
 
   return (
     <div className="space-y-4 text-center">

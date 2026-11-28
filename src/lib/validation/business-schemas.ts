@@ -316,10 +316,15 @@ export const documentMetadataCreateSchema = documentUploadRequestSchema.extend({
   r2ObjectKey: z
     .string()
     .trim()
-    .min(8, "Invalid storage key.")
+    .min(16, "Invalid storage key.")
     .max(500)
     .refine(
-      (k) => !k.includes(".."),
+      (k) =>
+        !k.startsWith("/") &&
+        !k.includes("\\") &&
+        !k.includes("..") &&
+        !k.includes("//") &&
+        !/[\u0000-\u001f\u007f]/.test(k),
       "Storage key contains invalid path segments.",
     ),
 });
@@ -632,6 +637,48 @@ export const approvalDecisionSchema = z
       path: ["comment"],
     },
   );
+
+export const platformWorkspaceStatusSchema = z.object({
+  workspaceId: z.string().uuid("Invalid workspace ID."),
+  nextStatus: z.enum(["active", "suspended"]),
+  reason: z
+    .string()
+    .trim()
+    .min(3, "Provide a clear reason (at least 3 characters).")
+    .max(500, "Reason is too long."),
+});
+
+export const platformUserStatusSchema = z.object({
+  userId: z.string().uuid("Invalid user ID."),
+  nextStatus: z.enum(["active", "suspended"]),
+  reason: z
+    .string()
+    .trim()
+    .min(3, "Provide a clear reason (at least 3 characters).")
+    .max(500, "Reason is too long."),
+});
+
+export const platformAdminGrantSchema = z.object({
+  email: z
+    .string()
+    .trim()
+    .email("Enter a valid registered user email address.")
+    .max(255),
+  reason: z
+    .string()
+    .trim()
+    .min(3, "Provide a justification reason (at least 3 characters).")
+    .max(500, "Reason is too long."),
+});
+
+export const platformAdminRevokeSchema = z.object({
+  userId: z.string().uuid("Invalid administrator user ID."),
+  reason: z
+    .string()
+    .trim()
+    .min(3, "Provide a clear revocation reason (at least 3 characters).")
+    .max(500, "Reason is too long."),
+});
 
 
 

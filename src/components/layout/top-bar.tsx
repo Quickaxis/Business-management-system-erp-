@@ -14,6 +14,7 @@ import {
   Plus,
   Search,
   Settings,
+  ShieldCheck,
   User,
 } from "lucide-react";
 import { WorkspaceSwitcher } from "@/components/layout/workspace-switcher";
@@ -71,6 +72,7 @@ export function TopBar() {
     setIsSearchOpen,
     setActiveWorkspaceId,
     activeWorkspace,
+    isPlatformSuperAdmin,
   } = useWorkspace();
 
   const personalWorkspace = workspaces.find((w) => w.kind === "personal");
@@ -420,6 +422,14 @@ export function TopBar() {
                 Settings
               </Link>
             </DropdownMenuItem>
+            {isPlatformSuperAdmin && (
+              <DropdownMenuItem asChild>
+                <Link href="/super-admin">
+                  <ShieldCheck className="h-4 w-4 text-amber-600" />
+                  Platform Control
+                </Link>
+              </DropdownMenuItem>
+            )}
             <DropdownMenuSeparator />
             <form action={signOutAction} onSubmit={() => clearAllModuleCache()}>
               <button

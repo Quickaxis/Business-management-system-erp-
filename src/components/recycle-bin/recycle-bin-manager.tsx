@@ -755,7 +755,7 @@ export function RecycleBinManager({
             <DialogDescription>
               This action is irreversible and removes the record permanently from the database
               {confirmPurgeItem?.entityType === "document_metadata"
-                ? " and Cloudflare R2 file storage"
+                ? " and private file storage"
                 : ""}
               . An audit trail event will still be preserved.
             </DialogDescription>

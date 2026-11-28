@@ -1,18 +1,27 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
-import { createR2PresignedUrl, isR2Configured } from "@/lib/r2/client";
+import { classifyR2Error, resolveDownloadHeaders } from "@/lib/r2/client";
+import {
+  createStorageSignedDownloadUrl,
+  fetchAuthorizedDocumentForRead,
+  headStorageObject,
+  isProviderAvailable,
+} from "@/lib/storage/service";
 import { createSupabaseActionClient } from "@/lib/supabase/action";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 
+const PRIVATE_NO_STORE = { "Cache-Control": "private, no-store, max-age=0" };
+
 const downloadSchema = z.object({
   documentId: z.string().uuid(),
+  disposition: z.enum(["attachment", "inline"]).optional(),
 });
 
 export async function POST(request: NextRequest) {
-  if (!isSupabaseConfigured() || !isR2Configured()) {
+  if (!isSupabaseConfigured()) {
     return NextResponse.json(
       { error: "Document storage is not configured." },
-      { status: 503 },
+      { status: 503, headers: PRIVATE_NO_STORE },
     );
   }
 
@@ -23,66 +32,106 @@ export async function POST(request: NextRequest) {
   } = await supabase.auth.getUser();
 
   if (authError || !user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return NextResponse.json(
+      { error: "Unauthorized" },
+      { status: 401, headers: PRIVATE_NO_STORE },
+    );
   }
 
   let body: unknown;
   try {
     body = await request.json();
   } catch {
-    return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
+    return NextResponse.json(
+      { error: "Invalid JSON payload." },
+      { status: 400, headers: PRIVATE_NO_STORE },
+    );
   }
 
   const parsed = downloadSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: "Invalid document ID." }, { status: 400 });
-  }
-
-  // RLS guarantees only authorized workspace members can read document metadata
-  let { data: doc, error } = await supabase
-    .from("document_metadata")
-    .select("id, workspace_id, r2_object_key, file_name")
-    .eq("id", parsed.data.documentId)
-    .is("deleted_at", null)
-    .maybeSingle();
-
-  if (
-    error &&
-    (error.code === "42703" ||
-      error.code === "PGRST204" ||
-      /could not find the .+ column/i.test(error.message ?? ""))
-  ) {
-    ({ data: doc, error } = await supabase
-      .from("document_metadata")
-      .select("id, workspace_id, r2_object_key, file_name")
-      .eq("id", parsed.data.documentId)
-      .maybeSingle());
-  }
-
-  if (error || !doc) {
-    return NextResponse.json({ error: "Document not found." }, { status: 404 });
-  }
-
-  if (
-    !doc.r2_object_key.startsWith(`workspaces/${doc.workspace_id}/`) ||
-    doc.r2_object_key.includes("..")
-  ) {
     return NextResponse.json(
-      { error: "Invalid document storage key." },
-      { status: 403 },
+      { error: "Invalid document ID." },
+      { status: 400, headers: PRIVATE_NO_STORE },
     );
   }
 
-  const downloadUrl = createR2PresignedUrl({
-    method: "GET",
-    objectKey: doc.r2_object_key,
-    expiresSeconds: 60,
+  const docRes = await fetchAuthorizedDocumentForRead(
+    supabase,
+    user.id,
+    parsed.data.documentId,
+  );
+  if (!docRes.ok) {
+    return NextResponse.json(
+      { error: docRes.error },
+      { status: docRes.status, headers: PRIVATE_NO_STORE },
+    );
+  }
+
+  if (!isProviderAvailable(docRes.document.storageProvider)) {
+    return NextResponse.json(
+      {
+        error:
+          docRes.document.storageProvider === "r2"
+            ? "This legacy document uses Cloudflare R2, which is not currently configured on the server."
+            : "Supabase Storage is not configured.",
+      },
+      { status: 503, headers: PRIVATE_NO_STORE },
+    );
+  }
+
+  const headRes = await headStorageObject(
+    supabase,
+    docRes.document.storageProvider,
+    docRes.document.objectKey,
+  );
+  if (!headRes.ok) {
+    return NextResponse.json(
+      { error: headRes.error, code: headRes.code },
+      { status: headRes.httpStatus, headers: PRIVATE_NO_STORE },
+    );
+  }
+
+  const downloadMeta = resolveDownloadHeaders({
+    fileName: docRes.document.fileName,
+    mimeType: docRes.document.mimeType,
+    forceDownload: parsed.data.disposition !== "inline",
   });
 
-  return NextResponse.json({
-    downloadUrl,
-    fileName: doc.file_name,
-    expiresInSeconds: 60,
-  });
+  try {
+    const signedRes = await createStorageSignedDownloadUrl(supabase, {
+      provider: docRes.document.storageProvider,
+      objectKey: docRes.document.objectKey,
+      expiresSeconds: 60,
+      contentType: downloadMeta.contentType,
+      contentDisposition: downloadMeta.contentDisposition,
+      downloadFileName:
+        parsed.data.disposition !== "inline"
+          ? downloadMeta.safeFileName
+          : undefined,
+    });
+
+    if (!signedRes.ok) {
+      return NextResponse.json(
+        { error: signedRes.error, code: signedRes.code },
+        { status: signedRes.httpStatus, headers: PRIVATE_NO_STORE },
+      );
+    }
+
+    return NextResponse.json(
+      {
+        downloadUrl: signedRes.signedUrl,
+        fileName: downloadMeta.safeFileName,
+        contentUrl: `/api/documents/${docRes.document.id}/content?download=1`,
+        expiresInSeconds: 60,
+      },
+      { headers: PRIVATE_NO_STORE },
+    );
+  } catch (err) {
+    const classified = classifyR2Error(err);
+    return NextResponse.json(
+      { error: classified.userMessage, code: classified.code },
+      { status: classified.httpStatus, headers: PRIVATE_NO_STORE },
+    );
+  }
 }
-

@@ -1,26 +1,35 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
-import { createR2PresignedUrl, isR2Configured } from "@/lib/r2/client";
+import { resolveDownloadHeaders } from "@/lib/r2/client";
+import {
+  fetchAuthorizedDocumentForRead,
+  getStorageObjectStream,
+  isProviderAvailable,
+} from "@/lib/storage/service";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 
+const PRIVATE_NO_STORE = { "Cache-Control": "private, no-store, max-age=0" };
 const uuidSchema = z.string().uuid();
 
 export async function GET(
-  _request: NextRequest,
+  request: NextRequest,
   context: { params: Promise<{ id: string }> },
 ) {
-  if (!isSupabaseConfigured() || !isR2Configured()) {
+  if (!isSupabaseConfigured()) {
     return NextResponse.json(
       { error: "Document storage is not configured." },
-      { status: 503 },
+      { status: 503, headers: PRIVATE_NO_STORE },
     );
   }
 
   const { id } = await context.params;
   const parsed = uuidSchema.safeParse(id);
   if (!parsed.success) {
-    return NextResponse.json({ error: "Invalid document ID." }, { status: 400 });
+    return NextResponse.json(
+      { error: "Invalid document ID." },
+      { status: 400, headers: PRIVATE_NO_STORE },
+    );
   }
 
   const supabase = await createSupabaseServerClient();
@@ -30,67 +39,70 @@ export async function GET(
   } = await supabase.auth.getUser();
 
   if (authError || !user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
-  // RLS guarantees only authorized workspace members can read this document metadata
-  let { data: doc, error } = await supabase
-    .from("document_metadata")
-    .select("id, workspace_id, r2_object_key, mime_type, file_name")
-    .eq("id", parsed.data)
-    .is("deleted_at", null)
-    .maybeSingle();
-
-  if (
-    error &&
-    (error.code === "42703" ||
-      error.code === "PGRST204" ||
-      /could not find the .+ column/i.test(error.message ?? ""))
-  ) {
-    ({ data: doc, error } = await supabase
-      .from("document_metadata")
-      .select("id, workspace_id, r2_object_key, mime_type, file_name")
-      .eq("id", parsed.data)
-      .maybeSingle());
-  }
-
-  if (error || !doc) {
-    return NextResponse.json({ error: "Document not found." }, { status: 404 });
-  }
-
-  if (
-    !doc.r2_object_key.startsWith(`workspaces/${doc.workspace_id}/`) ||
-    doc.r2_object_key.includes("..")
-  ) {
     return NextResponse.json(
-      { error: "Invalid document storage key." },
-      { status: 403 },
+      { error: "Unauthorized" },
+      { status: 401, headers: PRIVATE_NO_STORE },
     );
   }
 
-  const signedGetUrl = createR2PresignedUrl({
-    method: "GET",
-    objectKey: doc.r2_object_key,
-    expiresSeconds: 60,
+  const docRes = await fetchAuthorizedDocumentForRead(
+    supabase,
+    user.id,
+    parsed.data,
+  );
+  if (!docRes.ok) {
+    return NextResponse.json(
+      { error: docRes.error },
+      { status: docRes.status, headers: PRIVATE_NO_STORE },
+    );
+  }
+
+  if (!isProviderAvailable(docRes.document.storageProvider)) {
+    return NextResponse.json(
+      {
+        error:
+          docRes.document.storageProvider === "r2"
+            ? "Legacy Cloudflare R2 storage credentials are not configured on this server."
+            : "Supabase Storage is not configured.",
+      },
+      { status: 503, headers: PRIVATE_NO_STORE },
+    );
+  }
+
+  const streamRes = await getStorageObjectStream(
+    supabase,
+    docRes.document.storageProvider,
+    docRes.document.objectKey,
+  );
+  if (!streamRes.ok) {
+    return NextResponse.json(
+      { error: streamRes.error, code: streamRes.code },
+      { status: streamRes.httpStatus, headers: PRIVATE_NO_STORE },
+    );
+  }
+
+  const forceDownload = request.nextUrl.searchParams.get("download") === "1";
+  const headerInfo = resolveDownloadHeaders({
+    fileName: docRes.document.fileName,
+    mimeType: docRes.document.mimeType,
+    forceDownload,
   });
 
-  const upstream = await fetch(signedGetUrl, { cache: "no-store" });
-  if (!upstream.ok || !upstream.body) {
-    return NextResponse.json(
-      { error: "Unable to retrieve stored document bytes." },
-      { status: 502 },
-    );
-  }
+  const responseBody: BodyInit =
+    streamRes.stream instanceof Uint8Array
+      ? Buffer.from(streamRes.stream)
+      : streamRes.stream;
 
-  const safeFileName = doc.file_name.replace(/[^a-zA-Z0-9._-]/g, "_");
-  return new NextResponse(upstream.body, {
+  return new NextResponse(responseBody, {
     status: 200,
     headers: {
-      "Content-Type": doc.mime_type || "application/octet-stream",
-      "Content-Disposition": `inline; filename="${safeFileName}"`,
+      "Content-Type": headerInfo.contentType,
+      "Content-Disposition": headerInfo.contentDisposition,
+      ...(streamRes.contentLength !== null
+        ? { "Content-Length": String(streamRes.contentLength) }
+        : {}),
       "Cache-Control": "private, no-store, max-age=0",
       "X-Content-Type-Options": "nosniff",
     },
   });
 }
-

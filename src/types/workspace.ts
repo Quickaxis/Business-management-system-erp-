@@ -17,6 +17,7 @@ export interface Workspace {
   industryOrSubtitle: string;
   accentHex: string;
   currency: "INR";
+  status?: "active" | "suspended";
   ownerUserId?: string;
   createdAt?: string;
   updatedAt?: string;
@@ -356,6 +357,8 @@ export interface DocumentMetadataRecord {
   mimeType: string;
   fileSizeBytes: number;
   r2ObjectKey: string;
+  storageProvider?: "supabase" | "r2";
+  storageObjectKey?: string;
   personId: string | null;
   personName: string | null;
   transactionId: string | null;

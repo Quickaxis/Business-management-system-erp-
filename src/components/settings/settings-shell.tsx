@@ -58,8 +58,18 @@ function formatMemberSince(iso: string): string {
   }).format(d);
 }
 
+export interface TenantSafeR2HealthSummary {
+  providerLabel?: string;
+  configured: boolean;
+  status: string;
+  bucketReachable: boolean;
+  uploadDownloadAvailable: boolean;
+  lastVerifiedAt: string | null;
+}
+
 export function SettingsShell({
   r2Configured,
+  r2Status,
   initialTab = "profile",
   customCategoriesByWorkspace = {},
   voucherBrandingByWorkspace = {},
@@ -69,6 +79,7 @@ export function SettingsShell({
   approvalsSchemaPending = false,
 }: {
   r2Configured?: boolean;
+  r2Status?: TenantSafeR2HealthSummary;
   initialTab?: "profile" | "workspaces" | "categories" | "approvals" | "security";
   customCategoriesByWorkspace?: Record<string, WorkspaceCustomCategory[]>;
   voucherBrandingByWorkspace?: Record<string, WorkspaceVoucherBranding>;
@@ -317,8 +328,18 @@ export function SettingsShell({
                     agreements, and payment proofs.
                   </CardDescription>
                 </div>
-                <Badge variant={r2Configured ? "positive" : "warning"}>
-                  {r2Configured ? "Connected" : "Setup Required"}
+                <Badge
+                  variant={
+                    r2Status?.bucketReachable
+                      ? "positive"
+                      : "warning"
+                  }
+                >
+                  {r2Status?.bucketReachable
+                    ? "Connected"
+                    : r2Configured
+                      ? "Check Required"
+                      : "Setup Required"}
                 </Badge>
               </div>
             </CardHeader>
@@ -326,44 +347,66 @@ export function SettingsShell({
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)]/45 p-3">
                   <div className="text-[11px] font-medium text-[var(--muted-foreground)]">
-                    Storage Provider
+                    Active Provider &amp; Bucket
                   </div>
                   <div className="mt-1 font-semibold text-[var(--foreground)]">
-                    Cloudflare R2 Private Bucket
+                    {r2Status?.providerLabel ?? "Supabase Storage"} ·{" "}
+                    {!r2Configured
+                      ? "Not Configured"
+                      : r2Status?.bucketReachable
+                        ? "Private Bucket Verified"
+                        : r2Status?.status === "bucket_missing"
+                          ? "Bucket Migration Pending"
+                          : "Bucket Unreachable"}
                   </div>
                 </div>
                 <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)]/45 p-3">
                   <div className="text-[11px] font-medium text-[var(--muted-foreground)]">
-                    Access Model
+                    Upload / Download Availability
                   </div>
                   <div className="mt-1 font-semibold text-[var(--foreground)]">
-                    Presigned URLs · Workspace Isolated
+                    {r2Status?.uploadDownloadAvailable
+                      ? "Available (Private Proxy & Signed)"
+                      : "Unavailable"}
                   </div>
                 </div>
                 <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)]/45 p-3">
                   <div className="text-[11px] font-medium text-[var(--muted-foreground)]">
-                    Supported Uploads
+                    Last Verified Connection
                   </div>
                   <div className="mt-1 font-semibold text-[var(--foreground)]">
-                    PDF, Images & Audio (up to 15 MB)
+                    {r2Status?.lastVerifiedAt
+                      ? formatMemberSince(r2Status.lastVerifiedAt)
+                      : r2Configured
+                        ? "Verification pending"
+                        : "Not configured"}
                   </div>
                 </div>
               </div>
 
               <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)]/35 p-3.5 text-[var(--muted-foreground)] leading-relaxed">
-                {r2Configured ? (
+                {r2Status?.bucketReachable ? (
                   <span>
-                    Private object storage is connected and active across all
-                    workspaces. Uploads use short-lived server-signed URLs and
-                    remain isolated per company and Personal workspace.
+                    Private {r2Status.providerLabel ?? "Supabase Storage"} is
+                    connected and verified across workspaces. Uploads use
+                    server-side magic-byte inspection and remain strictly isolated
+                    per company and Personal workspace.
+                  </span>
+                ) : r2Configured ? (
+                  <span>
+                    {r2Status?.providerLabel ?? "Supabase Storage"} is selected on
+                    the server, but live bucket connectivity could not be
+                    verified yet (for example, pending database/storage migration
+                    deployment). Contact your platform administrator to verify the
+                    private bucket.
                   </span>
                 ) : (
                   <span>
                     Object storage credentials are managed on the server
-                    deployment by the platform administrator. Once Cloudflare R2
-                    credentials are added and the server is restarted, uploads in
-                    Documents and payment proof attachments activate
-                    automatically. Notes remain active immediately using PostgreSQL.
+                    deployment by the platform administrator. Once storage
+                    configuration is active, uploads in Documents and payment
+                    proof attachments activate automatically. Notes remain active
+                    immediately using PostgreSQL.
                   </span>
                 )}
               </div>

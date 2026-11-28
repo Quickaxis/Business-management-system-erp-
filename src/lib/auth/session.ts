@@ -3,6 +3,7 @@ import { cache } from "react";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
+import { isMissingColumnError } from "@/lib/data/query-error-utils";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import type { ProfileRow, WorkspaceRow } from "@/lib/supabase/types";
@@ -65,23 +66,58 @@ export const requireAuthenticatedAppContext = cache(
     const preferredWorkspaceId =
       cookieStore.get(WORKSPACE_COOKIE_NAME)?.value?.trim() || "all-companies";
 
-    const [{ data: profileData }, { data: workspaceRows }] = await Promise.all([
-      supabase
-        .from("profiles")
-        .select("id, full_name, avatar_url, created_at, updated_at")
-        .eq("id", user.id)
-        .maybeSingle<ProfileRow>(),
-      supabase
-        .from("workspaces")
-        .select(
-          "id, name, type, business_type, owner_user_id, created_at, updated_at",
-        )
-        .order("type", { ascending: true })
-        .order("created_at", { ascending: true })
-        .returns<WorkspaceRow[]>(),
-    ]);
+    const profileExt = await supabase
+      .from("profiles")
+      .select("id, full_name, avatar_url, account_status, created_at, updated_at")
+      .eq("id", user.id)
+      .maybeSingle<ProfileRow & { account_status?: string }>();
 
-    const mappedWorkspaces = (workspaceRows ?? []).map(mapWorkspaceRow);
+    const profileRes =
+      profileExt.error && isMissingColumnError(profileExt.error)
+        ? await supabase
+            .from("profiles")
+            .select("id, full_name, avatar_url, created_at, updated_at")
+            .eq("id", user.id)
+            .maybeSingle<ProfileRow & { account_status?: string }>()
+        : profileExt;
+
+    if (profileRes.data?.account_status === "suspended") {
+      redirect("/auth/error?reason=account_suspended");
+    }
+
+    const wsExt = await supabase
+      .from("workspaces")
+      .select(
+        "id, name, type, business_type, status, owner_user_id, created_at, updated_at",
+      )
+      .order("type", { ascending: true })
+      .order("created_at", { ascending: true })
+      .returns<(WorkspaceRow & { status?: string })[]>();
+
+    const wsRes =
+      wsExt.error && isMissingColumnError(wsExt.error)
+        ? await supabase
+            .from("workspaces")
+            .select(
+              "id, name, type, business_type, owner_user_id, created_at, updated_at",
+            )
+            .order("type", { ascending: true })
+            .order("created_at", { ascending: true })
+            .returns<(WorkspaceRow & { status?: string })[]>()
+        : wsExt;
+
+    const profileData = profileRes.data;
+    const workspaceRows = wsRes.data;
+
+    const mappedWorkspaces = (workspaceRows ?? []).map((row) => ({
+      ...mapWorkspaceRow(row),
+      status: (row.status === "suspended" ? "suspended" : "active") as
+        | "active"
+        | "suspended",
+    }));
+    const activeCompanyWorkspaces = mappedWorkspaces.filter(
+      (w) => w.kind === "company" && w.status !== "suspended",
+    );
     const companyWorkspaces = mappedWorkspaces.filter(
       (w) => w.kind === "company",
     );
@@ -119,8 +155,10 @@ export const requireAuthenticatedAppContext = cache(
 
     const scopedWorkspaceIds =
       activeWorkspace.kind === "consolidated"
-        ? companyWorkspaces.map((w) => w.id)
-        : [activeWorkspace.id];
+        ? activeCompanyWorkspaces.map((w) => w.id)
+        : activeWorkspace.status === "suspended"
+          ? []
+          : [activeWorkspace.id];
 
     const fullName =
       profileData?.full_name?.trim() ||

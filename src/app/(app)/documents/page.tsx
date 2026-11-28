@@ -7,7 +7,7 @@ import {
 } from "@/components/documents/documents-manager";
 import { requireAuthenticatedAppContext } from "@/lib/auth/session";
 import { getDocumentsAndNotes } from "@/lib/data/business-queries";
-import { isR2Configured } from "@/lib/r2/client";
+import { isStorageConfigured } from "@/lib/storage/service";
 
 export const metadata: Metadata = {
   title: "Documents & Notes",
@@ -23,6 +23,7 @@ async function DocumentsContent({
   const { workspaces, scopedWorkspaceIds } =
     await requireAuthenticatedAppContext();
   const res = await getDocumentsAndNotes(scopedWorkspaceIds, workspaces);
+  const storageReady = isStorageConfigured();
 
   return (
     <>
@@ -36,7 +37,7 @@ async function DocumentsContent({
         notes={res.data.notes}
         schemaPending={res.schemaPending}
         errorMessage={res.errorMessage}
-        r2Configured={isR2Configured()}
+        r2Configured={storageReady}
         initialTab={initialTab}
       />
     </>
@@ -50,7 +51,7 @@ export default function DocumentsPage({
 }) {
   return (
     <Suspense
-      fallback={<DocumentsCachedFallback r2Configured={isR2Configured()} />}
+      fallback={<DocumentsCachedFallback r2Configured={isStorageConfigured()} />}
     >
       <DocumentsContent searchParams={searchParams} />
     </Suspense>

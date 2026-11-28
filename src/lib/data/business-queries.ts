@@ -810,7 +810,13 @@ export async function getPersonDetail(
           fileName: d.file_name,
           mimeType: d.mime_type,
           fileSizeBytes: Number(d.file_size_bytes),
-          r2ObjectKey: d.r2_object_key,
+          r2ObjectKey: (d as { storage_object_key?: string }).storage_object_key ?? d.r2_object_key,
+          storageProvider:
+            (d as { storage_provider?: string }).storage_provider === "supabase"
+              ? "supabase"
+              : "r2",
+          storageObjectKey:
+            (d as { storage_object_key?: string }).storage_object_key ?? d.r2_object_key,
           personId: d.person_id,
           personName: personRow.full_name,
           transactionId: d.transaction_id,
@@ -1225,7 +1231,13 @@ export async function getTransactionDetail(
         fileName: d.file_name,
         mimeType: d.mime_type,
         fileSizeBytes: Number(d.file_size_bytes),
-        r2ObjectKey: d.r2_object_key,
+        r2ObjectKey: (d as { storage_object_key?: string }).storage_object_key ?? d.r2_object_key,
+        storageProvider:
+          (d as { storage_provider?: string }).storage_provider === "supabase"
+            ? "supabase"
+            : "r2",
+        storageObjectKey:
+          (d as { storage_object_key?: string }).storage_object_key ?? d.r2_object_key,
         personId: d.person_id,
         personName: person?.full_name ?? null,
         transactionId: d.transaction_id,
@@ -1617,9 +1629,7 @@ export async function getDocumentsAndNotes(
     runExcludingRecycled((activeOnly) => {
       let q = supabase
         .from("document_metadata")
-        .select(
-          "id, workspace_id, category, title, file_name, mime_type, file_size_bytes, r2_object_key, person_id, transaction_id, project_id, created_at, people(full_name)",
-        )
+        .select("*, people(full_name)")
         .in("workspace_id", scopedWorkspaceIds);
       if (activeOnly) q = q.is("deleted_at", null);
       return q.order("created_at", { ascending: false });
@@ -1656,7 +1666,13 @@ export async function getDocumentsAndNotes(
           fileName: d.file_name,
           mimeType: d.mime_type,
           fileSizeBytes: Number(d.file_size_bytes),
-          r2ObjectKey: d.r2_object_key,
+          r2ObjectKey: (d as { storage_object_key?: string }).storage_object_key ?? d.r2_object_key,
+          storageProvider:
+            (d as { storage_provider?: string }).storage_provider === "supabase"
+              ? "supabase"
+              : "r2",
+          storageObjectKey:
+            (d as { storage_object_key?: string }).storage_object_key ?? d.r2_object_key,
           personId: d.person_id,
           personName: person?.full_name ?? null,
           transactionId: d.transaction_id,

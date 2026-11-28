@@ -53,9 +53,9 @@ import { WorkspaceDestinationField } from "@/components/workspace/workspace-dest
 import { useWorkspace } from "@/context/workspace-context";
 import {
   createNoteAction,
-  saveDocumentMetadataAction,
   updateNoteAction,
 } from "@/lib/actions/business-actions";
+import { uploadDocumentToR2Client } from "@/lib/r2/upload-proof-client";
 import { invalidateModulesForDomain } from "@/lib/cache/module-data-cache";
 import { formatCurrency } from "@/lib/format";
 import {
@@ -511,76 +511,35 @@ export function DocumentsManager({
     setUploadProgressLabel("Preparing secure upload URL...");
 
     try {
-      const intentRes = await fetch("/api/documents/upload-url", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          workspaceId: docWorkspaceId,
-          category,
-          title,
-          fileName: selectedFile.name,
-          mimeType: selectedFile.type || "application/octet-stream",
-          fileSizeBytes: selectedFile.size,
-          personId: docPersonId || null,
-          transactionId: docTransactionId || null,
-          projectId: docProjectId || null,
-        }),
-      });
-
-      const intentData = await intentRes.json();
-      if (!intentRes.ok) {
-        setUploadErr(intentData.error ?? "Unable to prepare upload.");
-        setUploading(false);
-        setUploadProgressLabel(null);
-        return;
-      }
-
-      setUploadProgressLabel(`Uploading ${selectedFile.name}...`);
-      const putRes = await fetch(intentData.uploadUrl, {
-        method: "PUT",
-        headers: {
-          "Content-Type": selectedFile.type || "application/octet-stream",
-        },
-        body: selectedFile,
-      });
-
-      if (!putRes.ok) {
-        setUploadErr("Private file storage rejected the upload.");
-        setUploading(false);
-        setUploadProgressLabel(null);
-        return;
-      }
-
-      setUploadProgressLabel("Saving document metadata...");
-      const metaRes = await saveDocumentMetadataAction({
+      const uploadRes = await uploadDocumentToR2Client({
         workspaceId: docWorkspaceId,
         category,
         title,
-        fileName: selectedFile.name,
-        mimeType: selectedFile.type || "application/octet-stream",
-        fileSizeBytes: selectedFile.size,
-        r2ObjectKey: intentData.objectKey,
+        file: selectedFile,
         personId: docPersonId || null,
         transactionId: docTransactionId || null,
         projectId: docProjectId || null,
+        onProgress: (label) => setUploadProgressLabel(label),
       });
 
-      if (metaRes.status === "error") {
-        setUploadErr(metaRes.message ?? "Failed to record metadata.");
+      if (!uploadRes.ok || !uploadRes.documentId) {
+        setUploadErr(uploadRes.error ?? "Failed to upload document.");
       } else {
         setUploadMsg("File uploaded privately to document storage.");
         const targetWs = workspaces.find((w) => w.id === docWorkspaceId);
         setOptimisticDocs((prev) => [
           {
-            id: `temp-${Date.now()}`,
+            id: uploadRes.documentId!,
             workspaceId: docWorkspaceId,
             workspaceName: targetWs?.name ?? "Workspace",
             category,
-            title: title.trim() || selectedFile.name,
-            fileName: selectedFile.name,
-            mimeType: selectedFile.type || "application/octet-stream",
+            title: title.trim() || uploadRes.fileName || selectedFile.name,
+            fileName: uploadRes.fileName ?? selectedFile.name,
+            mimeType:
+              uploadRes.mimeType ??
+              (selectedFile.type || "application/octet-stream"),
             fileSizeBytes: selectedFile.size,
-            r2ObjectKey: intentData.objectKey,
+            r2ObjectKey: "",
             personId: docPersonId || null,
             personName:
               people.find((p) => p.id === docPersonId)?.fullName ?? null,
@@ -610,15 +569,11 @@ export function DocumentsManager({
   }
 
   async function handleDownload(docId: string) {
-    const res = await fetch("/api/documents/download-url", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ documentId: docId }),
-    });
-    const data = await res.json();
-    if (res.ok && data.downloadUrl) {
-      window.open(data.downloadUrl, "_blank", "noopener,noreferrer");
-    }
+    window.open(
+      `/api/documents/${encodeURIComponent(docId)}/content?download=1`,
+      "_blank",
+      "noopener,noreferrer",
+    );
   }
 
   return (

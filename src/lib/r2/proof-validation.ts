@@ -1,4 +1,6 @@
-export const VOUCHER_PROOF_MAX_BYTES = 15 * 1024 * 1024; // 15 MB
+import { R2_MAX_FILE_BYTES } from "./storage-validation.ts";
+
+export const VOUCHER_PROOF_MAX_BYTES = R2_MAX_FILE_BYTES; // 15 MB
 
 export const VOUCHER_PROOF_IMAGE_MIME_TYPES = new Set([
   "image/jpeg",

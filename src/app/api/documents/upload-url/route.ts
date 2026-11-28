@@ -1,32 +1,41 @@
 import crypto from "crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import {
-  createR2PresignedUrl,
-  getMissingR2EnvVars,
-  isR2Configured,
-  R2_ALLOWED_EXTENSIONS,
-  R2_ALLOWED_MIME_TYPES,
-  R2_MAX_FILE_BYTES,
+  buildWorkspaceObjectKey,
+  classifyR2Error,
+  validateUploadFileMetadata,
 } from "@/lib/r2/client";
+import {
+  createStorageSignedUpload,
+  evaluateStorageConfiguration,
+  isStorageConfigured,
+  signStorageUploadIntentToken,
+  verifyActiveUserAndWorkspaceForStorage,
+} from "@/lib/storage/service";
 import { createSupabaseActionClient } from "@/lib/supabase/action";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { documentUploadRequestSchema } from "@/lib/validation/business-schemas";
+
+const PRIVATE_NO_STORE = { "Cache-Control": "private, no-store, max-age=0" };
 
 export async function POST(request: NextRequest) {
   if (!isSupabaseConfigured()) {
     return NextResponse.json(
       { error: "Supabase is not configured." },
-      { status: 503 },
+      { status: 503, headers: PRIVATE_NO_STORE },
     );
   }
 
-  if (!isR2Configured()) {
+  if (!isStorageConfigured()) {
+    const cfg = evaluateStorageConfiguration(process.env);
     return NextResponse.json(
       {
-        error: "Cloudflare R2 storage credentials are not configured yet.",
-        missing: getMissingR2EnvVars(),
+        error:
+          cfg.configError ??
+          `${cfg.providerLabel} storage is not configured yet.`,
+        missing: cfg.missingEnvVars,
       },
-      { status: 503 },
+      { status: 503, headers: PRIVATE_NO_STORE },
     );
   }
 
@@ -37,73 +46,129 @@ export async function POST(request: NextRequest) {
   } = await supabase.auth.getUser();
 
   if (authError || !user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return NextResponse.json(
+      { error: "Unauthorized" },
+      { status: 401, headers: PRIVATE_NO_STORE },
+    );
   }
 
   let body: unknown;
   try {
     body = await request.json();
   } catch {
-    return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
+    return NextResponse.json(
+      { error: "Invalid JSON payload." },
+      { status: 400, headers: PRIVATE_NO_STORE },
+    );
   }
 
   const parsed = documentUploadRequestSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
       { error: parsed.error.issues[0]?.message ?? "Invalid upload request." },
-      { status: 400 },
+      { status: 400, headers: PRIVATE_NO_STORE },
     );
   }
 
-  const { workspaceId, category, fileName, mimeType, fileSizeBytes } =
-    parsed.data;
+  const {
+    workspaceId,
+    category,
+    title,
+    fileName,
+    mimeType,
+    fileSizeBytes,
+    personId,
+    transactionId,
+    projectId,
+  } = parsed.data;
 
-  if (fileSizeBytes > R2_MAX_FILE_BYTES) {
-    return NextResponse.json(
-      { error: "File exceeds maximum 15 MB limit." },
-      { status: 400 },
-    );
-  }
+  const fileValidation = validateUploadFileMetadata({
+    fileName,
+    mimeType,
+    fileSizeBytes,
+  });
 
-  const ext = fileName.split(".").pop()?.toLowerCase() ?? "";
   if (
-    !R2_ALLOWED_MIME_TYPES.has(mimeType.toLowerCase()) ||
-    !R2_ALLOWED_EXTENSIONS.has(ext)
+    !fileValidation.ok ||
+    !fileValidation.normalizedMimeType ||
+    !fileValidation.sanitizedFileName
   ) {
     return NextResponse.json(
-      { error: "Unsupported file type or extension." },
-      { status: 400 },
+      { error: fileValidation.error ?? "Unsupported file type or size." },
+      { status: 400, headers: PRIVATE_NO_STORE },
     );
   }
 
-  // Verify user membership in target workspace via RLS
-  const { data: ws } = await supabase
-    .from("workspaces")
-    .select("id")
-    .eq("id", workspaceId)
-    .maybeSingle();
-
-  if (!ws) {
+  const authCheck = await verifyActiveUserAndWorkspaceForStorage(
+    supabase,
+    user.id,
+    workspaceId,
+  );
+  if (!authCheck.ok) {
     return NextResponse.json(
-      { error: "Not authorized for the selected workspace." },
-      { status: 403 },
+      { error: authCheck.error },
+      { status: authCheck.status, headers: PRIVATE_NO_STORE },
     );
   }
 
-  const safeBaseName = fileName.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80);
-  const objectKey = `workspaces/${workspaceId}/${category}/${crypto.randomUUID()}-${safeBaseName}`;
-
-  const uploadUrl = createR2PresignedUrl({
-    method: "PUT",
-    objectKey,
-    expiresSeconds: 120,
-    contentType: mimeType,
+  const objectKey = buildWorkspaceObjectKey({
+    workspaceId,
+    category,
+    fileName: fileValidation.sanitizedFileName,
+    objectUuid: crypto.randomUUID(),
   });
 
-  return NextResponse.json({
-    uploadUrl,
-    objectKey,
-    expiresInSeconds: 120,
-  });
+  try {
+    const expiresSeconds = 120;
+    const intentRes = await createStorageSignedUpload(supabase, {
+      objectKey,
+      expiresSeconds,
+      contentType: fileValidation.normalizedMimeType,
+      contentLength: fileSizeBytes,
+    });
+
+    if (!intentRes.ok) {
+      return NextResponse.json(
+        { error: intentRes.error, code: intentRes.code },
+        { status: intentRes.httpStatus, headers: PRIVATE_NO_STORE },
+      );
+    }
+
+    const uploadToken = signStorageUploadIntentToken({
+      provider: intentRes.provider,
+      userId: user.id,
+      workspaceId,
+      objectKey,
+      category,
+      title,
+      fileName: fileValidation.sanitizedFileName,
+      mimeType: fileValidation.normalizedMimeType,
+      fileSizeBytes,
+      personId: personId ?? null,
+      transactionId: transactionId ?? null,
+      projectId: projectId ?? null,
+      exp: Date.now() + expiresSeconds * 1000 * 2,
+    });
+
+    return NextResponse.json(
+      {
+        provider: intentRes.provider,
+        uploadMode: intentRes.uploadMode,
+        uploadUrl: intentRes.uploadUrl,
+        signedToken: intentRes.signedToken ?? null,
+        objectPath: intentRes.objectPath ?? objectKey,
+        bucketId: intentRes.bucketId ?? null,
+        uploadToken,
+        mimeType: fileValidation.normalizedMimeType,
+        expiresInSeconds: expiresSeconds,
+      },
+      { headers: PRIVATE_NO_STORE },
+    );
+  } catch (err) {
+    const classified = classifyR2Error(err);
+    return NextResponse.json(
+      { error: classified.userMessage, code: classified.code },
+      { status: classified.httpStatus, headers: PRIVATE_NO_STORE },
+    );
+  }
 }
-

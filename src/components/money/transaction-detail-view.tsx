@@ -533,7 +533,7 @@ export function TransactionDetailView({
 
                 {!r2Configured && isMoneyOut && (
                   <p className="rounded-xl border border-[var(--pending-border)] bg-[var(--pending-bg)] px-2.5 py-2 text-[11px] leading-relaxed text-[var(--pending-text)]">
-                    Cloudflare R2 storage is not configured yet. To attach proof images onto Page 2 of an exported PDF right now, click{" "}
+                    Private document storage is not configured yet. To attach proof images onto Page 2 of an exported PDF right now, click{" "}
                     <strong>Generate Payment Voucher</strong>.
                   </p>
                 )}

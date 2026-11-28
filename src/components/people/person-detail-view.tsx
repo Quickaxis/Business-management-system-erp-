@@ -457,15 +457,11 @@ export function PersonDetailView({
   }
 
   async function handleDownloadDoc(docId: string) {
-    const res = await fetch("/api/documents/download-url", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ documentId: docId }),
-    });
-    const data = await res.json();
-    if (res.ok && data.downloadUrl) {
-      window.open(data.downloadUrl, "_blank", "noopener,noreferrer");
-    }
+    window.open(
+      `/api/documents/${encodeURIComponent(docId)}/content?download=1`,
+      "_blank",
+      "noopener,noreferrer",
+    );
   }
 
   async function handleUpdatePerson(e: React.FormEvent) {
