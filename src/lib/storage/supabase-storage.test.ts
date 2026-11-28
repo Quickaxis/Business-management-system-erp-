@@ -286,6 +286,20 @@ describe("Supabase Storage client operations, health verification, and error han
     });
     assert.deepEqual(del2, { ok: true, alreadyAbsent: true });
 
+    // Under user-session strict SELECT RLS without service_role, an empty remove() response
+    // must NOT silently report success so orphaned/aged objects get queued in r2_cleanup_queue
+    const hiddenFromUserSelect = await deleteSupabaseObjectWithClient({
+      storageClient: mockStorage,
+      bucketId: "business-erp-vault",
+      objectKey,
+      allowEmptyDataAsAbsent: false,
+    });
+    assert.equal(hiddenFromUserSelect.ok, false);
+    if (!hiddenFromUserSelect.ok) {
+      assert.equal(hiddenFromUserSelect.code, "AUTH_ERROR");
+      assert.equal(hiddenFromUserSelect.httpStatus, 403);
+    }
+
     const missingAfterDelete = await getSupabaseObjectStreamWithClient({
       storageClient: mockStorage,
       bucketId: "business-erp-vault",
@@ -351,6 +365,26 @@ describe("Migration 018 Supabase private bucket & RLS security invariants", () =
     assert.doesNotMatch(manualPolicySql, /on storage\.objects[\s\S]*for update/i);
     assert.match(manualPolicySql, /dm\.deleted_at is null/i);
     assert.match(manualPolicySql, /private\.is_workspace_owner/i);
+
+    // Regression: erp_vault_objects_select_authorized MUST NOT allow owners to arbitrarily SELECT
+    // orphaned/unrecorded objects indefinitely; must prefer owner_id over deprecated owner.
+    const selectPolicyMatch = manualPolicySql.match(
+      /create policy "erp_vault_objects_select_authorized"[\s\S]*?;/,
+    );
+    assert.ok(selectPolicyMatch, "erp_vault_objects_select_authorized policy must exist");
+    const selectPolicySql = selectPolicyMatch[0];
+    assert.doesNotMatch(selectPolicySql, /is_workspace_owner/i);
+    assert.match(selectPolicySql, /owner_id\s*=\s*auth\.uid\(\)::text/);
+    assert.match(selectPolicySql, /created_at\s*>\s*now\(\)\s*-\s*interval\s*'15 minutes'/i);
+    assert.doesNotMatch(manualPolicySql, /\bowner\s*=\s*auth\.uid\(\)/i);
+
+    // DELETE policy preserves workspace-owner cleanup while rejecting records still in document_metadata
+    const deletePolicyMatch = manualPolicySql.match(
+      /create policy "erp_vault_objects_delete_owner_or_rollback"[\s\S]*?;/,
+    );
+    assert.ok(deletePolicyMatch, "erp_vault_objects_delete_owner_or_rollback policy must exist");
+    assert.match(deletePolicyMatch[0], /private\.is_workspace_owner/);
+    assert.match(deletePolicyMatch[0], /owner_id\s*=\s*auth\.uid\(\)::text/);
   });
 });
 

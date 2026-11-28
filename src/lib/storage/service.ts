@@ -1,9 +1,11 @@
 import "server-only";
 import crypto from "crypto";
+import { createClient } from "@supabase/supabase-js";
 import {
   isMissingColumnError,
   isMissingRelationOrFunctionError,
 } from "@/lib/data/query-error-utils";
+import { getSupabasePublicConfig } from "@/lib/supabase/config";
 import {
   createR2PresignedUrl,
   deleteR2Object,
@@ -758,10 +760,26 @@ export async function deleteStorageObject(
   }
 
   const bucketId = resolveSupabaseStorageBucket(process.env);
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  const publicCfg = getSupabasePublicConfig();
+
+  if (serviceRoleKey && publicCfg) {
+    const adminClient = createClient(publicCfg.url, serviceRoleKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    return deleteSupabaseObjectWithClient({
+      storageClient: adminClient.storage as unknown as SupabaseStorageClientLike,
+      bucketId,
+      objectKey,
+      allowEmptyDataAsAbsent: true,
+    });
+  }
+
   return deleteSupabaseObjectWithClient({
     storageClient: asSupabaseStorageClient(supabase),
     bucketId,
     objectKey,
+    allowEmptyDataAsAbsent: false,
   });
 }
 

@@ -37,7 +37,6 @@ create policy "erp_vault_objects_insert_member"
   with check (
     bucket_id = 'business-erp-vault'
     and private.is_active_storage_workspace(private.extract_storage_workspace_id(name))
-    and (owner is null or owner = auth.uid())
     and (owner_id is null or owner_id = auth.uid()::text)
   );
 
@@ -50,7 +49,7 @@ create policy "erp_vault_objects_select_authorized"
     bucket_id = 'business-erp-vault'
     and private.is_active_storage_workspace(private.extract_storage_workspace_id(name))
     and (
-      -- Active non-recycled document metadata belonging to this exact workspace
+      -- 1. Active non-deleted document metadata belonging to this exact workspace
       exists (
         select 1
         from public.document_metadata dm
@@ -59,20 +58,14 @@ create policy "erp_vault_objects_select_authorized"
           and dm.workspace_id = private.extract_storage_workspace_id(name)
           and dm.deleted_at is null
       )
-      -- Or unrecorded upload during pre-metadata signature inspection by the uploader,
-      -- or permanent-delete cleanup by the workspace owner immediately after DB deletion.
+      -- 2. Unrecorded upload during pre-metadata signature inspection by the uploader (15-min window only)
       or (
-        not exists (
+        owner_id = auth.uid()::text
+        and created_at > now() - interval '15 minutes'
+        and not exists (
           select 1
           from public.document_metadata dm_any
           where coalesce(dm_any.storage_object_key, dm_any.r2_object_key) = name
-        )
-        and (
-          (
-            (owner = auth.uid() or owner_id = auth.uid()::text)
-            and created_at > now() - interval '15 minutes'
-          )
-          or private.is_workspace_owner(private.extract_storage_workspace_id(name))
         )
       )
     )
@@ -94,9 +87,8 @@ create policy "erp_vault_objects_delete_owner_or_rollback"
     and (
       private.is_workspace_owner(private.extract_storage_workspace_id(name))
       or (
-        (owner = auth.uid() or owner_id = auth.uid()::text)
+        owner_id = auth.uid()::text
         and created_at > now() - interval '15 minutes'
       )
     )
   );
-

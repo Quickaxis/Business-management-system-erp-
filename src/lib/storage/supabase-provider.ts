@@ -511,10 +511,12 @@ export async function deleteSupabaseObjectWithClient({
   storageClient,
   bucketId,
   objectKey,
+  allowEmptyDataAsAbsent = true,
 }: {
   storageClient: SupabaseStorageClientLike;
   bucketId: string;
   objectKey: string;
+  allowEmptyDataAsAbsent?: boolean;
 }): Promise<
   | { ok: true; alreadyAbsent: boolean }
   | { ok: false; code: R2ErrorCode; error: string; httpStatus: number }
@@ -537,6 +539,15 @@ export async function deleteSupabaseObjectWithClient({
     }
 
     const removedCount = Array.isArray(data) ? data.length : 0;
+    if (removedCount === 0 && !allowEmptyDataAsAbsent) {
+      return {
+        ok: false,
+        code: "AUTH_ERROR",
+        error:
+          "Storage object removal could not be confirmed under user-session RLS (requires SUPABASE_SERVICE_ROLE_KEY for aged or teammate-uploaded cleanup); queued for retry.",
+        httpStatus: 403,
+      };
+    }
     return { ok: true, alreadyAbsent: removedCount === 0 };
   } catch (err) {
     const classified = classifySupabaseStorageError(err);
