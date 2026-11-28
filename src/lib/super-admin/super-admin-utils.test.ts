@@ -3,9 +3,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import {
+  createRedactedPlatformSystemHealthSnapshot,
   evaluatePlatformAdminRevocation,
   evaluatePlatformSuperAdminAccess,
   evaluatePlatformUserStatusChange,
+  executeAuthorizedPlatformHealthCheck,
   PLATFORM_AUDIT_ACTION_LABELS,
   sanitizePlatformAuditMetadata,
 } from "./super-admin-utils.ts";
@@ -242,5 +244,112 @@ describe("Platform Administrator lifecycle, last-admin protection & audit trail"
 
     assert.match(healthRoute, /requirePlatformSuperAdminMutation\("api"\)/);
     assert.match(healthRoute, /auth\.status/);
+  });
+});
+
+describe("P1 System Health Authorization Order & Recurring Backlog Accuracy", () => {
+  it("does not invoke storage or DB health probes when caller is unauthorized", async () => {
+    let probeInvoked = false;
+    const result = await executeAuthorizedPlatformHealthCheck({
+      authorize: async () => ({
+        authorized: false,
+        schemaPending: false,
+        reason: "Platform Super Admin access required.",
+      }),
+      loadAuthorizedSnapshot: async () => {
+        probeInvoked = true;
+        throw new Error("Should never execute for unauthorized caller");
+      },
+    });
+
+    assert.equal(probeInvoked, false);
+    assert.equal(result.schemaPending, false);
+    assert.equal(result.errorMessage, "Platform Super Admin access required.");
+    assert.equal(result.health.dbConnected, false);
+    assert.equal(result.health.storageConfigured, false);
+    assert.equal(result.health.storageBucketId, null);
+    assert.equal(result.health.cronSecretConfigured, false);
+    assert.equal(result.health.serviceRoleConfigured, false);
+    assert.equal(result.health.nodeVersion, "");
+  });
+
+  it("fails closed without invoking storage probes when authorization throws", async () => {
+    let probeInvoked = false;
+    const result = await executeAuthorizedPlatformHealthCheck({
+      authorize: async () => {
+        throw new Error("DB connection error");
+      },
+      loadAuthorizedSnapshot: async () => {
+        probeInvoked = true;
+        return {
+          schemaPending: false,
+          health: createRedactedPlatformSystemHealthSnapshot(),
+        };
+      },
+    });
+
+    assert.equal(probeInvoked, false);
+    assert.equal(result.errorMessage, "Platform authorization verification failed.");
+    assert.equal(result.health.storageConfigured, false);
+    assert.equal(result.health.dbConnected, false);
+  });
+
+  it("executes storage & DB health snapshot when caller is authorized Super Admin", async () => {
+    let probeInvoked = false;
+    const result = await executeAuthorizedPlatformHealthCheck({
+      authorize: async () => ({
+        authorized: true,
+        schemaPending: false,
+      }),
+      loadAuthorizedSnapshot: async () => {
+        probeInvoked = true;
+        return {
+          schemaPending: false,
+          health: {
+            ...createRedactedPlatformSystemHealthSnapshot("2026-11-28T17:40:00.000Z"),
+            dbConnected: true,
+            storageConfigured: true,
+            storageBucketId: "business-erp-vault",
+            recurringDueBacklog: 3,
+          },
+        };
+      },
+    });
+
+    assert.equal(probeInvoked, true);
+    assert.equal(result.health.dbConnected, true);
+    assert.equal(result.health.storageConfigured, true);
+    assert.equal(result.health.storageBucketId, "business-erp-vault");
+    assert.equal(result.health.recurringDueBacklog, 3);
+  });
+
+  it("verifies super-admin-queries.ts gates health checks through executeAuthorizedPlatformHealthCheck", () => {
+    const queriesSrc = fs.readFileSync(
+      path.resolve("src/lib/data/super-admin-queries.ts"),
+      "utf8",
+    );
+    assert.match(queriesSrc, /executeAuthorizedPlatformHealthCheck/);
+    const authIdx = queriesSrc.indexOf("return executeAuthorizedPlatformHealthCheck(");
+    const verifyIdx = queriesSrc.indexOf("verifyActiveStorageHealth(");
+    assert.ok(authIdx !== -1 && verifyIdx !== -1 && authIdx < verifyIdx);
+  });
+
+  it("verifies migration 20261128175333 excludes suspended workspaces from recurring_due_backlog", () => {
+    const sqlPath = path.resolve(
+      "supabase/migrations/20261128175333_exclude_suspended_workspaces_from_health_backlog.sql",
+    );
+    const sql = fs.readFileSync(sqlPath, "utf8");
+
+    assert.match(sql, /create or replace function public\.platform_get_system_health\(\)/i);
+    assert.match(sql, /returns jsonb/i);
+    assert.match(sql, /security definer/i);
+    assert.match(sql, /set search_path = ''/i);
+    assert.match(sql, /join public\.workspaces w on w\.id = rs\.workspace_id/i);
+    assert.match(sql, /rs\.status = 'active'/i);
+    assert.match(sql, /rs\.execution_mode = 'auto'/i);
+    assert.match(sql, /rs\.next_run_date <= \(now\(\) at time zone 'Asia\/Kolkata'\)::date/i);
+    assert.match(sql, /w\.status = 'active'/i);
+    assert.match(sql, /revoke all on function public\.platform_get_system_health\(\) from public, anon;/i);
+    assert.match(sql, /grant execute on function public\.platform_get_system_health\(\) to authenticated;/i);
   });
 });

@@ -292,3 +292,90 @@ export const PLATFORM_AUDIT_ACTION_LABELS: Record<string, string> = {
   "user.reactivated": "Reactivated User Account",
 };
 
+/**
+ * Returns a redacted, fail-closed health snapshot containing zero storage,
+ * environment, or runtime details for unauthorized callers.
+ */
+export function createRedactedPlatformSystemHealthSnapshot(
+  checkedAt = new Date().toISOString(),
+): PlatformSystemHealthSnapshot {
+  return {
+    dbConnected: false,
+    dbLatencyMs: null,
+    pgVersion: null,
+    dbSizeBytes: null,
+    latestMigration: null,
+    appliedMigrationsCount: null,
+    recurringDueBacklog: null,
+    recurringLastRunAt: null,
+    unreadNotificationsBacklog: null,
+    pendingApprovalsBacklog: null,
+    platformAuditEventsCount: 0,
+    storageProvider: "supabase",
+    storageProviderLabel: "Restricted",
+    storageBucketId: null,
+    storageConfigured: false,
+    storageStatus: "not_configured",
+    storageBucketReachable: false,
+    storageUploadDownloadAvailable: false,
+    storageLatencyMs: null,
+    storageLastVerifiedAt: null,
+    storageErrorMessage: null,
+    storageMissingEnvVars: [],
+    storagePendingCleanupsCount: null,
+    cronSecretConfigured: false,
+    serviceRoleConfigured: false,
+    siteUrlConfigured: false,
+    nodeVersion: "",
+    uptimeSeconds: 0,
+    checkedAt,
+  };
+}
+
+export interface PlatformHealthAuthCheckResult {
+  authorized: boolean;
+  schemaPending: boolean;
+  reason?: string;
+}
+
+/**
+ * Enforces fail-closed Platform Super Admin authorization BEFORE invoking any
+ * storage health probe or database telemetry query.
+ */
+export async function executeAuthorizedPlatformHealthCheck({
+  authorize,
+  loadAuthorizedSnapshot,
+}: {
+  authorize: () => Promise<PlatformHealthAuthCheckResult>;
+  loadAuthorizedSnapshot: () => Promise<{
+    health: PlatformSystemHealthSnapshot;
+    schemaPending: boolean;
+    errorMessage?: string;
+  }>;
+}): Promise<{
+  health: PlatformSystemHealthSnapshot;
+  schemaPending: boolean;
+  errorMessage?: string;
+}> {
+  let authCtx: PlatformHealthAuthCheckResult;
+  try {
+    authCtx = await authorize();
+  } catch {
+    return {
+      schemaPending: false,
+      errorMessage: "Platform authorization verification failed.",
+      health: createRedactedPlatformSystemHealthSnapshot(),
+    };
+  }
+
+  if (!authCtx.authorized) {
+    return {
+      schemaPending: authCtx.schemaPending,
+      errorMessage: authCtx.reason ?? "Platform Super Admin access required.",
+      health: createRedactedPlatformSystemHealthSnapshot(),
+    };
+  }
+
+  return loadAuthorizedSnapshot();
+}
+

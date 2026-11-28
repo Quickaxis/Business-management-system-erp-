@@ -4,6 +4,8 @@ import { isMissingRelationOrFunctionError } from "@/lib/data/query-error-utils";
 import { verifyActiveStorageHealth } from "@/lib/storage/service";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import {
+  createRedactedPlatformSystemHealthSnapshot,
+  executeAuthorizedPlatformHealthCheck,
   sanitizePlatformAuditMetadata,
   type PlatformAdminRecord,
   type PlatformAuditLogRecord,
@@ -48,29 +50,53 @@ export async function getPlatformSystemHealthSnapshot(options?: {
   schemaPending: boolean;
   errorMessage?: string;
 }> {
-  const ctx = await requirePlatformSuperAdminPageContext();
-  const supabase = await createSupabaseServerClient();
-  const storageHealth = await verifyActiveStorageHealth({
-    forceRefresh: options?.forceR2Refresh,
-    supabase,
-  });
+  return executeAuthorizedPlatformHealthCheck({
+    authorize: () => requirePlatformSuperAdminPageContext(),
+    loadAuthorizedSnapshot: async () => {
+      const supabase = await createSupabaseServerClient();
+      const storageHealth = await verifyActiveStorageHealth({
+        forceRefresh: options?.forceR2Refresh,
+        supabase,
+      });
 
-  if (!ctx.authorized) {
-    return {
-      schemaPending: ctx.schemaPending,
-      errorMessage: ctx.reason,
-      health: {
-        dbConnected: false,
-        dbLatencyMs: null,
-        pgVersion: null,
-        dbSizeBytes: null,
-        latestMigration: null,
-        appliedMigrationsCount: null,
-        recurringDueBacklog: null,
-        recurringLastRunAt: null,
-        unreadNotificationsBacklog: null,
-        pendingApprovalsBacklog: null,
-        platformAuditEventsCount: 0,
+      const started = Date.now();
+      const [{ data, error }, storageMetricsRes] = await Promise.all([
+        supabase.rpc("platform_get_system_health"),
+        supabase.rpc("platform_get_storage_cleanup_metrics"),
+      ]);
+      const elapsedMs = Date.now() - started;
+
+      let storagePendingCleanupsCount: number | null =
+        !storageMetricsRes.error &&
+        storageMetricsRes.data &&
+        typeof storageMetricsRes.data === "object"
+          ? Number(
+              (storageMetricsRes.data as { pending_count?: unknown })
+                .pending_count ?? 0,
+            )
+          : null;
+
+      if (
+        storagePendingCleanupsCount === null &&
+        storageMetricsRes.error &&
+        isMissingRelationOrFunctionError(storageMetricsRes.error)
+      ) {
+        const legacyBacklog = await supabase.rpc(
+          "platform_get_r2_cleanup_backlog",
+        );
+        if (
+          !legacyBacklog.error &&
+          legacyBacklog.data &&
+          typeof legacyBacklog.data === "object"
+        ) {
+          storagePendingCleanupsCount = Number(
+            (legacyBacklog.data as { pending_count?: unknown }).pending_count ??
+              0,
+          );
+        }
+      }
+
+      const baseRuntime = {
         storageProvider: storageHealth.activeProvider,
         storageProviderLabel: storageHealth.providerLabel,
         storageBucketId: storageHealth.bucketId,
@@ -82,7 +108,7 @@ export async function getPlatformSystemHealthSnapshot(options?: {
         storageLastVerifiedAt: storageHealth.lastVerifiedAt,
         storageErrorMessage: storageHealth.errorMessage,
         storageMissingEnvVars: storageHealth.missingEnvVars,
-        storagePendingCleanupsCount: null,
+        storagePendingCleanupsCount,
         cronSecretConfigured: Boolean(process.env.CRON_SECRET?.trim()),
         serviceRoleConfigured: Boolean(
           process.env.SUPABASE_SERVICE_ROLE_KEY?.trim(),
@@ -90,129 +116,76 @@ export async function getPlatformSystemHealthSnapshot(options?: {
         siteUrlConfigured: Boolean(process.env.NEXT_PUBLIC_SITE_URL?.trim()),
         nodeVersion: process.version,
         uptimeSeconds: Math.floor(process.uptime()),
-        checkedAt: new Date().toISOString(),
-      },
-    };
-  }
+      };
 
-  const started = Date.now();
-  const [{ data, error }, storageMetricsRes] = await Promise.all([
-    supabase.rpc("platform_get_system_health"),
-    supabase.rpc("platform_get_storage_cleanup_metrics"),
-  ]);
-  const elapsedMs = Date.now() - started;
+      if (error) {
+        return {
+          schemaPending: isMissingRelationOrFunctionError(error),
+          errorMessage: error.message,
+          health: {
+            ...baseRuntime,
+            dbConnected: false,
+            dbLatencyMs: null,
+            pgVersion: null,
+            dbSizeBytes: null,
+            latestMigration: null,
+            appliedMigrationsCount: null,
+            recurringDueBacklog: null,
+            recurringLastRunAt: null,
+            unreadNotificationsBacklog: null,
+            pendingApprovalsBacklog: null,
+            platformAuditEventsCount: 0,
+            checkedAt: new Date().toISOString(),
+          },
+        };
+      }
 
-  let storagePendingCleanupsCount: number | null =
-    !storageMetricsRes.error &&
-    storageMetricsRes.data &&
-    typeof storageMetricsRes.data === "object"
-      ? Number(
-          (storageMetricsRes.data as { pending_count?: unknown }).pending_count ??
-            0,
-        )
-      : null;
-
-  if (
-    storagePendingCleanupsCount === null &&
-    storageMetricsRes.error &&
-    isMissingRelationOrFunctionError(storageMetricsRes.error)
-  ) {
-    const legacyBacklog = await supabase.rpc("platform_get_r2_cleanup_backlog");
-    if (
-      !legacyBacklog.error &&
-      legacyBacklog.data &&
-      typeof legacyBacklog.data === "object"
-    ) {
-      storagePendingCleanupsCount = Number(
-        (legacyBacklog.data as { pending_count?: unknown }).pending_count ?? 0,
-      );
-    }
-  }
-
-  const baseRuntime = {
-    storageProvider: storageHealth.activeProvider,
-    storageProviderLabel: storageHealth.providerLabel,
-    storageBucketId: storageHealth.bucketId,
-    storageConfigured: storageHealth.configured,
-    storageStatus: storageHealth.status,
-    storageBucketReachable: storageHealth.bucketReachable,
-    storageUploadDownloadAvailable: storageHealth.uploadDownloadAvailable,
-    storageLatencyMs: storageHealth.latencyMs,
-    storageLastVerifiedAt: storageHealth.lastVerifiedAt,
-    storageErrorMessage: storageHealth.errorMessage,
-    storageMissingEnvVars: storageHealth.missingEnvVars,
-    storagePendingCleanupsCount,
-    cronSecretConfigured: Boolean(process.env.CRON_SECRET?.trim()),
-    serviceRoleConfigured: Boolean(
-      process.env.SUPABASE_SERVICE_ROLE_KEY?.trim(),
-    ),
-    siteUrlConfigured: Boolean(process.env.NEXT_PUBLIC_SITE_URL?.trim()),
-    nodeVersion: process.version,
-    uptimeSeconds: Math.floor(process.uptime()),
-  };
-
-  if (error) {
-    return {
-      schemaPending: isMissingRelationOrFunctionError(error),
-      errorMessage: error.message,
-      health: {
-        ...baseRuntime,
-        dbConnected: false,
-        dbLatencyMs: null,
-        pgVersion: null,
-        dbSizeBytes: null,
-        latestMigration: null,
-        appliedMigrationsCount: null,
-        recurringDueBacklog: null,
-        recurringLastRunAt: null,
-        unreadNotificationsBacklog: null,
-        pendingApprovalsBacklog: null,
-        platformAuditEventsCount: 0,
-        checkedAt: new Date().toISOString(),
-      },
-    };
-  }
-
-  const raw = (data ?? {}) as Record<string, unknown>;
-  return {
-    schemaPending: false,
-    health: {
-      ...baseRuntime,
-      dbConnected: Boolean(raw.db_connected),
-      dbLatencyMs: elapsedMs,
-      pgVersion:
-        typeof raw.pg_version === "string" ? raw.pg_version : null,
-      dbSizeBytes:
-        typeof raw.db_size_bytes === "number" ? raw.db_size_bytes : null,
-      latestMigration:
-        typeof raw.latest_migration === "string" ? raw.latest_migration : null,
-      appliedMigrationsCount:
-        typeof raw.applied_migrations_count === "number"
-          ? raw.applied_migrations_count
-          : null,
-      recurringDueBacklog:
-        typeof raw.recurring_due_backlog === "number"
-          ? raw.recurring_due_backlog
-          : null,
-      recurringLastRunAt:
-        typeof raw.recurring_last_run_at === "string"
-          ? raw.recurring_last_run_at
-          : null,
-      unreadNotificationsBacklog:
-        typeof raw.unread_notifications_backlog === "number"
-          ? raw.unread_notifications_backlog
-          : null,
-      pendingApprovalsBacklog:
-        typeof raw.pending_approvals_backlog === "number"
-          ? raw.pending_approvals_backlog
-          : null,
-      platformAuditEventsCount: Number(raw.platform_audit_events_count ?? 0),
-      checkedAt:
-        typeof raw.checked_at === "string"
-          ? raw.checked_at
-          : new Date().toISOString(),
+      const raw = (data ?? {}) as Record<string, unknown>;
+      return {
+        schemaPending: false,
+        health: {
+          ...baseRuntime,
+          dbConnected: Boolean(raw.db_connected),
+          dbLatencyMs: elapsedMs,
+          pgVersion:
+            typeof raw.pg_version === "string" ? raw.pg_version : null,
+          dbSizeBytes:
+            typeof raw.db_size_bytes === "number" ? raw.db_size_bytes : null,
+          latestMigration:
+            typeof raw.latest_migration === "string"
+              ? raw.latest_migration
+              : null,
+          appliedMigrationsCount:
+            typeof raw.applied_migrations_count === "number"
+              ? raw.applied_migrations_count
+              : null,
+          recurringDueBacklog:
+            typeof raw.recurring_due_backlog === "number"
+              ? raw.recurring_due_backlog
+              : null,
+          recurringLastRunAt:
+            typeof raw.recurring_last_run_at === "string"
+              ? raw.recurring_last_run_at
+              : null,
+          unreadNotificationsBacklog:
+            typeof raw.unread_notifications_backlog === "number"
+              ? raw.unread_notifications_backlog
+              : null,
+          pendingApprovalsBacklog:
+            typeof raw.pending_approvals_backlog === "number"
+              ? raw.pending_approvals_backlog
+              : null,
+          platformAuditEventsCount: Number(
+            raw.platform_audit_events_count ?? 0,
+          ),
+          checkedAt:
+            typeof raw.checked_at === "string"
+              ? raw.checked_at
+              : new Date().toISOString(),
+        },
+      };
     },
-  };
+  });
 }
 
 export async function getSuperAdminControlPlaneData(): Promise<{
@@ -221,7 +194,6 @@ export async function getSuperAdminControlPlaneData(): Promise<{
   errorMessage?: string;
 }> {
   const ctx = await requirePlatformSuperAdminPageContext();
-  const baseHealthRes = await getPlatformSystemHealthSnapshot();
 
   if (!ctx.authorized) {
     return {
@@ -233,10 +205,12 @@ export async function getSuperAdminControlPlaneData(): Promise<{
         users: [],
         admins: [],
         auditLogs: [],
-        health: baseHealthRes.health,
+        health: createRedactedPlatformSystemHealthSnapshot(),
       },
     };
   }
+
+  const baseHealthRes = await getPlatformSystemHealthSnapshot();
 
   const supabase = await createSupabaseServerClient();
   const [metricsRes, wsRes, usersRes, adminsRes, auditRes] = await Promise.all([
