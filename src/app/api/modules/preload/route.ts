@@ -11,6 +11,7 @@ import {
   getTasksList,
   getWorkspaceCustomCategoriesMap,
   getWorkspaceVoucherBrandingMap,
+  queryPaginatedAuditLogs,
   type QueryResult,
 } from "@/lib/data/business-queries";
 
@@ -64,6 +65,9 @@ export async function GET(request: NextRequest) {
         scopedWorkspaceIds,
         workspaces,
         "month",
+        undefined,
+        undefined,
+        { userId: user.id, fullName: user.fullName },
       );
       return buildPreloadResponse(payloadMeta, res, headers);
     }
@@ -100,6 +104,15 @@ export async function GET(request: NextRequest) {
         undefined,
         "all",
       );
+      return buildPreloadResponse(payloadMeta, res, headers);
+    }
+    case "activity": {
+      const res = await queryPaginatedAuditLogs({
+        scopedWorkspaceIds,
+        workspaces,
+        currentUserId: user.id,
+        currentUserName: user.fullName,
+      });
       return buildPreloadResponse(payloadMeta, res, headers);
     }
     case "settings": {

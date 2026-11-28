@@ -15,13 +15,16 @@ async function TransactionDetailContent({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const { workspaces } = await requireAuthenticatedAppContext();
+  const { user, workspaces } = await requireAuthenticatedAppContext();
   const realWorkspaceIds = workspaces
     .filter((w) => w.kind !== "consolidated")
     .map((w) => w.id);
 
   const [res, voucherBrandingByWorkspace] = await Promise.all([
-    getTransactionDetail(id, workspaces),
+    getTransactionDetail(id, workspaces, {
+      userId: user.id,
+      fullName: user.fullName,
+    }),
     getWorkspaceVoucherBrandingMap(realWorkspaceIds),
   ]);
 

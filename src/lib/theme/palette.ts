@@ -47,6 +47,7 @@ export const MODULE_ICON_TONES = {
   tasks: "bg-[var(--money-in-bg)] border-[var(--money-in-border)] text-[var(--money-in-text)]",
   documents: "bg-[#FCE6D2] border-[#F4C39B] text-[#7D471F]",
   reports: "bg-[var(--payable-bg)] border-[var(--payable-border)] text-[var(--payable-text)]",
+  activity: "bg-[#E7EEF9] border-[#BFCFE8] text-[#223F6B]",
   personal: "bg-[var(--net-bg)] border-[var(--net-border)] text-[var(--net-text)]",
 } as const;
 

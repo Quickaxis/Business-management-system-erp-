@@ -3,6 +3,7 @@ import {
   CheckSquare,
   FileText,
   FolderKanban,
+  History,
   Home,
   IndianRupee,
   LayoutDashboard,
@@ -31,6 +32,7 @@ export const DESKTOP_PRIMARY_NAV: NavItem[] = [
   { id: "tasks", label: "Tasks", href: "/tasks", icon: CheckSquare },
   { id: "documents", label: "Documents", href: "/documents", icon: FileText },
   { id: "reports", label: "Reports", href: "/reports", icon: PieChart },
+  { id: "activity", label: "Activity", href: "/activity", icon: History },
 ];
 
 export const DESKTOP_BOTTOM_NAV: NavItem[] = [
@@ -53,5 +55,6 @@ export const MOBILE_MORE_NAV: NavItem[] = [
   { id: "tasks", label: "Tasks", href: "/tasks", icon: CheckSquare },
   { id: "documents", label: "Documents", href: "/documents", icon: FileText },
   { id: "reports", label: "Reports", href: "/reports", icon: PieChart },
+  { id: "activity", label: "Activity", href: "/activity", icon: History },
   { id: "settings", label: "Settings", href: "/settings", icon: Settings },
 ];

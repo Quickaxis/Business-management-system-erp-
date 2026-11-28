@@ -633,8 +633,14 @@ export function TransactionDetailView({
           </Card>
 
           <Card>
-            <CardHeader className="border-b border-[var(--border)] pb-3">
+            <CardHeader className="flex flex-row items-center justify-between border-b border-[var(--border)] pb-3">
               <CardTitle>Audit History</CardTitle>
+              <Link
+                href="/activity"
+                className="text-[11px] font-medium text-[var(--net-text)] hover:underline"
+              >
+                Full Activity Log
+              </Link>
             </CardHeader>
             <CardContent className="pt-3 space-y-2.5 text-xs">
               {auditLogs.length === 0 ? (
@@ -643,12 +649,37 @@ export function TransactionDetailView({
                 auditLogs.map((a) => (
                   <div
                     key={a.id}
-                    className="border-b border-[var(--border)] pb-2 last:border-0 last:pb-0"
+                    className="border-b border-[var(--border)] pb-2.5 last:border-0 last:pb-0 space-y-1"
                   >
-                    <div className="font-medium text-[var(--foreground)]">{a.action}</div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-[var(--foreground)]">
+                        {a.actionLabel}
+                      </span>
+                      <span className="text-[10px] text-[var(--muted-foreground)]">
+                        {a.actorDisplayName}
+                      </span>
+                    </div>
                     <div className="text-[11px] text-[var(--muted-foreground)]">
                       {formatTimestamp(a.createdAt)}
                     </div>
+                    {a.changes.length > 0 && (
+                      <div className="mt-1 space-y-1 rounded-lg bg-[var(--surface-subtle)] p-2 text-[11px]">
+                        {a.changes.map((c) => (
+                          <div key={c.field} className="flex flex-wrap gap-1">
+                            <span className="font-medium text-[var(--foreground)]">
+                              {c.label}:
+                            </span>
+                            <span className="text-[var(--muted-foreground)] line-through">
+                              {c.previous ?? "—"}
+                            </span>
+                            <span className="text-[var(--muted-foreground)]">→</span>
+                            <span className="font-medium text-[var(--foreground)]">
+                              {c.next ?? "—"}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 ))
               )}

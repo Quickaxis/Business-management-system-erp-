@@ -12,6 +12,12 @@ import {
 } from "@/lib/finance/financial-rules";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import {
+  normalizeAuditRecord,
+  resolveAuditQueryFilters,
+  type AuditActionKind,
+  type AuditModuleKey,
+} from "@/lib/audit/audit-log-utils";
+import {
   decodeRolesAndTags,
   parseCustomCategoriesFromSettings,
   parseVoucherBrandingFromSettings,
@@ -1036,6 +1042,7 @@ export async function getMoneyData(
 export async function getTransactionDetail(
   transactionId: string,
   workspaces: Workspace[],
+  viewer?: { userId?: string | null; fullName?: string | null },
 ): Promise<
   QueryResult<{
     transaction: TransactionRecord | null;
@@ -1067,7 +1074,9 @@ export async function getTransactionDetail(
   const [auditRes, docRes] = await Promise.all([
     supabase
       .from("audit_logs")
-      .select("id, workspace_id, action, entity_type, entity_id, metadata, created_at")
+      .select(
+        "id, workspace_id, actor_user_id, action, entity_type, entity_id, metadata, created_at",
+      )
       .eq("entity_type", "transaction")
       .eq("entity_id", transactionId)
       .order("created_at", { ascending: false }),
@@ -1116,16 +1125,9 @@ export async function getTransactionDetail(
         notes: tx.notes,
         createdAt: tx.created_at,
       },
-      auditLogs: (auditRes.data ?? []).map((a) => ({
-        id: a.id,
-        workspaceId: a.workspace_id,
-        workspaceName: a.workspace_id ? wsMap.get(a.workspace_id)?.name ?? null : null,
-        action: a.action,
-        entityType: a.entity_type,
-        entityId: a.entity_id,
-        metadata: (a.metadata ?? {}) as Record<string, unknown>,
-        createdAt: a.created_at,
-      })),
+      auditLogs: (auditRes.data ?? []).map((a) =>
+        mapAuditLogDbRow(a, wsMap, viewer?.userId, viewer?.fullName),
+      ),
       documents: (docRes.data ?? []).map((d) => ({
         id: d.id,
         workspaceId: d.workspace_id,
@@ -1624,6 +1626,7 @@ export async function getDashboardSummary(
   preset: DateRangePreset = "month",
   customFrom?: string,
   customTo?: string,
+  viewer?: { userId?: string | null; fullName?: string | null },
 ): Promise<QueryResult<DashboardSummaryData>> {
   const bounds = resolveDateBounds(preset, customFrom, customTo);
   const empty: DashboardSummaryData = {
@@ -1742,7 +1745,9 @@ export async function getDashboardSummary(
     }),
     supabase
       .from("audit_logs")
-      .select("id, workspace_id, action, entity_type, entity_id, metadata, created_at")
+      .select(
+        "id, workspace_id, actor_user_id, action, entity_type, entity_id, metadata, created_at",
+      )
       .in("workspace_id", scopedWorkspaceIds)
       .order("created_at", { ascending: false })
       .limit(8),
@@ -1990,18 +1995,9 @@ export async function getDashboardSummary(
           associations: [],
         };
       }),
-      recentActivity: (auditRes.data ?? []).map((a) => ({
-        id: a.id,
-        workspaceId: a.workspace_id,
-        workspaceName: a.workspace_id
-          ? wsMap.get(a.workspace_id)?.name ?? null
-          : null,
-        action: a.action,
-        entityType: a.entity_type,
-        entityId: a.entity_id,
-        metadata: (a.metadata ?? {}) as Record<string, unknown>,
-        createdAt: a.created_at,
-      })),
+      recentActivity: (auditRes.data ?? []).map((a) =>
+        mapAuditLogDbRow(a, wsMap, viewer?.userId, viewer?.fullName),
+      ),
     },
   };
 }
@@ -2620,6 +2616,302 @@ export async function getReportsData(
         fullName: p.full_name,
       })),
       transactionPage: txPageRes.data,
+    },
+  };
+}
+
+interface AuditLogDbRow {
+  id: string;
+  workspace_id: string | null;
+  actor_user_id?: string | null;
+  action: string;
+  entity_type: string;
+  entity_id: string | null;
+  metadata: unknown;
+  created_at: string;
+}
+
+function mapAuditLogDbRow(
+  row: AuditLogDbRow,
+  wsMap: Map<string, Workspace>,
+  currentUserId?: string | null,
+  currentUserName?: string | null,
+): AuditLogItem {
+  const rawMetadata =
+    row.metadata && typeof row.metadata === "object"
+      ? (row.metadata as Record<string, unknown>)
+      : {};
+  const normalized = normalizeAuditRecord({
+    action: row.action,
+    entityType: row.entity_type,
+    entityId: row.entity_id,
+    actorUserId: row.actor_user_id ?? null,
+    currentUserId,
+    currentUserName,
+    metadata: rawMetadata,
+  });
+
+  return {
+    id: row.id,
+    workspaceId: row.workspace_id,
+    workspaceName: row.workspace_id
+      ? wsMap.get(row.workspace_id)?.name ?? null
+      : null,
+    actorUserId: normalized.actorUserId,
+    actorDisplayName: normalized.actorDisplayName,
+    action: row.action,
+    actionKind: normalized.actionKind,
+    actionLabel: normalized.actionLabel,
+    entityType: row.entity_type,
+    entityId: row.entity_id,
+    entityName: normalized.entityName,
+    moduleKey: normalized.moduleKey,
+    moduleLabel: normalized.moduleLabel,
+    summary: normalized.summary,
+    source: normalized.source,
+    changes: normalized.changes,
+    href: normalized.href,
+    metadata: normalized.safeMetadata,
+    createdAt: row.created_at,
+  };
+}
+
+export interface AuditActorOption {
+  userId: string;
+  label: string;
+}
+
+export interface PaginatedAuditLogsData {
+  items: AuditLogItem[];
+  totalCount: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  canFilterByActor: boolean;
+  availableActors: AuditActorOption[];
+  searchCapped?: boolean;
+}
+
+export async function queryPaginatedAuditLogs({
+  scopedWorkspaceIds,
+  workspaces,
+  currentUserId,
+  currentUserName,
+  selectedWorkspaceId = "all",
+  moduleFilter = "all",
+  actionKind = "all",
+  actorUserId = "all",
+  fromDate = "",
+  toDate = "",
+  search = "",
+  page = 1,
+  pageSize = 25,
+}: {
+  scopedWorkspaceIds: string[];
+  workspaces: Workspace[];
+  currentUserId: string;
+  currentUserName: string;
+  selectedWorkspaceId?: string;
+  moduleFilter?: AuditModuleKey | "all";
+  actionKind?: AuditActionKind | "all";
+  actorUserId?: string;
+  fromDate?: string;
+  toDate?: string;
+  search?: string;
+  page?: number;
+  pageSize?: number;
+}): Promise<QueryResult<PaginatedAuditLogsData>> {
+  const safePageSize = Math.min(50, Math.max(10, Math.floor(pageSize)));
+  const safePage = Math.max(1, Math.floor(page));
+  const empty: PaginatedAuditLogsData = {
+    items: [],
+    totalCount: 0,
+    page: 1,
+    pageSize: safePageSize,
+    totalPages: 1,
+    canFilterByActor: false,
+    availableActors: [{ userId: currentUserId, label: currentUserName }],
+  };
+
+  if (scopedWorkspaceIds.length === 0) {
+    return { data: empty, schemaPending: false };
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const wsMap = workspaceLookup(workspaces);
+
+  // Determine actor filter permission from workspace_members
+  const memberRes = await supabase
+    .from("workspace_members")
+    .select("workspace_id, user_id, role, status")
+    .in("workspace_id", scopedWorkspaceIds)
+    .eq("status", "active");
+
+  if (memberRes.error && isMissingSchemaError(memberRes.error)) {
+    return {
+      data: empty,
+      schemaPending: true,
+      errorMessage: memberRes.error.message,
+    };
+  }
+
+  const memberRows = memberRes.data ?? [];
+  const hasPrivilegedActorView =
+    memberRows.some(
+      (m) =>
+        m.user_id === currentUserId &&
+        (m.role === "owner" || m.role === "admin"),
+    ) ||
+    workspaces.some(
+      (w) =>
+        scopedWorkspaceIds.includes(w.id) && w.ownerUserId === currentUserId,
+    );
+
+  const filterResolution = resolveAuditQueryFilters({
+    scopedWorkspaceIds,
+    selectedWorkspaceId,
+    moduleFilter,
+    actionKind,
+    actorUserId,
+    currentUserId,
+    hasPrivilegedActorView,
+    fromDate,
+    toDate,
+    page: safePage,
+    pageSize: safePageSize,
+  });
+
+  if (!filterResolution.ok) {
+    return {
+      data: empty,
+      schemaPending: false,
+      errorMessage: filterResolution.errorMessage,
+    };
+  }
+
+  const targetWorkspaceIds = filterResolution.targetWorkspaceIds;
+
+  let query = supabase
+    .from("audit_logs")
+    .select(
+      "id, workspace_id, actor_user_id, action, entity_type, entity_id, metadata, created_at",
+      { count: "exact" },
+    )
+    .in("workspace_id", targetWorkspaceIds)
+    .order("created_at", { ascending: false })
+    .order("id", { ascending: false });
+
+  if (filterResolution.entityTypes) {
+    query = query.in("entity_type", [...filterResolution.entityTypes]);
+  }
+  if (filterResolution.actionLikePattern) {
+    query = query.like("action", filterResolution.actionLikePattern);
+  }
+  if (filterResolution.actorUserId) {
+    query = query.eq("actor_user_id", filterResolution.actorUserId);
+  }
+  if (filterResolution.fromIso) {
+    query = query.gte("created_at", filterResolution.fromIso);
+  }
+  if (filterResolution.toIso) {
+    query = query.lte("created_at", filterResolution.toIso);
+  }
+
+  const trimmedSearch = search.trim().toLowerCase();
+  const offset = (filterResolution.safePage - 1) * filterResolution.safePageSize;
+
+  let mappedItems: AuditLogItem[] = [];
+  let totalCount = 0;
+  let searchCapped = false;
+
+  if (!trimmedSearch) {
+    const { data, count, error } = await query.range(
+      offset,
+      offset + filterResolution.safePageSize - 1,
+    );
+    if (error) {
+      return {
+        data: empty,
+        schemaPending: isMissingSchemaError(error),
+        errorMessage: error.message,
+      };
+    }
+    mappedItems = (data ?? []).map((row) =>
+      mapAuditLogDbRow(row, wsMap, currentUserId, currentUserName),
+    );
+    totalCount = count ?? 0;
+  } else {
+    const SEARCH_WINDOW = 250;
+    const { data, count, error } = await query.limit(SEARCH_WINDOW);
+    if (error) {
+      return {
+        data: empty,
+        schemaPending: isMissingSchemaError(error),
+        errorMessage: error.message,
+      };
+    }
+    searchCapped = (count ?? 0) > SEARCH_WINDOW;
+    const normalized = (data ?? []).map((row) =>
+      mapAuditLogDbRow(row, wsMap, currentUserId, currentUserName),
+    );
+    const filtered = normalized.filter((item) => {
+      const haystacks = [
+        item.action,
+        item.actionLabel,
+        item.moduleLabel,
+        item.actorDisplayName,
+        item.entityName ?? "",
+        item.summary,
+        item.workspaceName ?? "",
+        item.entityId ?? "",
+        ...item.changes.flatMap((c) => [
+          c.label,
+          c.previous ?? "",
+          c.next ?? "",
+        ]),
+        ...Object.values(item.metadata).map((v) =>
+          v === null ? "" : String(v),
+        ),
+      ];
+      return haystacks.some((val) =>
+        val.toLowerCase().includes(trimmedSearch),
+      );
+    });
+    totalCount = filtered.length;
+    mappedItems = filtered.slice(offset, offset + safePageSize);
+  }
+
+  // Build available actor options strictly from authorized workspace members + observed snapshots
+  const actorLabelMap = new Map<string, string>();
+  actorLabelMap.set(currentUserId, currentUserName);
+  if (hasPrivilegedActorView) {
+    for (const m of memberRows) {
+      if (!actorLabelMap.has(m.user_id)) {
+        actorLabelMap.set(m.user_id, `User ${m.user_id.slice(0, 8)}`);
+      }
+    }
+    for (const item of mappedItems) {
+      if (item.actorUserId && item.actorDisplayName !== "System") {
+        actorLabelMap.set(item.actorUserId, item.actorDisplayName);
+      }
+    }
+  }
+
+  const totalPages = Math.max(1, Math.ceil(totalCount / safePageSize));
+
+  return {
+    schemaPending: false,
+    data: {
+      items: mappedItems,
+      totalCount,
+      page: Math.min(safePage, totalPages),
+      pageSize: safePageSize,
+      totalPages,
+      canFilterByActor: hasPrivilegedActorView,
+      availableActors: Array.from(actorLabelMap.entries()).map(
+        ([userId, label]) => ({ userId, label }),
+      ),
+      searchCapped,
     },
   };
 }

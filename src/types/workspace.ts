@@ -357,13 +357,30 @@ export interface DocumentMetadataRecord {
   createdAt: string;
 }
 
+import type {
+  AuditActionKind,
+  AuditChangeDiff,
+  AuditModuleKey,
+} from "../lib/audit/audit-log-utils.ts";
+
 export interface AuditLogItem {
   id: string;
   workspaceId: string | null;
   workspaceName: string | null;
+  actorUserId: string | null;
+  actorDisplayName: string;
   action: string;
+  actionKind: AuditActionKind;
+  actionLabel: string;
   entityType: string;
   entityId: string | null;
+  entityName: string | null;
+  moduleKey: AuditModuleKey;
+  moduleLabel: string;
+  summary: string;
+  source: string | null;
+  changes: AuditChangeDiff[];
+  href: string | null;
   metadata: Record<string, unknown>;
   createdAt: string;
 }

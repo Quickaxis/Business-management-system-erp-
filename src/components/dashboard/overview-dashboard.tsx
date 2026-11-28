@@ -751,13 +751,13 @@ export function OverviewDashboard({
               <CardDescription>Audit trail of recent changes</CardDescription>
             </div>
             <Link
-              href="/reports"
+              href="/activity"
               className={cn(
                 buttonVariants({ variant: "ghost", size: "sm" }),
                 "text-xs",
               )}
             >
-              Reports
+              Audit Log
             </Link>
           </CardHeader>
           <CardContent className="pt-3 divide-y divide-[var(--border)]">
@@ -775,10 +775,10 @@ export function OverviewDashboard({
                     <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--payable-accent)]" />
                     <div className="min-w-0">
                       <div className="truncate font-medium text-[var(--foreground)]">
-                        {act.action.replace(".", " · ")}
+                        {act.summary || act.actionLabel}
                       </div>
                       <div className="truncate text-[11px] text-[var(--muted-foreground)]">
-                        {act.workspaceName ?? "Workspace"}
+                        {act.actorDisplayName} · {act.workspaceName ?? "Workspace"}
                       </div>
                     </div>
                   </div>

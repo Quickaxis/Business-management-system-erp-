@@ -28,7 +28,7 @@ async function HomeContent({
       ? (params.period as DateRangePreset)
       : "month";
 
-  const { workspaces, scopedWorkspaceIds } =
+  const { user, workspaces, scopedWorkspaceIds } =
     await requireAuthenticatedAppContext();
 
   const summary = await getDashboardSummary(
@@ -37,6 +37,7 @@ async function HomeContent({
     preset,
     params.from,
     params.to,
+    { userId: user.id, fullName: user.fullName },
   );
 
   const customFrom = params.from ?? "";

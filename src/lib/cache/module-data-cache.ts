@@ -12,6 +12,7 @@ export type ModuleCacheKey =
   | "tasks"
   | "documents"
   | "reports"
+  | "activity"
   | "settings"
   | "personal";
 
@@ -173,16 +174,16 @@ export type MutationDomain =
   | "all";
 
 const DOMAIN_INVALIDATION_MAP: Record<MutationDomain, readonly ModuleCacheKey[]> = {
-  person: ["people", "dashboard", "money", "documents", "tasks", "reports"],
-  upi: ["people"],
-  transaction: ["money", "dashboard", "people", "projects", "reports", "personal"],
-  obligation: ["money", "dashboard", "people", "reports", "personal"],
-  lead: ["leads", "dashboard", "documents", "tasks"],
-  project: ["projects", "money", "documents", "tasks"],
-  task: ["tasks", "dashboard", "projects"],
-  document: ["documents", "money", "people"],
-  note: ["documents"],
-  category: ["settings", "money", "reports"],
+  person: ["people", "dashboard", "money", "documents", "tasks", "reports", "activity"],
+  upi: ["people", "activity"],
+  transaction: ["money", "dashboard", "people", "projects", "reports", "personal", "activity"],
+  obligation: ["money", "dashboard", "people", "reports", "personal", "activity"],
+  lead: ["leads", "dashboard", "documents", "tasks", "activity"],
+  project: ["projects", "money", "documents", "tasks", "activity"],
+  task: ["tasks", "dashboard", "projects", "activity"],
+  document: ["documents", "money", "people", "activity"],
+  note: ["documents", "activity"],
+  category: ["settings", "money", "reports", "activity"],
   workspace: [
     "dashboard",
     "people",
@@ -192,6 +193,7 @@ const DOMAIN_INVALIDATION_MAP: Record<MutationDomain, readonly ModuleCacheKey[]>
     "tasks",
     "documents",
     "reports",
+    "activity",
     "settings",
     "personal",
   ],
@@ -204,6 +206,7 @@ const DOMAIN_INVALIDATION_MAP: Record<MutationDomain, readonly ModuleCacheKey[]>
     "tasks",
     "documents",
     "reports",
+    "activity",
     "settings",
     "personal",
   ],
@@ -232,6 +235,8 @@ export function getModuleCacheKeyForHref(href: string): ModuleCacheKey | null {
       return "documents";
     case "/reports":
       return "reports";
+    case "/activity":
+      return "activity";
     case "/settings":
       return "settings";
     case "/personal":
