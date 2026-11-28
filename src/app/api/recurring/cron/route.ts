@@ -6,6 +6,11 @@ async function handleCronRequest(request: NextRequest) {
     rpcName: "run_scheduled_recurring_cron",
     rpcArgs: { p_limit: 100 },
     label: "Recurring",
+    catchUp: {
+      maxPasses: 5,
+      maxDurationMs: 25_000,
+      progressField: "generated",
+    },
   });
 }
 

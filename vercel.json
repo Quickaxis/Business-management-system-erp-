@@ -3,6 +3,16 @@
   "framework": "nextjs",
   "installCommand": "npm ci",
   "buildCommand": "npm run build",
+  "crons": [
+    {
+      "path": "/api/recurring/cron",
+      "schedule": "0 19 * * *"
+    },
+    {
+      "path": "/api/notifications/cron",
+      "schedule": "0 21 * * *"
+    }
+  ],
   "headers": [
     {
       "source": "/(.*)",
@@ -23,4 +33,3 @@
     }
   ]
 }
-
