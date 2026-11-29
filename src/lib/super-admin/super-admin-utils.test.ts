@@ -3,13 +3,17 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import {
+  createLatestRequestGuard,
   createRedactedPlatformSystemHealthSnapshot,
   evaluatePlatformAdminRevocation,
   evaluatePlatformSuperAdminAccess,
   evaluatePlatformUserStatusChange,
   executeAuthorizedPlatformHealthCheck,
+  formatPlatformStorageBytes,
+  normalizePlatformPagination,
   PLATFORM_AUDIT_ACTION_LABELS,
   sanitizePlatformAuditMetadata,
+  sanitizePlatformSearchTerm,
 } from "./super-admin-utils.ts";
 import {
   platformAdminGrantSchema,
@@ -351,5 +355,191 @@ describe("P1 System Health Authorization Order & Recurring Backlog Accuracy", ()
     assert.match(sql, /w\.status = 'active'/i);
     assert.match(sql, /revoke all on function public\.platform_get_system_health\(\) from public, anon;/i);
     assert.match(sql, /grant execute on function public\.platform_get_system_health\(\) to authenticated;/i);
+  });
+});
+
+describe("P2 Server-Side Pagination, Storage Usage, Workspace Members & Error Boundary", () => {
+  it("normalizes and clamps invalid, negative, and oversized page/pageSize inputs", () => {
+    assert.deepEqual(normalizePlatformPagination({ page: 1, pageSize: 25 }), {
+      page: 1,
+      pageSize: 25,
+    });
+    assert.deepEqual(normalizePlatformPagination({ page: -4, pageSize: 9999 }), {
+      page: 1,
+      pageSize: 100,
+    });
+    assert.deepEqual(
+      normalizePlatformPagination({ page: "abc", pageSize: "0" }),
+      { page: 1, pageSize: 25 },
+    );
+    assert.deepEqual(normalizePlatformPagination({ page: "3", pageSize: "50" }), {
+      page: 3,
+      pageSize: 50,
+    });
+  });
+
+  it("sanitizes search terms and formats storage bytes cleanly including unavailable states", () => {
+    assert.equal(sanitizePlatformSearchTerm("   "), null);
+    assert.equal(sanitizePlatformSearchTerm(null), null);
+    assert.equal(sanitizePlatformSearchTerm("  Acme Corp  "), "Acme Corp");
+    assert.equal(sanitizePlatformSearchTerm("x".repeat(120))?.length, 80);
+
+    assert.equal(formatPlatformStorageBytes(null), "Unavailable");
+    assert.equal(formatPlatformStorageBytes(-1), "Unavailable");
+    assert.equal(formatPlatformStorageBytes(0), "0 B");
+    assert.equal(formatPlatformStorageBytes(512), "512 B");
+    assert.equal(formatPlatformStorageBytes(2048), "2.0 KB");
+    assert.equal(formatPlatformStorageBytes(5 * 1024 * 1024), "5.00 MB");
+    assert.equal(formatPlatformStorageBytes(2 * 1024 * 1024 * 1024), "2.00 GB");
+  });
+
+  it("verifies migration 20261129175119 enforces Super Admin auth, deterministic sorting, deleted exclusion & member isolation", () => {
+    const sqlPath = path.resolve(
+      "supabase/migrations/20261129175119_platform_super_admin_p2_controls.sql",
+    );
+    const sql = fs.readFileSync(sqlPath, "utf8");
+
+    // All 4 paginated RPCs exist and check private.is_platform_super_admin()
+    assert.match(sql, /create or replace function public\.platform_list_workspaces_page/i);
+    assert.match(sql, /create or replace function public\.platform_list_users_page/i);
+    assert.match(sql, /create or replace function public\.platform_list_workspace_members/i);
+    assert.match(sql, /create or replace function public\.platform_list_audit_logs_page/i);
+
+    const adminChecks = sql.match(/if not private\.is_platform_super_admin\(\)/gi) ?? [];
+    assert.equal(adminChecks.length, 4);
+
+    // Storage aggregation excludes deleted documents and exposes zero object keys/filenames
+    assert.match(sql, /dm\.deleted_at is null/i);
+    assert.match(sql, /coalesce\(sum\(dm\.file_size_bytes\), 0\)::bigint/i);
+    assert.doesNotMatch(sql, /r2_object_key/i);
+    assert.doesNotMatch(sql, /file_name/i);
+
+    // Deterministic tie-breaker ordering and workspace isolation on members
+    assert.match(sql, /order by w\.created_at desc, w\.id desc/i);
+    assert.match(sql, /order by u\.created_at desc, u\.id desc/i);
+    assert.match(sql, /order by l\.created_at desc, l\.id desc/i);
+    assert.match(sql, /where wm\.workspace_id = p_workspace_id/i);
+
+    // Grants locked down to authenticated only
+    assert.match(sql, /revoke all on function public\.platform_list_workspaces_page/i);
+    assert.match(sql, /grant execute on function public\.platform_list_workspaces_page.*to authenticated/i);
+    assert.match(sql, /revoke all on function public\.platform_list_workspace_members/i);
+    assert.match(sql, /grant execute on function public\.platform_list_workspace_members.*to authenticated/i);
+  });
+
+  it("verifies directory API route and Super Admin error boundary enforce security and safe recovery", () => {
+    const dirRoute = fs.readFileSync(
+      path.resolve("src/app/api/super-admin/directory/route.ts"),
+      "utf8",
+    );
+    assert.match(dirRoute, /requirePlatformSuperAdminMutation\("api"\)/);
+    assert.match(dirRoute, /private, no-store, max-age=0/);
+    assert.match(dirRoute, /uuidSchema\.safeParse/);
+
+    const errorBoundary = fs.readFileSync(
+      path.resolve("src/app/super-admin/error.tsx"),
+      "utf8",
+    );
+    assert.match(errorBoundary, /"use client"/);
+    assert.match(errorBoundary, /onClick=\{reset\}/);
+    assert.doesNotMatch(errorBoundary, /error\.stack/);
+    assert.doesNotMatch(errorBoundary, /error\.message/);
+  });
+
+  it("prevents stale member modal responses from overwriting newer workspace selections or closed modals", () => {
+    const guard = createLatestRequestGuard();
+    const reqWsA = guard.next();
+    assert.equal(guard.isCurrent(reqWsA), true);
+
+    // Switching to Workspace B invalidates Workspace A's in-flight request
+    const reqWsB = guard.next();
+    assert.equal(guard.isCurrent(reqWsA), false);
+    assert.equal(guard.isCurrent(reqWsB), true);
+
+    // Closing the modal invalidates Workspace B's in-flight request too
+    guard.invalidate();
+    assert.equal(guard.isCurrent(reqWsB), false);
+
+    // Verify dashboard wires AbortController, request guard & Active Storage label
+    const dashboardSrc = fs.readFileSync(
+      path.resolve("src/components/super-admin/super-admin-dashboard.tsx"),
+      "utf8",
+    );
+    assert.match(dashboardSrc, /createLatestRequestGuard/);
+    assert.match(dashboardSrc, /new AbortController\(\)/);
+    assert.match(dashboardSrc, /AbortError/);
+    assert.match(dashboardSrc, /cancelWorkspaceMembersRequests/);
+    assert.match(dashboardSrc, /Active Storage/);
+  });
+
+  it("verifies Release 3.1 SQL corrections for missing profiles, bigint v_offset, huge page clamping, and literal ILIKE escaping", () => {
+    const baseSql = fs.readFileSync(
+      path.resolve(
+        "supabase/migrations/20261129175119_platform_super_admin_p2_controls.sql",
+      ),
+      "utf8",
+    );
+    const fixSql = fs.readFileSync(
+      path.resolve(
+        "supabase/migrations/20261129175130_platform_super_admin_p2_sql_corrections.sql",
+      ),
+      "utf8",
+    );
+
+    // 1. Missing profiles are never classified as active and are excluded from Active filter
+    assert.match(
+      fixSql,
+      /when p\.id is null then 'missing_profile'[\s\S]*?end as account_status/i,
+    );
+    const missingProfileMatches =
+      fixSql.match(/when p\.id is null then 'missing_profile'/gi) ?? [];
+    assert.equal(missingProfileMatches.length, 2);
+
+    const activeFilterMatches =
+      fixSql.match(
+        /v_filter = 'active' and p\.id is not null and p\.account_status = 'active'/gi,
+      ) ?? [];
+    assert.equal(activeFilterMatches.length, 2);
+    assert.doesNotMatch(fixSql, /coalesce\(p\.account_status,\s*'active'\)/i);
+
+    // 2. All 4 pagination RPCs use bigint v_offset and bigint multiplication
+    const bigintOffsetDecls = fixSql.match(/v_offset bigint;/gi) ?? [];
+    assert.equal(bigintOffsetDecls.length, 4);
+    const bigintMults =
+      fixSql.match(
+        /v_offset := \(\(v_page::bigint - 1\) \* v_page_size::bigint\);/gi,
+      ) ?? [];
+    assert.equal(bigintMults.length, 4);
+
+    // Huge page parameters are clamped to PostgreSQL int4 max while preserving valid huge int4 pages
+    assert.deepEqual(
+      normalizePlatformPagination({ page: 2147483647, pageSize: 100 }),
+      { page: 2147483647, pageSize: 100 },
+    );
+    assert.deepEqual(
+      normalizePlatformPagination({ page: 9999999999, pageSize: 100 }),
+      { page: 2147483647, pageSize: 100 },
+    );
+
+    // 3. Literal %, _, and \ search terms are preserved by sanitizer and escaped under standard_conforming_strings=on
+    assert.equal(
+      sanitizePlatformSearchTerm("  100%_test\\path  "),
+      "100%_test\\path",
+    );
+    assert.ok(
+      baseSql.includes(
+        "select replace(replace(replace(coalesce(raw_text, ''), '\\', '\\\\'), '%', '\\%'), '_', '\\_');",
+      ),
+    );
+    const escapeClauses = fixSql.match(/ilike v_pattern escape '\\'/gi) ?? [];
+    assert.equal(escapeClauses.length, 22);
+
+    // Query mapper preserves missing_profile instead of coercing to active
+    const queriesSrc = fs.readFileSync(
+      path.resolve("src/lib/data/super-admin-queries.ts"),
+      "utf8",
+    );
+    assert.match(queriesSrc, /normalizeUserAccountStatus/);
+    assert.match(queriesSrc, /return "missing_profile"/);
   });
 });

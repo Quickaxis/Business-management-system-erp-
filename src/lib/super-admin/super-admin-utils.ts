@@ -6,6 +6,9 @@ import type {
 export type PlatformAdminRole = "super_admin";
 export type PlatformAdminStatus = "active" | "revoked";
 export type PlatformOperationalStatus = "active" | "suspended";
+export type PlatformUserAccountStatus =
+  | PlatformOperationalStatus
+  | "missing_profile";
 export type PlatformAuditTargetType =
   | "workspace"
   | "user"
@@ -44,8 +47,29 @@ export interface PlatformWorkspaceDirectoryItem {
   ownerName: string;
   ownerEmail: string;
   memberCount: number;
+  documentCount: number | null;
+  storageBytes: number | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface PlatformWorkspaceMemberItem {
+  id: string;
+  userId: string;
+  fullName: string;
+  email: string;
+  role: string;
+  memberStatus: string;
+  accountStatus: PlatformUserAccountStatus;
+  joinedAt: string;
+}
+
+export interface PlatformPaginatedResult<T> {
+  items: T[];
+  totalCount: number;
+  page: number;
+  pageSize: number;
+  hasMore: boolean;
 }
 
 export interface PlatformUserMembershipSummary {
@@ -61,7 +85,7 @@ export interface PlatformUserDirectoryItem {
   userId: string;
   email: string;
   fullName: string;
-  accountStatus: PlatformOperationalStatus;
+  accountStatus: PlatformUserAccountStatus;
   statusReason: string | null;
   statusUpdatedAt: string | null;
   isPlatformAdmin: boolean;
@@ -377,5 +401,84 @@ export async function executeAuthorizedPlatformHealthCheck({
   }
 
   return loadAuthorizedSnapshot();
+}
+
+export const PLATFORM_DEFAULT_PAGE_SIZE = 25;
+export const PLATFORM_MAX_PAGE_SIZE = 100;
+export const PLATFORM_MAX_PAGE = 2_147_483_647;
+
+/**
+ * Normalizes and clamps server-side pagination arguments so invalid/negative
+ * or oversized page requests cannot trigger unbounded queries or int4 overflows.
+ */
+export function normalizePlatformPagination({
+  page,
+  pageSize,
+  defaultPageSize = PLATFORM_DEFAULT_PAGE_SIZE,
+  maxPageSize = PLATFORM_MAX_PAGE_SIZE,
+}: {
+  page?: number | string | null;
+  pageSize?: number | string | null;
+  defaultPageSize?: number;
+  maxPageSize?: number;
+}): { page: number; pageSize: number } {
+  const parsedPage =
+    typeof page === "number" ? page : Number.parseInt(String(page ?? "1"), 10);
+  const parsedSize =
+    typeof pageSize === "number"
+      ? pageSize
+      : Number.parseInt(String(pageSize ?? String(defaultPageSize)), 10);
+
+  const safePage =
+    Number.isFinite(parsedPage) && parsedPage >= 1
+      ? Math.min(Math.floor(parsedPage), PLATFORM_MAX_PAGE)
+      : 1;
+  const safeSize =
+    Number.isFinite(parsedSize) && parsedSize >= 1
+      ? Math.min(Math.floor(parsedSize), maxPageSize)
+      : defaultPageSize;
+
+  return { page: safePage, pageSize: safeSize };
+}
+
+export function sanitizePlatformSearchTerm(
+  raw: string | null | undefined,
+): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim().slice(0, 80);
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+export function formatPlatformStorageBytes(bytes: number | null): string {
+  if (bytes === null || !Number.isFinite(bytes) || bytes < 0) {
+    return "Unavailable";
+  }
+  if (bytes === 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  }
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+/**
+ * Monotonic request-ID guard preventing stale async responses from overwriting
+ * newer selections or closed modal state.
+ */
+export function createLatestRequestGuard() {
+  let latestId = 0;
+  return {
+    next(): number {
+      latestId += 1;
+      return latestId;
+    },
+    invalidate(): void {
+      latestId += 1;
+    },
+    isCurrent(requestId: number): boolean {
+      return requestId === latestId;
+    },
+  };
 }
 

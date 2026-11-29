@@ -47,13 +47,18 @@ import {
 } from "@/lib/actions/super-admin-actions";
 import type { SuperAdminDashboardData } from "@/lib/data/super-admin-queries";
 import {
+  createLatestRequestGuard,
   evaluatePlatformAdminRevocation,
   evaluatePlatformUserStatusChange,
+  formatPlatformStorageBytes,
   PLATFORM_AUDIT_ACTION_LABELS,
   type PlatformAdminRecord,
+  type PlatformAuditLogRecord,
+  type PlatformPaginatedResult,
   type PlatformSystemHealthSnapshot,
   type PlatformUserDirectoryItem,
   type PlatformWorkspaceDirectoryItem,
+  type PlatformWorkspaceMemberItem,
 } from "@/lib/super-admin/super-admin-utils";
 import { cn } from "@/lib/utils";
 
@@ -133,6 +138,32 @@ export function SuperAdminDashboard({
   const [auditSearch, setAuditSearch] = React.useState("");
   const [auditTargetFilter, setAuditTargetFilter] = React.useState<string>("all");
 
+  // Server-side paginated directory state
+  const [wsPageData, setWsPageData] = React.useState<
+    PlatformPaginatedResult<PlatformWorkspaceDirectoryItem>
+  >(initialData.workspacesPage);
+  const [wsLoading, setWsLoading] = React.useState(false);
+  const [wsLoadError, setWsLoadError] = React.useState<string | null>(null);
+
+  const [userPageData, setUserPageData] = React.useState<
+    PlatformPaginatedResult<PlatformUserDirectoryItem>
+  >(initialData.usersPage);
+  const [userLoading, setUserLoading] = React.useState(false);
+  const [userLoadError, setUserLoadError] = React.useState<string | null>(null);
+
+  const [auditPageData, setAuditPageData] = React.useState<
+    PlatformPaginatedResult<PlatformAuditLogRecord>
+  >(initialData.auditLogsPage);
+  const [auditLoading, setAuditLoading] = React.useState(false);
+  const [auditLoadError, setAuditLoadError] = React.useState<string | null>(null);
+
+  // Workspace members modal state
+  const [wsMembersPage, setWsMembersPage] = React.useState<
+    PlatformPaginatedResult<PlatformWorkspaceMemberItem>
+  >({ items: [], totalCount: 0, page: 1, pageSize: 10, hasMore: false });
+  const [wsMembersLoading, setWsMembersLoading] = React.useState(false);
+  const [wsMembersError, setWsMembersError] = React.useState<string | null>(null);
+
   // Workspace suspend/reactivate confirmation dialog
   const [wsActionTarget, setWsActionTarget] =
     React.useState<PlatformWorkspaceDirectoryItem | null>(null);
@@ -171,48 +202,184 @@ export function SuperAdminDashboard({
     [initialData.admins],
   );
 
-  const filteredWorkspaces = React.useMemo(() => {
-    const q = wsSearch.trim().toLowerCase();
-    return initialData.workspaces.filter((ws) => {
-      if (wsStatusFilter !== "all" && ws.status !== wsStatusFilter) return false;
-      if (wsTypeFilter !== "all" && ws.type !== wsTypeFilter) return false;
-      if (q) {
-        const hay =
-          `${ws.name} ${ws.ownerName} ${ws.ownerEmail} ${ws.id}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+  const fetchWorkspacesPage = React.useCallback(
+    async (
+      page: number,
+      searchVal = wsSearch,
+      statusVal = wsStatusFilter,
+      typeVal = wsTypeFilter,
+    ) => {
+      setWsLoading(true);
+      setWsLoadError(null);
+      try {
+        const params = new URLSearchParams({
+          kind: "workspaces",
+          page: String(page),
+          pageSize: String(wsPageData.pageSize),
+          status: statusVal,
+          type: typeVal,
+        });
+        if (searchVal.trim()) params.set("search", searchVal.trim());
+        const res = await fetch(`/api/super-admin/directory?${params.toString()}`, {
+          cache: "no-store",
+        });
+        const payload = (await res.json()) as PlatformPaginatedResult<PlatformWorkspaceDirectoryItem> & {
+          error?: string;
+        };
+        if (!res.ok) {
+          setWsLoadError(payload.error ?? "Unable to load workspaces.");
+          return;
+        }
+        setWsPageData(payload);
+      } catch {
+        setWsLoadError("Unable to reach platform directory endpoint.");
+      } finally {
+        setWsLoading(false);
       }
-      return true;
-    });
-  }, [initialData.workspaces, wsSearch, wsStatusFilter, wsTypeFilter]);
+    },
+    [wsSearch, wsStatusFilter, wsTypeFilter, wsPageData.pageSize],
+  );
 
-  const filteredUsers = React.useMemo(() => {
-    const q = userSearch.trim().toLowerCase();
-    return initialData.users.filter((u) => {
-      if (userFilter === "active" && u.accountStatus !== "active") return false;
-      if (userFilter === "suspended" && u.accountStatus !== "suspended")
-        return false;
-      if (userFilter === "admins" && !u.isPlatformAdmin) return false;
-      if (q) {
-        const hay = `${u.fullName} ${u.email} ${u.userId}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+  const fetchUsersPage = React.useCallback(
+    async (page: number, searchVal = userSearch, filterVal = userFilter) => {
+      setUserLoading(true);
+      setUserLoadError(null);
+      try {
+        const params = new URLSearchParams({
+          kind: "users",
+          page: String(page),
+          pageSize: String(userPageData.pageSize),
+          filter: filterVal,
+        });
+        if (searchVal.trim()) params.set("search", searchVal.trim());
+        const res = await fetch(`/api/super-admin/directory?${params.toString()}`, {
+          cache: "no-store",
+        });
+        const payload = (await res.json()) as PlatformPaginatedResult<PlatformUserDirectoryItem> & {
+          error?: string;
+        };
+        if (!res.ok) {
+          setUserLoadError(payload.error ?? "Unable to load users.");
+          return;
+        }
+        setUserPageData(payload);
+      } catch {
+        setUserLoadError("Unable to reach platform directory endpoint.");
+      } finally {
+        setUserLoading(false);
       }
-      return true;
-    });
-  }, [initialData.users, userSearch, userFilter]);
+    },
+    [userSearch, userFilter, userPageData.pageSize],
+  );
 
-  const filteredAuditLogs = React.useMemo(() => {
-    const q = auditSearch.trim().toLowerCase();
-    return initialData.auditLogs.filter((l) => {
-      if (auditTargetFilter !== "all" && l.targetType !== auditTargetFilter)
-        return false;
-      if (q) {
-        const hay =
-          `${l.actorName} ${l.action} ${l.targetLabel} ${l.reason ?? ""}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+  const fetchAuditPage = React.useCallback(
+    async (page: number, searchVal = auditSearch, targetVal = auditTargetFilter) => {
+      setAuditLoading(true);
+      setAuditLoadError(null);
+      try {
+        const params = new URLSearchParams({
+          kind: "audit",
+          page: String(page),
+          pageSize: String(auditPageData.pageSize),
+          targetType: targetVal,
+        });
+        if (searchVal.trim()) params.set("search", searchVal.trim());
+        const res = await fetch(`/api/super-admin/directory?${params.toString()}`, {
+          cache: "no-store",
+        });
+        const payload = (await res.json()) as PlatformPaginatedResult<PlatformAuditLogRecord> & {
+          error?: string;
+        };
+        if (!res.ok) {
+          setAuditLoadError(payload.error ?? "Unable to load audit logs.");
+          return;
+        }
+        setAuditPageData(payload);
+      } catch {
+        setAuditLoadError("Unable to reach platform directory endpoint.");
+      } finally {
+        setAuditLoading(false);
       }
-      return true;
-    });
-  }, [initialData.auditLogs, auditSearch, auditTargetFilter]);
+    },
+    [auditSearch, auditTargetFilter, auditPageData.pageSize],
+  );
+
+  const wsMembersGuardRef = React.useRef(createLatestRequestGuard());
+  const wsMembersAbortRef = React.useRef<AbortController | null>(null);
+
+  const cancelWorkspaceMembersRequests = React.useCallback(() => {
+    wsMembersGuardRef.current.invalidate();
+    wsMembersAbortRef.current?.abort();
+    wsMembersAbortRef.current = null;
+  }, []);
+
+  React.useEffect(() => {
+    return () => {
+      cancelWorkspaceMembersRequests();
+    };
+  }, [cancelWorkspaceMembersRequests]);
+
+  const fetchWorkspaceMembers = React.useCallback(
+    async (workspaceId: string, page = 1) => {
+      wsMembersAbortRef.current?.abort();
+      const controller = new AbortController();
+      wsMembersAbortRef.current = controller;
+      const reqId = wsMembersGuardRef.current.next();
+
+      setWsMembersLoading(true);
+      setWsMembersError(null);
+      if (page === 1) {
+        setWsMembersPage({
+          items: [],
+          totalCount: 0,
+          page: 1,
+          pageSize: 10,
+          hasMore: false,
+        });
+      }
+
+      try {
+        const params = new URLSearchParams({
+          kind: "members",
+          workspaceId,
+          page: String(page),
+          pageSize: "10",
+        });
+        const res = await fetch(`/api/super-admin/directory?${params.toString()}`, {
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        const payload = (await res.json()) as PlatformPaginatedResult<PlatformWorkspaceMemberItem> & {
+          error?: string;
+        };
+        if (!wsMembersGuardRef.current.isCurrent(reqId)) {
+          return;
+        }
+        if (!res.ok) {
+          setWsMembersError(payload.error ?? "Unable to load workspace members.");
+          return;
+        }
+        setWsMembersPage(payload);
+      } catch (err) {
+        if (
+          (err as { name?: string } | null)?.name === "AbortError" ||
+          !wsMembersGuardRef.current.isCurrent(reqId)
+        ) {
+          return;
+        }
+        setWsMembersError("Unable to load workspace members.");
+      } finally {
+        if (wsMembersGuardRef.current.isCurrent(reqId)) {
+          setWsMembersLoading(false);
+        }
+      }
+    },
+    [],
+  );
+
+  const filteredWorkspaces = wsPageData.items;
+  const filteredUsers = userPageData.items;
+  const filteredAuditLogs = auditPageData.items;
 
   async function refreshHealthNow() {
     if (refreshingHealth) return;
@@ -271,6 +438,8 @@ export function SuperAdminDashboard({
       type: "success",
       text: res.message ?? "Workspace status updated.",
     });
+    void fetchWorkspacesPage(wsPageData.page, wsSearch, wsStatusFilter, wsTypeFilter);
+    void fetchAuditPage(1, auditSearch, auditTargetFilter);
     router.refresh();
   }
 
@@ -319,6 +488,8 @@ export function SuperAdminDashboard({
       type: "success",
       text: res.message ?? "User status updated.",
     });
+    void fetchUsersPage(userPageData.page, userSearch, userFilter);
+    void fetchAuditPage(1, auditSearch, auditTargetFilter);
     router.refresh();
   }
 
@@ -627,14 +798,20 @@ export function SuperAdminDashboard({
         <Card className="border-slate-800 bg-[#141923] text-slate-100">
           <CardHeader className="border-b border-slate-800">
             <CardTitle className="text-base text-slate-100">
-              Platform Workspace Directory ({filteredWorkspaces.length})
+              Platform Workspace Directory ({wsPageData.totalCount})
             </CardTitle>
             <CardDescription className="text-slate-400">
-              Workspace metadata &amp; operational suspension controls. Financial records remain private to tenants.
+              Workspace metadata, active document storage usage &amp; operational suspension controls. Financial records remain private to tenants.
             </CardDescription>
           </CardHeader>
           <CardContent className="pt-4 space-y-4">
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void fetchWorkspacesPage(1, wsSearch, wsStatusFilter, wsTypeFilter);
+              }}
+              className="flex flex-col gap-2 sm:flex-row sm:items-center"
+            >
               <div className="relative flex-1">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
                 <Input
@@ -646,11 +823,11 @@ export function SuperAdminDashboard({
               </div>
               <select
                 value={wsStatusFilter}
-                onChange={(e) =>
-                  setWsStatusFilter(
-                    e.target.value as "all" | "active" | "suspended",
-                  )
-                }
+                onChange={(e) => {
+                  const next = e.target.value as "all" | "active" | "suspended";
+                  setWsStatusFilter(next);
+                  void fetchWorkspacesPage(1, wsSearch, next, wsTypeFilter);
+                }}
                 className="h-9 rounded-lg border border-slate-700 bg-slate-900 px-3 text-xs text-slate-100"
               >
                 <option value="all">All Statuses</option>
@@ -659,20 +836,39 @@ export function SuperAdminDashboard({
               </select>
               <select
                 value={wsTypeFilter}
-                onChange={(e) =>
-                  setWsTypeFilter(
-                    e.target.value as "all" | "company" | "personal",
-                  )
-                }
+                onChange={(e) => {
+                  const next = e.target.value as "all" | "company" | "personal";
+                  setWsTypeFilter(next);
+                  void fetchWorkspacesPage(1, wsSearch, wsStatusFilter, next);
+                }}
                 className="h-9 rounded-lg border border-slate-700 bg-slate-900 px-3 text-xs text-slate-100"
               >
                 <option value="all">All Types</option>
                 <option value="company">Company</option>
                 <option value="personal">Personal</option>
               </select>
-            </div>
+              <Button
+                type="submit"
+                size="sm"
+                variant="outline"
+                disabled={wsLoading}
+                className="border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
+              >
+                {wsLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Search"}
+              </Button>
+            </form>
 
-            {filteredWorkspaces.length === 0 ? (
+            {wsLoadError && (
+              <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
+                {wsLoadError}
+              </div>
+            )}
+
+            {wsLoading && filteredWorkspaces.length === 0 ? (
+              <p className="py-10 text-center text-xs text-slate-400">
+                Loading workspaces...
+              </p>
+            ) : filteredWorkspaces.length === 0 ? (
               <p className="py-10 text-center text-xs text-slate-400">
                 No workspaces match current filters.
               </p>
@@ -705,8 +901,13 @@ export function SuperAdminDashboard({
                       <div className="text-xs text-slate-400">
                         Owner: <span className="text-slate-200">{ws.ownerName}</span>{" "}
                         ({ws.ownerEmail}) · {ws.memberCount} active member
-                        {ws.memberCount === 1 ? "" : "s"} · Created{" "}
-                        {formatIstDateTime(ws.createdAt)}
+                        {ws.memberCount === 1 ? "" : "s"} · Storage:{" "}
+                        <span className="text-slate-200">
+                          {ws.storageBytes !== null
+                            ? `${formatPlatformStorageBytes(ws.storageBytes)} (${ws.documentCount ?? 0} docs)`
+                            : "Unavailable"}
+                        </span>{" "}
+                        · Created {formatIstDateTime(ws.createdAt)}
                       </div>
                       {ws.status === "suspended" && ws.suspendedReason && (
                         <div className="text-[11px] text-rose-300">
@@ -720,10 +921,13 @@ export function SuperAdminDashboard({
                         type="button"
                         size="sm"
                         variant="outline"
-                        onClick={() => setWsDetailTarget(ws)}
+                        onClick={() => {
+                          setWsDetailTarget(ws);
+                          void fetchWorkspaceMembers(ws.id, 1);
+                        }}
                         className="border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
                       >
-                        Metadata
+                        Metadata &amp; Members
                       </Button>
                       <Button
                         type="button"
@@ -749,6 +953,17 @@ export function SuperAdminDashboard({
                 ))}
               </div>
             )}
+
+            <PaginationBar
+              page={wsPageData.page}
+              pageSize={wsPageData.pageSize}
+              totalCount={wsPageData.totalCount}
+              hasMore={wsPageData.hasMore}
+              loading={wsLoading}
+              onPageChange={(nextPage) =>
+                void fetchWorkspacesPage(nextPage, wsSearch, wsStatusFilter, wsTypeFilter)
+              }
+            />
           </CardContent>
         </Card>
       )}
@@ -758,14 +973,20 @@ export function SuperAdminDashboard({
         <Card className="border-slate-800 bg-[#141923] text-slate-100">
           <CardHeader className="border-b border-slate-800">
             <CardTitle className="text-base text-slate-100">
-              Platform User Directory ({filteredUsers.length})
+              Platform User Directory ({userPageData.totalCount})
             </CardTitle>
             <CardDescription className="text-slate-400">
               Registered accounts, workspace memberships &amp; operational account status. Passwords and tokens are never exposed.
             </CardDescription>
           </CardHeader>
           <CardContent className="pt-4 space-y-4">
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void fetchUsersPage(1, userSearch, userFilter);
+              }}
+              className="flex flex-col gap-2 sm:flex-row sm:items-center"
+            >
               <div className="relative flex-1">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
                 <Input
@@ -777,11 +998,15 @@ export function SuperAdminDashboard({
               </div>
               <select
                 value={userFilter}
-                onChange={(e) =>
-                  setUserFilter(
-                    e.target.value as "all" | "active" | "suspended" | "admins",
-                  )
-                }
+                onChange={(e) => {
+                  const next = e.target.value as
+                    | "all"
+                    | "active"
+                    | "suspended"
+                    | "admins";
+                  setUserFilter(next);
+                  void fetchUsersPage(1, userSearch, next);
+                }}
                 className="h-9 rounded-lg border border-slate-700 bg-slate-900 px-3 text-xs text-slate-100"
               >
                 <option value="all">All Users</option>
@@ -789,9 +1014,28 @@ export function SuperAdminDashboard({
                 <option value="suspended">Suspended Only</option>
                 <option value="admins">Platform Admins</option>
               </select>
-            </div>
+              <Button
+                type="submit"
+                size="sm"
+                variant="outline"
+                disabled={userLoading}
+                className="border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
+              >
+                {userLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Search"}
+              </Button>
+            </form>
 
-            {filteredUsers.length === 0 ? (
+            {userLoadError && (
+              <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
+                {userLoadError}
+              </div>
+            )}
+
+            {userLoading && filteredUsers.length === 0 ? (
+              <p className="py-10 text-center text-xs text-slate-400">
+                Loading users...
+              </p>
+            ) : filteredUsers.length === 0 ? (
               <p className="py-10 text-center text-xs text-slate-400">
                 No users match your search.
               </p>
@@ -817,10 +1061,14 @@ export function SuperAdminDashboard({
                               variant={
                                 u.accountStatus === "suspended"
                                   ? "negative"
-                                  : "positive"
+                                  : u.accountStatus === "missing_profile"
+                                    ? "warning"
+                                    : "positive"
                               }
                             >
-                              {u.accountStatus}
+                              {u.accountStatus === "missing_profile"
+                                ? "missing profile"
+                                : u.accountStatus}
                             </Badge>
                             {u.isPlatformAdmin && (
                               <Badge variant="warning">Super Admin</Badge>
@@ -909,6 +1157,17 @@ export function SuperAdminDashboard({
                 })}
               </div>
             )}
+
+            <PaginationBar
+              page={userPageData.page}
+              pageSize={userPageData.pageSize}
+              totalCount={userPageData.totalCount}
+              hasMore={userPageData.hasMore}
+              loading={userLoading}
+              onPageChange={(nextPage) =>
+                void fetchUsersPage(nextPage, userSearch, userFilter)
+              }
+            />
           </CardContent>
         </Card>
       )}
@@ -1036,14 +1295,20 @@ export function SuperAdminDashboard({
           <CardHeader className="border-b border-slate-800">
             <CardTitle className="flex items-center gap-2 text-base text-slate-100">
               <FileClock className="h-4 w-4 text-amber-300" />
-              <span>Immutable Platform Audit Logs ({filteredAuditLogs.length})</span>
+              <span>Immutable Platform Audit Logs ({auditPageData.totalCount})</span>
             </CardTitle>
             <CardDescription className="text-slate-400">
               Append-only log of workspace suspensions, user actions, and platform privilege updates. Customer financial payloads are omitted.
             </CardDescription>
           </CardHeader>
           <CardContent className="pt-4 space-y-4">
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void fetchAuditPage(1, auditSearch, auditTargetFilter);
+              }}
+              className="flex flex-col gap-2 sm:flex-row sm:items-center"
+            >
               <div className="relative flex-1">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
                 <Input
@@ -1055,7 +1320,11 @@ export function SuperAdminDashboard({
               </div>
               <select
                 value={auditTargetFilter}
-                onChange={(e) => setAuditTargetFilter(e.target.value)}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setAuditTargetFilter(next);
+                  void fetchAuditPage(1, auditSearch, next);
+                }}
                 className="h-9 rounded-lg border border-slate-700 bg-slate-900 px-3 text-xs text-slate-100"
               >
                 <option value="all">All Targets</option>
@@ -1063,10 +1332,29 @@ export function SuperAdminDashboard({
                 <option value="user">Users</option>
                 <option value="platform_admin">Platform Admins</option>
               </select>
-            </div>
+              <Button
+                type="submit"
+                size="sm"
+                variant="outline"
+                disabled={auditLoading}
+                className="border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
+              >
+                {auditLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Search"}
+              </Button>
+            </form>
+
+            {auditLoadError && (
+              <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
+                {auditLoadError}
+              </div>
+            )}
 
             <div className="space-y-2">
-              {filteredAuditLogs.length === 0 ? (
+              {auditLoading && filteredAuditLogs.length === 0 ? (
+                <p className="py-10 text-center text-xs text-slate-400">
+                  Loading audit logs...
+                </p>
+              ) : filteredAuditLogs.length === 0 ? (
                 <p className="py-10 text-center text-xs text-slate-400">
                   No platform audit events match your filter.
                 </p>
@@ -1101,6 +1389,17 @@ export function SuperAdminDashboard({
                 ))
               )}
             </div>
+
+            <PaginationBar
+              page={auditPageData.page}
+              pageSize={auditPageData.pageSize}
+              totalCount={auditPageData.totalCount}
+              hasMore={auditPageData.hasMore}
+              loading={auditLoading}
+              onPageChange={(nextPage) =>
+                void fetchAuditPage(nextPage, auditSearch, auditTargetFilter)
+              }
+            />
           </CardContent>
         </Card>
       )}
@@ -1316,54 +1615,151 @@ export function SuperAdminDashboard({
         </div>
       )}
 
-      {/* Workspace Metadata Drawer/Modal */}
+      {/* Workspace Metadata & Members Drawer/Modal */}
       <Dialog
         open={Boolean(wsDetailTarget)}
-        onOpenChange={(o) => !o && setWsDetailTarget(null)}
+        onOpenChange={(o) => {
+          if (!o) {
+            cancelWorkspaceMembersRequests();
+            setWsMembersLoading(false);
+            setWsMembersError(null);
+            setWsDetailTarget(null);
+          }
+        }}
       >
-        <DialogContent className="max-w-md border-slate-800 bg-[#141923] text-slate-100">
+        <DialogContent className="max-w-lg border-slate-800 bg-[#141923] text-slate-100 max-h-[85vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="text-slate-100">
-              Workspace Metadata
+              Workspace Metadata &amp; Members
             </DialogTitle>
             <DialogDescription className="text-slate-400">
-              Structural tenancy record only — private customer transactions are excluded.
+              Structural tenancy record, active document storage &amp; member directory — private customer documents and transactions are excluded.
             </DialogDescription>
           </DialogHeader>
           {wsDetailTarget && (
-            <div className="space-y-2 text-xs">
-              <MetaRow label="ID" value={wsDetailTarget.id} mono />
-              <MetaRow label="Name" value={wsDetailTarget.name} />
-              <MetaRow label="Type" value={wsDetailTarget.type} />
-              <MetaRow
-                label="Business Type"
-                value={wsDetailTarget.businessType ?? "—"}
-              />
-              <MetaRow label="Status" value={wsDetailTarget.status} />
-              <MetaRow
-                label="Owner"
-                value={`${wsDetailTarget.ownerName} (${wsDetailTarget.ownerEmail})`}
-              />
-              <MetaRow
-                label="Active Members"
-                value={String(wsDetailTarget.memberCount)}
-              />
-              <MetaRow
-                label="Created"
-                value={formatIstDateTime(wsDetailTarget.createdAt)}
-              />
-              {wsDetailTarget.suspendedAt && (
+            <div className="space-y-4 text-xs">
+              <div className="space-y-2">
+                <MetaRow label="ID" value={wsDetailTarget.id} mono />
+                <MetaRow label="Name" value={wsDetailTarget.name} />
+                <MetaRow label="Type" value={wsDetailTarget.type} />
                 <MetaRow
-                  label="Suspended At"
-                  value={formatIstDateTime(wsDetailTarget.suspendedAt)}
+                  label="Business Type"
+                  value={wsDetailTarget.businessType ?? "—"}
                 />
-              )}
-              {wsDetailTarget.suspendedReason && (
+                <MetaRow label="Status" value={wsDetailTarget.status} />
                 <MetaRow
-                  label="Suspension Reason"
-                  value={wsDetailTarget.suspendedReason}
+                  label="Owner"
+                  value={`${wsDetailTarget.ownerName} (${wsDetailTarget.ownerEmail})`}
                 />
-              )}
+                <MetaRow
+                  label="Active Members"
+                  value={String(wsDetailTarget.memberCount)}
+                />
+                <MetaRow
+                  label="Active Storage"
+                  value={
+                    wsDetailTarget.storageBytes !== null
+                      ? `${formatPlatformStorageBytes(wsDetailTarget.storageBytes)} (${wsDetailTarget.documentCount ?? 0} active docs)`
+                      : "Unavailable"
+                  }
+                />
+                <MetaRow
+                  label="Created"
+                  value={formatIstDateTime(wsDetailTarget.createdAt)}
+                />
+                {wsDetailTarget.suspendedAt && (
+                  <MetaRow
+                    label="Suspended At"
+                    value={formatIstDateTime(wsDetailTarget.suspendedAt)}
+                  />
+                )}
+                {wsDetailTarget.suspendedReason && (
+                  <MetaRow
+                    label="Suspension Reason"
+                    value={wsDetailTarget.suspendedReason}
+                  />
+                )}
+              </div>
+
+              <div className="border-t border-slate-800 pt-3 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-slate-200">
+                    Workspace Members ({wsMembersPage.totalCount})
+                  </span>
+                  {wsMembersLoading && (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-400" />
+                  )}
+                </div>
+
+                {wsMembersError ? (
+                  <p className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-2.5 text-rose-200">
+                    {wsMembersError}
+                  </p>
+                ) : wsMembersLoading && wsMembersPage.items.length === 0 ? (
+                  <p className="py-4 text-center text-slate-400">
+                    Loading workspace members...
+                  </p>
+                ) : wsMembersPage.items.length === 0 ? (
+                  <p className="py-4 text-center text-slate-400">
+                    No members found in this workspace.
+                  </p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {wsMembersPage.items.map((m) => (
+                      <div
+                        key={m.id}
+                        className="flex flex-col gap-1 rounded-lg border border-slate-800 bg-slate-900/70 p-2.5 sm:flex-row sm:items-center sm:justify-between"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-medium text-slate-100 truncate">
+                            {m.fullName}{" "}
+                            <span className="text-slate-400 font-normal">
+                              ({m.email || "No email"})
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-400">
+                            Joined {formatIstDateTime(m.joinedAt)}
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <Badge
+                            variant="outline"
+                            className="border-amber-400/30 bg-amber-400/10 text-amber-200"
+                          >
+                            {m.role}
+                          </Badge>
+                          <Badge
+                            variant={
+                              m.memberStatus === "active"
+                                ? "positive"
+                                : "cancelled"
+                            }
+                          >
+                            {m.memberStatus}
+                          </Badge>
+                          {m.accountStatus === "suspended" && (
+                            <Badge variant="negative">account suspended</Badge>
+                          )}
+                          {m.accountStatus === "missing_profile" && (
+                            <Badge variant="warning">missing profile</Badge>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <PaginationBar
+                  page={wsMembersPage.page}
+                  pageSize={wsMembersPage.pageSize}
+                  totalCount={wsMembersPage.totalCount}
+                  hasMore={wsMembersPage.hasMore}
+                  loading={wsMembersLoading}
+                  onPageChange={(nextPage) =>
+                    void fetchWorkspaceMembers(wsDetailTarget.id, nextPage)
+                  }
+                />
+              </div>
             </div>
           )}
         </DialogContent>
@@ -1820,6 +2216,57 @@ function MetaRow({
       >
         {value}
       </span>
+    </div>
+  );
+}
+
+function PaginationBar({
+  page,
+  pageSize,
+  totalCount,
+  hasMore,
+  loading,
+  onPageChange,
+}: {
+  page: number;
+  pageSize: number;
+  totalCount: number;
+  hasMore: boolean;
+  loading: boolean;
+  onPageChange: (nextPage: number) => void;
+}) {
+  const totalPages = Math.max(1, Math.ceil(totalCount / Math.max(1, pageSize)));
+  if (totalCount <= pageSize && page === 1) {
+    return null;
+  }
+
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-3 text-xs text-slate-400">
+      <span>
+        Page {page} of {totalPages} ({totalCount} total)
+      </span>
+      <div className="flex items-center gap-2">
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={loading || page <= 1}
+          onClick={() => onPageChange(page - 1)}
+          className="border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
+        >
+          Previous
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={loading || !hasMore}
+          onClick={() => onPageChange(page + 1)}
+          className="border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
+        >
+          Next
+        </Button>
+      </div>
     </div>
   );
 }
