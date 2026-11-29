@@ -18,6 +18,7 @@ import {
 } from "@/lib/storage/service";
 import { createSupabaseActionClient } from "@/lib/supabase/action";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
+import { validatePersonInsertContext } from "@/lib/people/central-people-rules";
 import {
   evaluateActiveAccountAndWorkspaceAccess,
   evaluateActiveUserAccess,
@@ -261,6 +262,12 @@ function formatDbError(error: { code?: string; message?: string } | null): strin
   if (error.code === "23505") {
     return "A duplicate record with this phone number or identifier already exists in this workspace.";
   }
+  if (
+    error.code === "42501" ||
+    /row-level security/i.test(error.message ?? "")
+  ) {
+    return "You do not have permission to save this record in the selected workspace. Verify your active workspace membership and try again.";
+  }
   return error.message || "Unable to complete request.";
 }
 
@@ -481,12 +488,22 @@ export async function createPersonAction(
           ];
 
     // Authorize every target workspace BEFORE inserting any row
+    const activeMemberWorkspaceIds = new Set<string>([parsed.data.workspaceId]);
     for (const assoc of associations) {
       await requireAuthedUserAndWorkspace(assoc.workspaceId);
+      activeMemberWorkspaceIds.add(assoc.workspaceId);
     }
 
+    const validatedInsert = validatePersonInsertContext({
+      authUserId: user.id,
+      createdBy: user.id,
+      primaryWorkspaceId: parsed.data.workspaceId,
+      associations,
+      activeMemberWorkspaceIds: Array.from(activeMemberWorkspaceIds),
+    });
+
     // If associating with multiple workspaces, verify migration 007 table exists BEFORE insert
-    if (associations.length > 1) {
+    if (validatedInsert.associations.length > 1) {
       const { error: probeErr } = await supabase
         .from("person_workspace_links")
         .select("id")
@@ -500,6 +517,7 @@ export async function createPersonAction(
       }
     }
 
+    const personId = crypto.randomUUID();
     const dbRoles: PersonRole[] = [...parsed.data.roles];
     const primaryNotes = parsed.data.notes ?? parsed.data.generalNotes;
     const legacyNotes = mergeLegacyBusinessNotes(
@@ -509,7 +527,8 @@ export async function createPersonAction(
     );
 
     const buildBasePayload = (rolesVal: PersonRole[], tagsVal: string[], useLegacyNotes: boolean) => ({
-      workspace_id: parsed.data.workspaceId,
+      id: personId,
+      workspace_id: validatedInsert.workspaceId,
       full_name: parsed.data.fullName,
       mobile: parsed.data.mobile,
       normalized_mobile: normalizedMobile,
@@ -520,9 +539,11 @@ export async function createPersonAction(
       city: parsed.data.city,
       notes: useLegacyNotes ? legacyNotes : primaryNotes,
       tags: tagsVal,
-      created_by: user.id,
+      created_by: validatedInsert.createdBy,
     });
 
+    // Omit .select() / RETURNING so PostgreSQL does not evaluate STABLE
+    // private.can_access_person(id) before the inserted row is visible.
     const runPersonInsert = async (rolesVal: PersonRole[], tagsVal: string[]) => {
       const extAttempt = await supabase
         .from("people")
@@ -532,16 +553,12 @@ export async function createPersonAction(
           business_name: parsed.data.businessName,
           gstin: parsed.data.gstin,
           general_notes: parsed.data.generalNotes ?? parsed.data.notes,
-        })
-        .select("id, full_name")
-        .single();
+        });
 
       if (isMissingColumnError(extAttempt.error)) {
         return supabase
           .from("people")
-          .insert(buildBasePayload(rolesVal, tagsVal, true))
-          .select("id, full_name")
-          .single();
+          .insert(buildBasePayload(rolesVal, tagsVal, true));
       }
       return extAttempt;
     };
@@ -556,24 +573,24 @@ export async function createPersonAction(
       insertRes = await runPersonInsert(encoded.roles, encoded.tags);
     }
 
-    const { data, error } = insertRes;
+    const { error } = insertRes;
 
-    if (error || !data) {
+    if (error) {
       return { status: "error", message: formatDbError(error) };
     }
 
-    for (const assoc of associations) {
+    for (const assoc of validatedInsert.associations) {
       let { error: linkErr } = await supabase
         .from("person_workspace_links")
         .upsert(
           {
-            person_id: data.id,
+            person_id: personId,
             workspace_id: assoc.workspaceId,
             roles: assoc.roles,
             company_notes: assoc.companyNotes ?? null,
             tags: assoc.tags ?? [],
             is_active: assoc.isActive ?? true,
-            created_by: user.id,
+            created_by: validatedInsert.createdBy,
           },
           { onConflict: "person_id,workspace_id" },
         );
@@ -583,20 +600,20 @@ export async function createPersonAction(
           .from("person_workspace_links")
           .upsert(
             {
-              person_id: data.id,
+              person_id: personId,
               workspace_id: assoc.workspaceId,
               roles: encoded.roles,
               company_notes: assoc.companyNotes ?? null,
               tags: encoded.tags,
               is_active: assoc.isActive ?? true,
-              created_by: user.id,
+              created_by: validatedInsert.createdBy,
             },
             { onConflict: "person_id,workspace_id" },
           ));
       }
       if (linkErr) {
         if (
-          associations.length === 1 &&
+          validatedInsert.associations.length === 1 &&
           (linkErr.code === "42P01" || linkErr.code === "PGRST205")
         ) {
           break;
@@ -608,8 +625,8 @@ export async function createPersonAction(
     revalidateAllModules();
     return {
       status: "success",
-      message: `Added ${data.full_name}.`,
-      data: { id: data.id, fullName: data.full_name },
+      message: `Added ${parsed.data.fullName}.`,
+      data: { id: personId, fullName: parsed.data.fullName },
     };
   } catch (err) {
     return {
@@ -971,30 +988,31 @@ export async function recordTransactionAction(
       }
 
       if (!resolvedPersonId) {
+        const inlinePersonId = crypto.randomUUID();
         const inlineRoles: PersonRole[] = parsed.data.newPersonRole
           ? [parsed.data.newPersonRole]
           : [];
-        let { data: createdPerson, error: personErr } = await supabase
+        let { error: personErr } = await supabase
           .from("people")
           .insert({
+            id: inlinePersonId,
             workspace_id: parsed.data.workspaceId,
             full_name: parsed.data.newPersonName,
             mobile: parsed.data.newPersonMobile,
             normalized_mobile: norm,
             roles: inlineRoles,
             created_by: user.id,
-          })
-          .select("id")
-          .single();
+          });
 
         if (
           isCheckConstraintError(personErr) &&
           (inlineRoles.length === 0 || inlineRoles.includes("friend"))
         ) {
           const encoded = encodePre008RolesAndTags(inlineRoles, []);
-          ({ data: createdPerson, error: personErr } = await supabase
+          ({ error: personErr } = await supabase
             .from("people")
             .insert({
+              id: inlinePersonId,
               workspace_id: parsed.data.workspaceId,
               full_name: parsed.data.newPersonName,
               mobile: parsed.data.newPersonMobile,
@@ -1002,15 +1020,13 @@ export async function recordTransactionAction(
               roles: encoded.roles,
               tags: encoded.tags,
               created_by: user.id,
-            })
-            .select("id")
-            .single());
+            }));
         }
 
-        if (personErr || !createdPerson) {
+        if (personErr) {
           return { status: "error", message: formatDbError(personErr) };
         }
-        resolvedPersonId = createdPerson.id;
+        resolvedPersonId = inlinePersonId;
 
         let { error: inlineLinkErr } = await supabase
           .from("person_workspace_links")
@@ -1564,9 +1580,11 @@ export async function convertLeadToPersonAction(
     }
 
     if (!personId) {
-      const { data: createdPerson, error: personErr } = await supabase
+      const newPersonId = crypto.randomUUID();
+      const { error: personErr } = await supabase
         .from("people")
         .insert({
+          id: newPersonId,
           workspace_id: workspaceId,
           full_name: lead.lead_name,
           mobile: lead.mobile,
@@ -1576,14 +1594,12 @@ export async function convertLeadToPersonAction(
           city: lead.location,
           notes: lead.requirements ?? lead.notes,
           created_by: user.id,
-        })
-        .select("id")
-        .single();
+        });
 
-      if (personErr || !createdPerson) {
+      if (personErr) {
         return { status: "error", message: formatDbError(personErr) };
       }
-      personId = createdPerson.id;
+      personId = newPersonId;
     }
 
     const nowIso = new Date().toISOString();
