@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import {
+  createEmptySuperAdminSectionErrors,
   createLatestRequestGuard,
   createRedactedPlatformSystemHealthSnapshot,
   evaluatePlatformAdminRevocation,
@@ -12,6 +13,7 @@ import {
   formatPlatformStorageBytes,
   normalizePlatformPagination,
   PLATFORM_AUDIT_ACTION_LABELS,
+  reconcileActivePlatformAdminCount,
   sanitizePlatformAuditMetadata,
   sanitizePlatformSearchTerm,
 } from "./super-admin-utils.ts";
@@ -541,5 +543,97 @@ describe("P2 Server-Side Pagination, Storage Usage, Workspace Members & Error Bo
     );
     assert.match(queriesSrc, /normalizeUserAccountStatus/);
     assert.match(queriesSrc, /return "missing_profile"/);
+  });
+
+  it("verifies platform_list_admins() ::text cast migration, per-section error isolation, retry states & single sidebar nav", () => {
+    const adminFixSql = fs.readFileSync(
+      path.resolve(
+        "supabase/migrations/20261130043151_fix_platform_list_admins_email_text_cast.sql",
+      ),
+      "utf8",
+    );
+
+    // Replaces ONLY platform_list_admins(), not unused legacy platform_list_workspaces/users
+    assert.match(adminFixSql, /create or replace function public\.platform_list_admins\(\)/i);
+    assert.doesNotMatch(adminFixSql, /platform_list_workspaces\(\)/i);
+    assert.doesNotMatch(adminFixSql, /platform_list_users\(\)/i);
+
+    // Explicit ::text cast on coalesce(u.email, ''), preserving security & grants
+    assert.match(adminFixSql, /coalesce\(u\.email,\s*''\)::text as email/i);
+    assert.match(adminFixSql, /security definer/i);
+    assert.match(adminFixSql, /set search_path = ''/i);
+    assert.match(adminFixSql, /if not private\.is_platform_super_admin\(\)/i);
+    assert.match(adminFixSql, /revoke all on function public\.platform_list_admins\(\) from public, anon;/i);
+    assert.match(adminFixSql, /grant execute on function public\.platform_list_admins\(\) to authenticated;/i);
+
+    // Reconciles active admin count from verified platform_admins records
+    const emptyErrors = createEmptySuperAdminSectionErrors();
+    assert.equal(emptyErrors.admins, null);
+    assert.equal(
+      reconcileActivePlatformAdminCount({
+        metricsCount: 0,
+        admins: [
+          {
+            userId: "u1",
+            email: "a@example.com",
+            fullName: "Admin 1",
+            role: "super_admin",
+            status: "active",
+            grantReason: "Bootstrap",
+            revokeReason: null,
+            grantedByName: "Bootstrap",
+            revokedAt: null,
+            createdAt: "2026-11-28T00:00:00Z",
+          },
+          {
+            userId: "u2",
+            email: "b@example.com",
+            fullName: "Admin 2",
+            role: "super_admin",
+            status: "revoked",
+            grantReason: "Ops",
+            revokeReason: "Rotated",
+            grantedByName: "Admin 1",
+            revokedAt: "2026-11-29T00:00:00Z",
+            createdAt: "2026-11-28T00:00:00Z",
+          },
+        ],
+        adminsError: null,
+      }),
+      1,
+    );
+    assert.equal(
+      reconcileActivePlatformAdminCount({
+        metricsCount: 2,
+        admins: [],
+        adminsError: "structure of query does not match function result type",
+      }),
+      2,
+    );
+
+    // Per-section error isolation in queries (no global anyErr wipeout)
+    const queriesSrc = fs.readFileSync(
+      path.resolve("src/lib/data/super-admin-queries.ts"),
+      "utf8",
+    );
+    assert.doesNotMatch(queriesSrc, /\bconst anyErr\b/);
+    assert.match(queriesSrc, /sectionErrors:\s*SuperAdminSectionErrors/);
+
+    // Dashboard uses SectionErrorBanner + Retry, shows Unavailable on failed metrics, and removes duplicate horizontal nav
+    const dashboardSrc = fs.readFileSync(
+      path.resolve("src/components/super-admin/super-admin-dashboard.tsx"),
+      "utf8",
+    );
+    assert.match(dashboardSrc, /function SectionErrorBanner/);
+    assert.match(dashboardSrc, /onRetry/);
+    assert.match(dashboardSrc, /Unavailable/);
+    assert.doesNotMatch(dashboardSrc, /Quick Section Links/);
+
+    // Super Admin layout enforces server-side auth
+    const layoutSrc = fs.readFileSync(
+      path.resolve("src/app/super-admin/layout.tsx"),
+      "utf8",
+    );
+    assert.match(layoutSrc, /requirePlatformSuperAdminPageContext/);
   });
 });

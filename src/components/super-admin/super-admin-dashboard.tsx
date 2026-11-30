@@ -115,6 +115,9 @@ export function SuperAdminDashboard({
     initialData.health,
   );
   const [refreshingHealth, setRefreshingHealth] = React.useState(false);
+  const [healthLoadError, setHealthLoadError] = React.useState<string | null>(
+    initialData.sectionErrors?.health ?? null,
+  );
 
   const [banner, setBanner] = React.useState<{
     type: "success" | "error";
@@ -143,19 +146,25 @@ export function SuperAdminDashboard({
     PlatformPaginatedResult<PlatformWorkspaceDirectoryItem>
   >(initialData.workspacesPage);
   const [wsLoading, setWsLoading] = React.useState(false);
-  const [wsLoadError, setWsLoadError] = React.useState<string | null>(null);
+  const [wsLoadError, setWsLoadError] = React.useState<string | null>(
+    initialData.sectionErrors?.workspaces ?? null,
+  );
 
   const [userPageData, setUserPageData] = React.useState<
     PlatformPaginatedResult<PlatformUserDirectoryItem>
   >(initialData.usersPage);
   const [userLoading, setUserLoading] = React.useState(false);
-  const [userLoadError, setUserLoadError] = React.useState<string | null>(null);
+  const [userLoadError, setUserLoadError] = React.useState<string | null>(
+    initialData.sectionErrors?.users ?? null,
+  );
 
   const [auditPageData, setAuditPageData] = React.useState<
     PlatformPaginatedResult<PlatformAuditLogRecord>
   >(initialData.auditLogsPage);
   const [auditLoading, setAuditLoading] = React.useState(false);
-  const [auditLoadError, setAuditLoadError] = React.useState<string | null>(null);
+  const [auditLoadError, setAuditLoadError] = React.useState<string | null>(
+    initialData.sectionErrors?.auditLogs ?? null,
+  );
 
   // Workspace members modal state
   const [wsMembersPage, setWsMembersPage] = React.useState<
@@ -384,6 +393,7 @@ export function SuperAdminDashboard({
   async function refreshHealthNow() {
     if (refreshingHealth) return;
     setRefreshingHealth(true);
+    setHealthLoadError(null);
     try {
       const res = await fetch("/api/super-admin/health?refresh=1", {
         cache: "no-store",
@@ -396,9 +406,11 @@ export function SuperAdminDashboard({
         setHealth(payload.health);
       }
       if (!res.ok && payload.error) {
+        setHealthLoadError(payload.error);
         setBanner({ type: "error", text: payload.error });
       }
     } catch {
+      setHealthLoadError("Failed to poll live platform health endpoint.");
       setBanner({
         type: "error",
         text: "Failed to poll live platform health endpoint.",
@@ -566,43 +578,18 @@ export function SuperAdminDashboard({
     router.refresh();
   }
 
+  const sectionErrors = initialData.sectionErrors;
+
   return (
     <div className="space-y-5">
-      {/* Section Header + Quick Section Links */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-xl font-bold tracking-tight text-slate-100">
-            SaaS Platform Administration
-          </h1>
-          <p className="text-xs text-slate-400">
-            Global tenancy, user governance, privilege controls &amp; verifiable telemetry — customer financial ledgers excluded.
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-1.5">
-          {(
-            [
-              { id: "overview", label: "Overview" },
-              { id: "workspaces", label: "Workspaces" },
-              { id: "users", label: "Users" },
-              { id: "admins", label: "Admins" },
-              { id: "audit", label: "Audit Trail" },
-              { id: "health", label: "Health" },
-            ] as { id: SuperAdminSectionTab; label: string }[]
-          ).map((tab) => (
-            <Link
-              key={tab.id}
-              href={`/super-admin?tab=${tab.id}`}
-              className={cn(
-                "rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors",
-                activeTab === tab.id
-                  ? "border-amber-400/50 bg-amber-400/15 text-amber-200"
-                  : "border-slate-800 bg-slate-900 text-slate-300 hover:bg-slate-800",
-              )}
-            >
-              {tab.label}
-            </Link>
-          ))}
-        </div>
+      {/* Section Header (Left Sidebar is the single primary navigation) */}
+      <div>
+        <h1 className="text-xl font-bold tracking-tight text-slate-100">
+          SaaS Platform Administration
+        </h1>
+        <p className="text-xs text-slate-400">
+          Global tenancy, user governance, privilege controls &amp; verifiable telemetry — customer financial ledgers excluded.
+        </p>
       </div>
 
       {schemaPending && (
@@ -639,29 +626,51 @@ export function SuperAdminDashboard({
       {/* ================= OVERVIEW ================= */}
       {activeTab === "overview" && (
         <div className="space-y-5">
+          {sectionErrors?.metrics && (
+            <SectionErrorBanner
+              message={`Overview metrics unavailable: ${sectionErrors.metrics}`}
+              onRetry={() => router.refresh()}
+            />
+          )}
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <PlatformStatCard
               icon={<Users className="h-4 w-4 text-sky-300" />}
               label="Registered Users"
-              value={metrics.totalUsers}
-              sub={`${metrics.activeUsers} active · ${metrics.suspendedUsers} suspended`}
+              value={sectionErrors?.metrics ? null : metrics.totalUsers}
+              sub={
+                sectionErrors?.metrics
+                  ? "Metrics query failed"
+                  : `${metrics.activeUsers} active · ${metrics.suspendedUsers} suspended`
+              }
             />
             <PlatformStatCard
               icon={<Building2 className="h-4 w-4 text-amber-300" />}
               label="Total Workspaces"
-              value={metrics.totalWorkspaces}
-              sub={`${metrics.activeWorkspaces} active · ${metrics.suspendedWorkspaces} suspended`}
+              value={sectionErrors?.metrics ? null : metrics.totalWorkspaces}
+              sub={
+                sectionErrors?.metrics
+                  ? "Metrics query failed"
+                  : `${metrics.activeWorkspaces} active · ${metrics.suspendedWorkspaces} suspended`
+              }
             />
             <PlatformStatCard
               icon={<UserCheck className="h-4 w-4 text-emerald-300" />}
               label="Active Memberships"
-              value={metrics.totalMemberships}
-              sub={`${metrics.companyWorkspaces} company · ${metrics.personalWorkspaces} personal`}
+              value={sectionErrors?.metrics ? null : metrics.totalMemberships}
+              sub={
+                sectionErrors?.metrics
+                  ? "Metrics query failed"
+                  : `${metrics.companyWorkspaces} company · ${metrics.personalWorkspaces} personal`
+              }
             />
             <PlatformStatCard
               icon={<ShieldCheck className="h-4 w-4 text-purple-300" />}
               label="Platform Admins"
-              value={metrics.activePlatformAdmins}
+              value={
+                sectionErrors?.metrics && sectionErrors?.admins
+                  ? null
+                  : metrics.activePlatformAdmins
+              }
               sub={`DB ${health.dbConnected ? "Healthy" : "Unavailable"}${
                 health.dbLatencyMs !== null ? ` (${health.dbLatencyMs}ms)` : ""
               }`}
@@ -700,7 +709,15 @@ export function SuperAdminDashboard({
                 </Link>
               </CardHeader>
               <CardContent className="pt-3 space-y-2">
-                {initialData.auditLogs.length === 0 ? (
+                {auditLoadError ? (
+                  <SectionErrorBanner
+                    message={`Audit activity unavailable: ${auditLoadError}`}
+                    retrying={auditLoading}
+                    onRetry={() =>
+                      void fetchAuditPage(1, auditSearch, auditTargetFilter)
+                    }
+                  />
+                ) : initialData.auditLogs.length === 0 ? (
                   <p className="py-6 text-center text-xs text-slate-400">
                     No platform admin events recorded yet.
                   </p>
@@ -859,16 +876,25 @@ export function SuperAdminDashboard({
             </form>
 
             {wsLoadError && (
-              <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
-                {wsLoadError}
-              </div>
+              <SectionErrorBanner
+                message={wsLoadError}
+                retrying={wsLoading}
+                onRetry={() =>
+                  void fetchWorkspacesPage(
+                    wsPageData.page,
+                    wsSearch,
+                    wsStatusFilter,
+                    wsTypeFilter,
+                  )
+                }
+              />
             )}
 
             {wsLoading && filteredWorkspaces.length === 0 ? (
               <p className="py-10 text-center text-xs text-slate-400">
                 Loading workspaces...
               </p>
-            ) : filteredWorkspaces.length === 0 ? (
+            ) : !wsLoadError && filteredWorkspaces.length === 0 ? (
               <p className="py-10 text-center text-xs text-slate-400">
                 No workspaces match current filters.
               </p>
@@ -1026,16 +1052,20 @@ export function SuperAdminDashboard({
             </form>
 
             {userLoadError && (
-              <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
-                {userLoadError}
-              </div>
+              <SectionErrorBanner
+                message={userLoadError}
+                retrying={userLoading}
+                onRetry={() =>
+                  void fetchUsersPage(userPageData.page, userSearch, userFilter)
+                }
+              />
             )}
 
             {userLoading && filteredUsers.length === 0 ? (
               <p className="py-10 text-center text-xs text-slate-400">
                 Loading users...
               </p>
-            ) : filteredUsers.length === 0 ? (
+            ) : !userLoadError && filteredUsers.length === 0 ? (
               <p className="py-10 text-center text-xs text-slate-400">
                 No users match your search.
               </p>
@@ -1179,7 +1209,11 @@ export function SuperAdminDashboard({
             <CardHeader className="flex flex-col gap-3 border-b border-slate-800 sm:flex-row sm:items-center sm:justify-between">
               <div>
                 <CardTitle className="text-base text-slate-100">
-                  Platform Super Administrators ({activeAdminIds.length} Active)
+                  Platform Super Administrators (
+                  {sectionErrors?.admins
+                    ? "Unavailable"
+                    : `${activeAdminIds.length} Active`}
+                  )
                 </CardTitle>
                 <CardDescription className="text-slate-400">
                   Isolated from customer workspace roles. Database triggers prevent self-promotion and block revoking the last active Super Admin.
@@ -1196,6 +1230,12 @@ export function SuperAdminDashboard({
               </Button>
             </CardHeader>
             <CardContent className="pt-4 space-y-2.5">
+              {sectionErrors?.admins && (
+                <SectionErrorBanner
+                  message={`Failed to load administrators: ${sectionErrors.admins}`}
+                  onRetry={() => router.refresh()}
+                />
+              )}
               {initialData.admins.map((adm) => {
                 const isLastActive =
                   adm.status === "active" && activeAdminIds.length <= 1;
@@ -1344,9 +1384,17 @@ export function SuperAdminDashboard({
             </form>
 
             {auditLoadError && (
-              <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
-                {auditLoadError}
-              </div>
+              <SectionErrorBanner
+                message={auditLoadError}
+                retrying={auditLoading}
+                onRetry={() =>
+                  void fetchAuditPage(
+                    auditPageData.page,
+                    auditSearch,
+                    auditTargetFilter,
+                  )
+                }
+              />
             )}
 
             <div className="space-y-2">
@@ -1354,7 +1402,7 @@ export function SuperAdminDashboard({
                 <p className="py-10 text-center text-xs text-slate-400">
                   Loading audit logs...
                 </p>
-              ) : filteredAuditLogs.length === 0 ? (
+              ) : !auditLoadError && filteredAuditLogs.length === 0 ? (
                 <p className="py-10 text-center text-xs text-slate-400">
                   No platform audit events match your filter.
                 </p>
@@ -1407,6 +1455,13 @@ export function SuperAdminDashboard({
       {/* ================= SYSTEM HEALTH ================= */}
       {activeTab === "health" && (
         <div className="space-y-4">
+          {healthLoadError && (
+            <SectionErrorBanner
+              message={healthLoadError}
+              retrying={refreshingHealth}
+              onRetry={() => void refreshHealthNow()}
+            />
+          )}
           <Card className="border-slate-800 bg-[#141923] text-slate-100">
             <CardHeader className="flex flex-row items-center justify-between border-b border-slate-800">
               <div>
@@ -2045,6 +2100,35 @@ export function SuperAdminDashboard({
   );
 }
 
+function SectionErrorBanner({
+  message,
+  retrying = false,
+  onRetry,
+}: {
+  message: string;
+  retrying?: boolean;
+  onRetry: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
+      <div className="flex items-center gap-2 min-w-0">
+        <AlertTriangle className="h-4 w-4 shrink-0 text-rose-300" />
+        <span className="break-words">{message}</span>
+      </div>
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        disabled={retrying}
+        onClick={onRetry}
+        className="h-7 shrink-0 border-rose-400/40 bg-rose-500/15 px-2.5 text-[11px] text-rose-100 hover:bg-rose-500/25"
+      >
+        {retrying ? <Loader2 className="h-3 w-3 animate-spin" /> : "Retry"}
+      </Button>
+    </div>
+  );
+}
+
 function PlatformStatCard({
   icon,
   label,
@@ -2053,7 +2137,7 @@ function PlatformStatCard({
 }: {
   icon: React.ReactNode;
   label: string;
-  value: number;
+  value: number | null;
   sub: string;
 }) {
   return (
@@ -2064,7 +2148,13 @@ function PlatformStatCard({
           {icon}
         </div>
         <div className="text-2xl font-bold tabular-nums text-slate-100">
-          {value.toLocaleString("en-IN")}
+          {value === null ? (
+            <span className="text-base font-semibold text-rose-300">
+              Unavailable
+            </span>
+          ) : (
+            value.toLocaleString("en-IN")
+          )}
         </div>
         <div className="text-[11px] text-slate-400 truncate">{sub}</div>
       </CardContent>

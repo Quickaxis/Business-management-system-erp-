@@ -482,3 +482,40 @@ export function createLatestRequestGuard() {
   };
 }
 
+export interface SuperAdminSectionErrors {
+  metrics: string | null;
+  workspaces: string | null;
+  users: string | null;
+  admins: string | null;
+  auditLogs: string | null;
+  health: string | null;
+}
+
+export function createEmptySuperAdminSectionErrors(): SuperAdminSectionErrors {
+  return {
+    metrics: null,
+    workspaces: null,
+    users: null,
+    admins: null,
+    auditLogs: null,
+    health: null,
+  };
+}
+
+/**
+ * Reconciles active Platform Super Admin count from the verified platform_admins
+ * directory when available, avoiding stale or zeroed fallback counts.
+ */
+export function reconcileActivePlatformAdminCount(params: {
+  metricsCount: number | null;
+  admins: readonly PlatformAdminRecord[];
+  adminsError: string | null;
+}): number | null {
+  if (!params.adminsError) {
+    return params.admins.filter(
+      (a) => a.status === "active" && a.role === "super_admin",
+    ).length;
+  }
+  return params.metricsCount;
+}
+
