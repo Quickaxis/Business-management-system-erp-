@@ -879,3 +879,592 @@ export async function inviteWorkspaceMemberInSupportAction(
   };
 }
 
+function getServiceRoleAdminClient() {
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  const publicCfg = getSupabasePublicConfig();
+  if (!serviceRoleKey || !publicCfg) return null;
+  return {
+    publicCfg,
+    client: createClient(publicCfg.url, serviceRoleKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    }),
+  };
+}
+
+async function findAuthUserByEmail(
+  adminAuthClient: NonNullable<ReturnType<typeof getServiceRoleAdminClient>>["client"],
+  normalizedEmail: string,
+): Promise<{
+  user: {
+    id: string;
+    email?: string;
+    email_confirmed_at?: string | null;
+    last_sign_in_at?: string | null;
+  } | null;
+  error: string | null;
+}> {
+  const perPage = 1000;
+  let page = 1;
+  while (true) {
+    const listRes = await adminAuthClient.auth.admin.listUsers({ page, perPage });
+    if (listRes.error) {
+      return {
+        user: null,
+        error: `Unable to look up Auth user records: ${listRes.error.message}`,
+      };
+    }
+    const pageUsers = listRes.data?.users ?? [];
+    const found = pageUsers.find((u) => u.email?.toLowerCase() === normalizedEmail);
+    if (found) {
+      return { user: found, error: null };
+    }
+    const nextPage = (listRes.data as { nextPage?: number | null } | undefined)?.nextPage;
+    if (pageUsers.length < perPage || nextPage === null) {
+      break;
+    }
+    page = typeof nextPage === "number" && nextPage > page ? nextPage : page + 1;
+  }
+  return { user: null, error: null };
+}
+
+const createPlatformUserSchema = z.object({
+  fullName: z.string().trim().min(1, "Full name is required.").max(120),
+  email: z.string().trim().email("Valid email address is required."),
+  accountStatus: z.enum(["active", "suspended"]).default("active"),
+  memberships: z
+    .array(
+      z.object({
+        workspaceId: z.string().uuid("Invalid workspace identifier."),
+        role: z.enum(["owner", "admin", "member", "viewer"]),
+      }),
+    )
+    .default([]),
+  reason: z.string().trim().min(3, "Reason must be at least 3 characters.").max(500).optional(),
+});
+
+export async function createPlatformUserAction(
+  input: unknown,
+): Promise<
+  ActionResult<{
+    userId: string;
+    email: string;
+    emailSent: boolean;
+    assignedWorkspaces: number;
+  }>
+> {
+  const parsed = createPlatformUserSchema.safeParse(input);
+  if (!parsed.success) {
+    return { status: "error", message: formatZodError(parsed.error) };
+  }
+
+  const auth = await requirePlatformSuperAdminMutation("action");
+  if (!auth.ok) {
+    return { status: "error", message: auth.error };
+  }
+
+  const adminSvc = getServiceRoleAdminClient();
+  if (!adminSvc) {
+    return {
+      status: "error",
+      message: "Server Auth Admin service (SUPABASE_SERVICE_ROLE_KEY) is not configured.",
+    };
+  }
+
+  const normalizedEmail = parsed.data.email.toLowerCase();
+  const lookup = await findAuthUserByEmail(adminSvc.client, normalizedEmail);
+  if (lookup.error) {
+    return { status: "error", message: lookup.error };
+  }
+  if (lookup.user) {
+    return {
+      status: "error",
+      message:
+        "An account with this email already exists. Open the existing user to manage their profile or workspace memberships.",
+    };
+  }
+
+  const createRes = await adminSvc.client.auth.admin.createUser({
+    email: normalizedEmail,
+    email_confirm: false,
+    user_metadata: { full_name: parsed.data.fullName },
+  });
+
+  if (createRes.error || !createRes.data?.user?.id) {
+    return {
+      status: "error",
+      message: createRes.error?.message ?? "Unable to create Supabase Auth account.",
+    };
+  }
+
+  const newUserId = createRes.data.user.id;
+  const reason = parsed.data.reason ?? "Provisioned user via Platform Super Admin";
+
+  const { error: rpcErr } = await auth.supabase.rpc("platform_provision_user", {
+    p_user_id: newUserId,
+    p_full_name: parsed.data.fullName,
+    p_account_status: parsed.data.accountStatus,
+    p_memberships: parsed.data.memberships,
+    p_reason: reason,
+  });
+
+  if (rpcErr) {
+    // Fail-closed: ban the unprovisioned Auth user non-destructively if DB provisioning fails
+    await adminSvc.client.auth.admin
+      .updateUserById(newUserId, { ban_duration: "876000h" })
+      .catch(() => undefined);
+    return { status: "error", message: formatPlatformDbError(rpcErr) };
+  }
+
+  let emailSent = false;
+  if (parsed.data.accountStatus === "suspended") {
+    await adminSvc.client.auth.admin
+      .updateUserById(newUserId, { ban_duration: "876000h" })
+      .catch(() => undefined);
+  } else {
+    const inviteRes = await adminSvc.client.auth.admin.inviteUserByEmail(normalizedEmail, {
+      data: { full_name: parsed.data.fullName },
+    });
+    if (!inviteRes.error) {
+      emailSent = true;
+    } else if (/already\s+(?:been\s+)?registered|email_exists/i.test(inviteRes.error.message)) {
+      const otpRes = await adminSvc.client.auth.signInWithOtp({
+        email: normalizedEmail,
+        options: { shouldCreateUser: false },
+      });
+      emailSent = !otpRes.error;
+    }
+  }
+
+  revalidatePath("/super-admin");
+  return {
+    status: "success",
+    message:
+      parsed.data.accountStatus === "suspended"
+        ? `Created suspended user ${normalizedEmail} with ${parsed.data.memberships.length} workspace assignment(s).`
+        : emailSent
+          ? `Created user ${normalizedEmail}, assigned ${parsed.data.memberships.length} workspace(s), and sent account setup email.`
+          : `Created user ${normalizedEmail} and assigned ${parsed.data.memberships.length} workspace(s) (email delivery could not be confirmed; you can resend invitation from the user profile).`,
+    data: {
+      userId: newUserId,
+      email: normalizedEmail,
+      emailSent,
+      assignedWorkspaces: parsed.data.memberships.length,
+    },
+  };
+}
+
+const updateUserProfileSchema = z.object({
+  userId: z.string().uuid("Invalid user identifier."),
+  fullName: z.string().trim().min(1, "Full name is required.").max(120),
+  reason: z.string().trim().min(3, "Reason must be at least 3 characters.").max(500),
+});
+
+export async function updatePlatformUserProfileAction(
+  input: unknown,
+): Promise<ActionResult<{ userId: string; fullName: string }>> {
+  const parsed = updateUserProfileSchema.safeParse(input);
+  if (!parsed.success) {
+    return { status: "error", message: formatZodError(parsed.error) };
+  }
+
+  const auth = await requirePlatformSuperAdminMutation("action");
+  if (!auth.ok) {
+    return { status: "error", message: auth.error };
+  }
+
+  const { error } = await auth.supabase.rpc("platform_update_user_profile", {
+    p_target_user_id: parsed.data.userId,
+    p_full_name: parsed.data.fullName,
+    p_reason: parsed.data.reason,
+  });
+  if (error) {
+    return { status: "error", message: formatPlatformDbError(error) };
+  }
+
+  const adminSvc = getServiceRoleAdminClient();
+  if (adminSvc) {
+    await adminSvc.client.auth.admin
+      .updateUserById(parsed.data.userId, {
+        user_metadata: { full_name: parsed.data.fullName },
+      })
+      .catch(() => undefined);
+  }
+
+  revalidatePath("/super-admin");
+  revalidatePath(`/super-admin/users/${parsed.data.userId}`);
+  return {
+    status: "success",
+    message: "User profile updated.",
+    data: { userId: parsed.data.userId, fullName: parsed.data.fullName },
+  };
+}
+
+const assignWorkspaceMemberSchema = z.object({
+  workspaceId: z.string().uuid("Invalid workspace identifier."),
+  targetUserId: z.string().uuid("Invalid user identifier."),
+  role: z.enum(["owner", "admin", "member", "viewer"]),
+  status: z.enum(["active", "invited", "suspended"]).default("active"),
+  reason: z.string().trim().min(3, "Reason must be at least 3 characters.").max(500),
+});
+
+export async function assignWorkspaceMemberAction(
+  input: unknown,
+): Promise<ActionResult<{ workspaceId: string; userId: string; role: string; status: string }>> {
+  const parsed = assignWorkspaceMemberSchema.safeParse(input);
+  if (!parsed.success) {
+    return { status: "error", message: formatZodError(parsed.error) };
+  }
+
+  const auth = await requirePlatformSuperAdminMutation("action");
+  if (!auth.ok) {
+    return { status: "error", message: auth.error };
+  }
+
+  const { error } = await auth.supabase.rpc("platform_admin_assign_workspace_member", {
+    p_workspace_id: parsed.data.workspaceId,
+    p_target_user_id: parsed.data.targetUserId,
+    p_role: parsed.data.role,
+    p_status: parsed.data.status,
+    p_reason: parsed.data.reason,
+  });
+
+  if (error) {
+    return { status: "error", message: formatPlatformDbError(error) };
+  }
+
+  revalidatePath("/super-admin");
+  revalidatePath(`/super-admin/users/${parsed.data.targetUserId}`);
+  revalidatePath(`/super-admin/workspaces/${parsed.data.workspaceId}`);
+  return {
+    status: "success",
+    message: "Workspace membership updated.",
+    data: {
+      workspaceId: parsed.data.workspaceId,
+      userId: parsed.data.targetUserId,
+      role: parsed.data.role,
+      status: parsed.data.status,
+    },
+  };
+}
+
+const removeWorkspaceMemberDirectSchema = z.object({
+  workspaceId: z.string().uuid("Invalid workspace identifier."),
+  targetUserId: z.string().uuid("Invalid user identifier."),
+  reason: z.string().trim().min(3, "Reason must be at least 3 characters.").max(500),
+});
+
+export async function removeWorkspaceMemberAction(
+  input: unknown,
+): Promise<ActionResult<{ workspaceId: string; userId: string }>> {
+  const parsed = removeWorkspaceMemberDirectSchema.safeParse(input);
+  if (!parsed.success) {
+    return { status: "error", message: formatZodError(parsed.error) };
+  }
+
+  const auth = await requirePlatformSuperAdminMutation("action");
+  if (!auth.ok) {
+    return { status: "error", message: auth.error };
+  }
+
+  const { error } = await auth.supabase.rpc("platform_admin_remove_workspace_member", {
+    p_workspace_id: parsed.data.workspaceId,
+    p_target_user_id: parsed.data.targetUserId,
+    p_reason: parsed.data.reason,
+  });
+
+  if (error) {
+    return { status: "error", message: formatPlatformDbError(error) };
+  }
+
+  revalidatePath("/super-admin");
+  revalidatePath(`/super-admin/users/${parsed.data.targetUserId}`);
+  revalidatePath(`/super-admin/workspaces/${parsed.data.workspaceId}`);
+  return {
+    status: "success",
+    message: "User removed from workspace.",
+    data: {
+      workspaceId: parsed.data.workspaceId,
+      userId: parsed.data.targetUserId,
+    },
+  };
+}
+
+const userAuthEmailActionSchema = z.object({
+  userId: z.string().uuid("Invalid user identifier."),
+  reason: z.string().trim().min(3, "Reason must be at least 3 characters.").max(500),
+});
+
+export async function sendUserPasswordResetAction(
+  input: unknown,
+): Promise<ActionResult<{ email: string }>> {
+  const parsed = userAuthEmailActionSchema.safeParse(input);
+  if (!parsed.success) {
+    return { status: "error", message: formatZodError(parsed.error) };
+  }
+
+  const auth = await requirePlatformSuperAdminMutation("action");
+  if (!auth.ok) {
+    return { status: "error", message: auth.error };
+  }
+
+  const adminSvc = getServiceRoleAdminClient();
+  if (!adminSvc) {
+    return {
+      status: "error",
+      message: "Server Auth Admin service (SUPABASE_SERVICE_ROLE_KEY) is not configured.",
+    };
+  }
+
+  const userRes = await adminSvc.client.auth.admin.getUserById(parsed.data.userId);
+  const email = userRes.data?.user?.email;
+  if (userRes.error || !email) {
+    return { status: "error", message: "Unable to resolve user email in Auth." };
+  }
+
+  const resetRes = await adminSvc.client.auth.resetPasswordForEmail(email);
+  if (resetRes.error) {
+    return { status: "error", message: resetRes.error.message };
+  }
+
+  await auth.supabase.rpc("platform_record_auth_admin_audit", {
+    p_target_user_id: parsed.data.userId,
+    p_action: "password_reset_sent",
+    p_reason: parsed.data.reason,
+    p_metadata: { email },
+  });
+
+  revalidatePath(`/super-admin/users/${parsed.data.userId}`);
+  return {
+    status: "success",
+    message: `Password reset email sent to ${email}.`,
+    data: { email },
+  };
+}
+
+export async function resendUserAccountInviteAction(
+  input: unknown,
+): Promise<ActionResult<{ email: string; method: "invitation_email" | "sign_in_link" }>> {
+  const parsed = userAuthEmailActionSchema.safeParse(input);
+  if (!parsed.success) {
+    return { status: "error", message: formatZodError(parsed.error) };
+  }
+
+  const auth = await requirePlatformSuperAdminMutation("action");
+  if (!auth.ok) {
+    return { status: "error", message: auth.error };
+  }
+
+  const adminSvc = getServiceRoleAdminClient();
+  if (!adminSvc) {
+    return {
+      status: "error",
+      message: "Server Auth Admin service (SUPABASE_SERVICE_ROLE_KEY) is not configured.",
+    };
+  }
+
+  const userRes = await adminSvc.client.auth.admin.getUserById(parsed.data.userId);
+  const targetUser = userRes.data?.user;
+  if (userRes.error || !targetUser?.email) {
+    return { status: "error", message: "Unable to resolve user email in Auth." };
+  }
+
+  let method: "invitation_email" | "sign_in_link" = "invitation_email";
+  if (!targetUser.email_confirmed_at && !targetUser.last_sign_in_at) {
+    const inviteRes = await adminSvc.client.auth.admin.inviteUserByEmail(targetUser.email);
+    if (inviteRes.error) {
+      if (/already\s+(?:been\s+)?registered|email_exists/i.test(inviteRes.error.message)) {
+        method = "sign_in_link";
+        const otpRes = await adminSvc.client.auth.signInWithOtp({
+          email: targetUser.email,
+          options: { shouldCreateUser: false },
+        });
+        if (otpRes.error) {
+          return { status: "error", message: otpRes.error.message };
+        }
+      } else {
+        return { status: "error", message: inviteRes.error.message };
+      }
+    }
+  } else {
+    method = "sign_in_link";
+    const otpRes = await adminSvc.client.auth.signInWithOtp({
+      email: targetUser.email,
+      options: { shouldCreateUser: false },
+    });
+    if (otpRes.error) {
+      return { status: "error", message: otpRes.error.message };
+    }
+  }
+
+  await auth.supabase.rpc("platform_record_auth_admin_audit", {
+    p_target_user_id: parsed.data.userId,
+    p_action: "user_invitation_resent",
+    p_reason: parsed.data.reason,
+    p_metadata: { email: targetUser.email, method },
+  });
+
+  revalidatePath(`/super-admin/users/${parsed.data.userId}`);
+  return {
+    status: "success",
+    message:
+      method === "invitation_email"
+        ? `Account invitation resent to ${targetUser.email}.`
+        : `Passwordless sign-in link sent to ${targetUser.email}.`,
+    data: { email: targetUser.email, method },
+  };
+}
+
+const createPlatformWorkspaceSchema = z.object({
+  name: z.string().trim().min(1, "Workspace name is required.").max(120),
+  type: z.enum(["company", "personal"]).default("company"),
+  businessType: z.string().trim().max(80).optional(),
+  ownerUserId: z.string().uuid("Initial owner is required."),
+  adminUserId: z.string().uuid().optional().nullable(),
+  initialInvites: z
+    .array(
+      z.object({
+        email: z.string().trim().email("Each invitee must have a valid email address."),
+        role: z.enum(["admin", "member", "viewer"]).default("member"),
+      }),
+    )
+    .default([]),
+  reason: z.string().trim().min(3, "Reason must be at least 3 characters.").max(500).optional(),
+});
+
+export async function createPlatformWorkspaceAction(
+  input: unknown,
+): Promise<ActionResult<{ workspaceId: string; name: string; invitedCount: number }>> {
+  const parsed = createPlatformWorkspaceSchema.safeParse(input);
+  if (!parsed.success) {
+    return { status: "error", message: formatZodError(parsed.error) };
+  }
+
+  const auth = await requirePlatformSuperAdminMutation("action");
+  if (!auth.ok) {
+    return { status: "error", message: auth.error };
+  }
+
+  const reason = parsed.data.reason ?? "Created workspace via Platform Super Admin";
+  const { data, error } = await auth.supabase.rpc("platform_create_workspace", {
+    p_name: parsed.data.name,
+    p_type: parsed.data.type,
+    p_business_type: parsed.data.businessType?.trim() || null,
+    p_owner_user_id: parsed.data.ownerUserId,
+    p_admin_user_id: parsed.data.adminUserId || null,
+    p_reason: reason,
+  });
+
+  if (error || !data) {
+    return { status: "error", message: formatPlatformDbError(error) };
+  }
+
+  const workspaceId = String((data as { workspace_id?: string }).workspace_id ?? "");
+  let invitedCount = 0;
+  const inviteWarnings: string[] = [];
+
+  if (workspaceId && parsed.data.initialInvites.length > 0) {
+    const adminSvc = getServiceRoleAdminClient();
+    if (!adminSvc) {
+      inviteWarnings.push("SUPABASE_SERVICE_ROLE_KEY not configured for initial invitations.");
+    } else {
+      for (const inv of parsed.data.initialInvites) {
+        const normalizedEmail = inv.email.toLowerCase();
+        const lookup = await findAuthUserByEmail(adminSvc.client, normalizedEmail);
+        let inviteUserId = lookup.user?.id ?? null;
+        let isNewUnconfirmed = Boolean(
+          lookup.user && !lookup.user.email_confirmed_at && !lookup.user.last_sign_in_at,
+        );
+
+        if (!inviteUserId) {
+          const createRes = await adminSvc.client.auth.admin.createUser({
+            email: normalizedEmail,
+            email_confirm: false,
+          });
+          if (createRes.error || !createRes.data?.user?.id) {
+            inviteWarnings.push(`${normalizedEmail}: ${createRes.error?.message ?? "Auth error"}`);
+            continue;
+          }
+          inviteUserId = createRes.data.user.id;
+          isNewUnconfirmed = true;
+        }
+
+        const { error: assignErr } = await auth.supabase.rpc(
+          "platform_admin_assign_workspace_member",
+          {
+            p_workspace_id: workspaceId,
+            p_target_user_id: inviteUserId,
+            p_role: inv.role,
+            p_status: "invited",
+            p_reason: `Initial workspace invitation (${reason})`,
+          },
+        );
+        if (assignErr) {
+          inviteWarnings.push(`${normalizedEmail}: ${assignErr.message}`);
+          continue;
+        }
+
+        if (isNewUnconfirmed) {
+          await adminSvc.client.auth.admin.inviteUserByEmail(normalizedEmail).catch(() => undefined);
+        } else {
+          await adminSvc.client.auth
+            .signInWithOtp({ email: normalizedEmail, options: { shouldCreateUser: false } })
+            .catch(() => undefined);
+        }
+        invitedCount += 1;
+      }
+    }
+  }
+
+  revalidatePath("/super-admin");
+  const warningSuffix =
+    inviteWarnings.length > 0 ? ` (Warnings: ${inviteWarnings.join("; ")})` : "";
+  return {
+    status: "success",
+    message: `Workspace "${parsed.data.name}" created${
+      invitedCount > 0 ? ` with ${invitedCount} initial invitation(s)` : ""
+    }.${warningSuffix}`,
+    data: { workspaceId, name: parsed.data.name, invitedCount },
+  };
+}
+
+const updatePlatformWorkspaceSchema = z.object({
+  workspaceId: z.string().uuid("Invalid workspace identifier."),
+  name: z.string().trim().min(1, "Workspace name is required.").max(120),
+  businessType: z.string().trim().max(80).optional().nullable(),
+  reason: z.string().trim().min(3, "Reason must be at least 3 characters.").max(500),
+});
+
+export async function updatePlatformWorkspaceAction(
+  input: unknown,
+): Promise<ActionResult<{ workspaceId: string; name: string }>> {
+  const parsed = updatePlatformWorkspaceSchema.safeParse(input);
+  if (!parsed.success) {
+    return { status: "error", message: formatZodError(parsed.error) };
+  }
+
+  const auth = await requirePlatformSuperAdminMutation("action");
+  if (!auth.ok) {
+    return { status: "error", message: auth.error };
+  }
+
+  const { error } = await auth.supabase.rpc("platform_update_workspace", {
+    p_workspace_id: parsed.data.workspaceId,
+    p_name: parsed.data.name,
+    p_business_type: parsed.data.businessType?.trim() || null,
+    p_reason: parsed.data.reason,
+  });
+
+  if (error) {
+    return { status: "error", message: formatPlatformDbError(error) };
+  }
+
+  revalidatePath("/super-admin");
+  revalidatePath(`/super-admin/workspaces/${parsed.data.workspaceId}`);
+  return {
+    status: "success",
+    message: "Workspace details updated.",
+    data: { workspaceId: parsed.data.workspaceId, name: parsed.data.name },
+  };
+}
+
+

@@ -7,11 +7,14 @@ import {
   ArrowLeft,
   Building2,
   ExternalLink,
+  Loader2,
   MailPlus,
   RefreshCw,
+  Save,
   Search,
   ShieldCheck,
   Trash2,
+  UserPlus,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -22,15 +25,23 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import {
+  assignWorkspaceMemberAction,
   enterPlatformSupportWorkspaceAction,
   inviteWorkspaceMemberInSupportAction,
   listWorkspaceInvitationDeliveriesAction,
-  manageWorkspaceMemberInSupportAction,
-  removeWorkspaceMemberInSupportAction,
+  removeWorkspaceMemberAction,
   resendWorkspaceInvitationInSupportAction,
   setWorkspacePlatformStatusAction,
+  updatePlatformWorkspaceAction,
   type InvitationDeliverySummary,
 } from "@/lib/actions/super-admin-actions";
 import {
@@ -38,6 +49,7 @@ import {
   formatPlatformStorageBytes,
   type PlatformAuditLogRecord,
   type PlatformPaginatedResult,
+  type PlatformUserDirectoryItem,
   type PlatformWorkspaceDetail,
   type PlatformWorkspaceMemberItem,
 } from "@/lib/super-admin/super-admin-utils";
@@ -55,11 +67,13 @@ export function SuperAdminWorkspaceDetail({
   workspace,
   initialMembersPage,
   initialAuditPage,
+  allUsers,
   initialSupportSessionActive,
 }: {
   workspace: PlatformWorkspaceDetail;
   initialMembersPage: PlatformPaginatedResult<PlatformWorkspaceMemberItem>;
   initialAuditPage: PlatformPaginatedResult<PlatformAuditLogRecord>;
+  allUsers: PlatformUserDirectoryItem[];
   initialSupportSessionActive: boolean;
 }) {
   const router = useRouter();
@@ -99,9 +113,43 @@ export function SuperAdminWorkspaceDetail({
   const [busyMemberId, setBusyMemberId] = React.useState<string | null>(null);
 
   // Workspace Settings state
+  const [editName, setEditName] = React.useState(workspace.name);
+  const [editBusinessType, setEditBusinessType] = React.useState(
+    workspace.businessType ?? "",
+  );
+  const [editReason, setEditReason] = React.useState("");
+  const [editBusy, setEditBusy] = React.useState(false);
+
   const [statusReason, setStatusReason] = React.useState("");
   const [statusConfirmed, setStatusConfirmed] = React.useState(false);
   const [statusBusy, setStatusBusy] = React.useState(false);
+
+  // Add Existing User state
+  const availableUsers = React.useMemo(
+    () =>
+      allUsers.filter(
+        (u) => !membersPage.items.some((m) => m.userId === u.userId),
+      ),
+    [allUsers, membersPage.items],
+  );
+  const [addUserId, setAddUserId] = React.useState(
+    availableUsers[0]?.userId ?? "",
+  );
+  const [addUserRole, setAddUserRole] = React.useState<
+    "owner" | "admin" | "member" | "viewer"
+  >("member");
+  const [addUserReason, setAddUserReason] = React.useState("");
+  const [addUserBusy, setAddUserBusy] = React.useState(false);
+
+  // Member confirmation dialog state
+  const [memberConfirm, setMemberConfirm] = React.useState<{
+    kind: "remove" | "status";
+    member: PlatformWorkspaceMemberItem;
+    nextStatus?: "active" | "suspended";
+  } | null>(null);
+  const [memberConfirmReason, setMemberConfirmReason] = React.useState("");
+  const [memberConfirmChecked, setMemberConfirmChecked] = React.useState(false);
+  const [memberConfirmBusy, setMemberConfirmBusy] = React.useState(false);
 
   const refreshDeliveries = React.useCallback(async () => {
     const res = await listWorkspaceInvitationDeliveriesAction(workspace.id);
@@ -265,44 +313,123 @@ export function SuperAdminWorkspaceDetail({
     }
   }
 
-  async function handleRemoveOrRevokeMember(m: PlatformWorkspaceMemberItem) {
-    setBusyMemberId(m.userId);
+  async function handleAddExistingUser(e: React.FormEvent) {
+    e.preventDefault();
+    if (!addUserId || addUserReason.trim().length < 3 || addUserBusy) return;
+    setAddUserBusy(true);
     setFeedback(null);
     try {
-      const res = await removeWorkspaceMemberInSupportAction({
+      const res = await assignWorkspaceMemberAction({
         workspaceId: workspace.id,
-        userId: m.userId,
-        reason:
-          m.memberStatus === "invited"
-            ? "Revoked pending workspace invitation"
-            : "Removed workspace member via Super Admin",
+        targetUserId: addUserId,
+        role: addUserRole,
+        status: "active",
+        reason: addUserReason.trim(),
       });
+      setFeedback({
+        type: res.status === "success" ? "success" : "error",
+        message: res.message ?? "Member added.",
+      });
+      if (res.status === "success") {
+        setAddUserId("");
+        setAddUserReason("");
+        await fetchMembers(1);
+        router.refresh();
+      }
+    } catch {
+      setFeedback({ type: "error", message: "Unable to add workspace member." });
+    } finally {
+      setAddUserBusy(false);
+    }
+  }
+
+  async function handleSaveWorkspaceDetails(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editName.trim() || editReason.trim().length < 3 || editBusy) return;
+    setEditBusy(true);
+    setFeedback(null);
+    try {
+      const res = await updatePlatformWorkspaceAction({
+        workspaceId: workspace.id,
+        name: editName.trim(),
+        businessType: editBusinessType.trim() || null,
+        reason: editReason.trim(),
+      });
+      setFeedback({
+        type: res.status === "success" ? "success" : "error",
+        message: res.message ?? "Workspace updated.",
+      });
+      if (res.status === "success") {
+        setEditReason("");
+        router.refresh();
+      }
+    } catch {
+      setFeedback({ type: "error", message: "Unable to update workspace." });
+    } finally {
+      setEditBusy(false);
+    }
+  }
+
+  async function handleMemberConfirmSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (
+      !memberConfirm ||
+      !memberConfirmChecked ||
+      memberConfirmReason.trim().length < 3 ||
+      memberConfirmBusy
+    ) {
+      return;
+    }
+    setMemberConfirmBusy(true);
+    setFeedback(null);
+    try {
+      const res =
+        memberConfirm.kind === "remove"
+          ? await removeWorkspaceMemberAction({
+              workspaceId: workspace.id,
+              targetUserId: memberConfirm.member.userId,
+              reason: memberConfirmReason.trim(),
+            })
+          : await assignWorkspaceMemberAction({
+              workspaceId: workspace.id,
+              targetUserId: memberConfirm.member.userId,
+              role: memberConfirm.member.role as
+                | "owner"
+                | "admin"
+                | "member"
+                | "viewer",
+              status: memberConfirm.nextStatus ?? "suspended",
+              reason: memberConfirmReason.trim(),
+            });
       setFeedback({
         type: res.status === "success" ? "success" : "error",
         message: res.message ?? "Member updated.",
       });
       if (res.status === "success") {
+        setMemberConfirm(null);
+        setMemberConfirmReason("");
+        setMemberConfirmChecked(false);
         await fetchMembers(membersPage.page);
         router.refresh();
       }
     } catch {
-      setFeedback({ type: "error", message: "Unable to remove workspace member." });
+      setFeedback({ type: "error", message: "Unable to update workspace member." });
     } finally {
-      setBusyMemberId(null);
+      setMemberConfirmBusy(false);
     }
   }
 
   async function handleChangeMemberStatus(
     m: PlatformWorkspaceMemberItem,
     nextRole: "owner" | "admin" | "member" | "viewer",
-    nextStatus: "active" | "suspended",
+    nextStatus: "active" | "invited" | "suspended",
   ) {
     setBusyMemberId(m.userId);
     setFeedback(null);
     try {
-      const res = await manageWorkspaceMemberInSupportAction({
+      const res = await assignWorkspaceMemberAction({
         workspaceId: workspace.id,
-        userId: m.userId,
+        targetUserId: m.userId,
         role: nextRole,
         status: nextStatus,
         reason: `Updated member role/status to ${nextRole}/${nextStatus}`,
@@ -508,6 +635,73 @@ export function SuperAdminWorkspaceDetail({
             </div>
           )}
 
+          {/* Add Existing Platform User */}
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="flex items-center gap-2 text-sm">
+                <UserPlus className="h-4 w-4 text-violet-600" />
+                Add Existing User to {workspace.name}
+              </CardTitle>
+              <CardDescription className="text-xs">
+                Assign an existing platform user directly with a workspace-scoped role (Owner, Admin, Member, or Viewer).
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <form
+                onSubmit={(e) => void handleAddExistingUser(e)}
+                className="grid gap-3 sm:grid-cols-4"
+              >
+                <select
+                  value={addUserId}
+                  onChange={(e) => setAddUserId(e.target.value)}
+                  disabled={availableUsers.length === 0}
+                  className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900 sm:col-span-2"
+                >
+                  {availableUsers.length === 0 ? (
+                    <option value="">All listed users are already members</option>
+                  ) : (
+                    availableUsers.map((u) => (
+                      <option key={u.userId} value={u.userId}>
+                        {u.fullName || u.email} ({u.email})
+                      </option>
+                    ))
+                  )}
+                </select>
+                <select
+                  value={addUserRole}
+                  onChange={(e) =>
+                    setAddUserRole(
+                      e.target.value as "owner" | "admin" | "member" | "viewer",
+                    )
+                  }
+                  className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
+                >
+                  <option value="owner">Owner</option>
+                  <option value="admin">Admin</option>
+                  <option value="member">Member</option>
+                  <option value="viewer">Viewer</option>
+                </select>
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={
+                    addUserBusy ||
+                    !addUserId ||
+                    addUserReason.trim().length < 3
+                  }
+                >
+                  {addUserBusy ? "Adding..." : "Add Member"}
+                </Button>
+                <Input
+                  value={addUserReason}
+                  onChange={(e) => setAddUserReason(e.target.value)}
+                  placeholder="Audit reason (min 3 characters)"
+                  className="h-8 text-xs sm:col-span-4"
+                />
+              </form>
+            </CardContent>
+          </Card>
+
           {/* Invite Member Form: Workspaces -> Manage -> Members -> Invite Member */}
           <Card>
             <CardHeader className="pb-3">
@@ -664,9 +858,31 @@ export function SuperAdminWorkspaceDetail({
                             </td>
                             <td className="py-2.5 pr-3 text-slate-600">{m.email}</td>
                             <td className="py-2.5 pr-3">
-                              <Badge variant="outline" className="capitalize">
-                                {m.role}
-                              </Badge>
+                              <select
+                                aria-label={`Role for ${m.fullName || m.email}`}
+                                value={m.role}
+                                disabled={rowBusy}
+                                onChange={(e) =>
+                                  void handleChangeMemberStatus(
+                                    m,
+                                    e.target.value as
+                                      | "owner"
+                                      | "admin"
+                                      | "member"
+                                      | "viewer",
+                                    m.memberStatus as
+                                      | "active"
+                                      | "invited"
+                                      | "suspended",
+                                  )
+                                }
+                                className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-900"
+                              >
+                                <option value="owner">owner</option>
+                                <option value="admin">admin</option>
+                                <option value="member">member</option>
+                                <option value="viewer">viewer</option>
+                              </select>
                             </td>
                             <td className="py-2.5 pr-3">
                               <div className="flex flex-wrap items-center gap-1">
@@ -710,14 +926,16 @@ export function SuperAdminWorkspaceDetail({
                                     type="button"
                                     size="sm"
                                     variant="outline"
-                                    disabled={!supportActive || rowBusy}
-                                    onClick={() =>
-                                      void handleChangeMemberStatus(
-                                        m,
-                                        m.role as "admin" | "member" | "viewer",
-                                        "suspended",
-                                      )
-                                    }
+                                    disabled={rowBusy}
+                                    onClick={() => {
+                                      setMemberConfirm({
+                                        kind: "status",
+                                        member: m,
+                                        nextStatus: "suspended",
+                                      });
+                                      setMemberConfirmReason("");
+                                      setMemberConfirmChecked(false);
+                                    }}
                                   >
                                     Suspend
                                   </Button>
@@ -727,14 +945,16 @@ export function SuperAdminWorkspaceDetail({
                                     type="button"
                                     size="sm"
                                     variant="outline"
-                                    disabled={!supportActive || rowBusy}
-                                    onClick={() =>
-                                      void handleChangeMemberStatus(
-                                        m,
-                                        m.role as "owner" | "admin" | "member" | "viewer",
-                                        "active",
-                                      )
-                                    }
+                                    disabled={rowBusy}
+                                    onClick={() => {
+                                      setMemberConfirm({
+                                        kind: "status",
+                                        member: m,
+                                        nextStatus: "active",
+                                      });
+                                      setMemberConfirmReason("");
+                                      setMemberConfirmChecked(false);
+                                    }}
                                   >
                                     Reactivate
                                   </Button>
@@ -744,8 +964,15 @@ export function SuperAdminWorkspaceDetail({
                                     type="button"
                                     size="sm"
                                     variant="outline"
-                                    disabled={!supportActive || rowBusy}
-                                    onClick={() => void handleRemoveOrRevokeMember(m)}
+                                    disabled={rowBusy}
+                                    onClick={() => {
+                                      setMemberConfirm({
+                                        kind: "remove",
+                                        member: m,
+                                      });
+                                      setMemberConfirmReason("");
+                                      setMemberConfirmChecked(false);
+                                    }}
                                   >
                                     <Trash2 className="mr-1 h-3 w-3" />
                                     {m.memberStatus === "invited" ? "Revoke" : "Remove"}
@@ -792,44 +1019,116 @@ export function SuperAdminWorkspaceDetail({
       )}
 
       {activeTab === "settings" && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Workspace Operational Status</CardTitle>
-            <CardDescription className="text-xs">
-              Suspending a workspace blocks tenant mutations and revokes active support sessions while preserving all workspace records.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            <Input
-              value={statusReason}
-              onChange={(e) => setStatusReason(e.target.value)}
-              placeholder="Mandatory audit reason (min 3 characters)"
-              className="h-9 text-xs"
-            />
-            <label className="flex items-center gap-2 text-xs text-slate-700">
-              <input
-                type="checkbox"
-                checked={statusConfirmed}
-                onChange={(e) => setStatusConfirmed(e.target.checked)}
+        <div className="space-y-4">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Edit Workspace Details</CardTitle>
+              <CardDescription className="text-xs">
+                Update workspace name or business category. Workspace type ({workspace.type}) is immutable after creation.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <form
+                onSubmit={(e) => void handleSaveWorkspaceDetails(e)}
+                className="space-y-3"
+              >
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label
+                      htmlFor="ws-edit-name"
+                      className="mb-1 block text-xs font-medium text-slate-700"
+                    >
+                      Workspace Name
+                    </label>
+                    <Input
+                      id="ws-edit-name"
+                      required
+                      value={editName}
+                      onChange={(e) => setEditName(e.target.value)}
+                      className="h-9 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="ws-edit-business-type"
+                      className="mb-1 block text-xs font-medium text-slate-700"
+                    >
+                      Business Category (Optional)
+                    </label>
+                    <Input
+                      id="ws-edit-business-type"
+                      value={editBusinessType}
+                      onChange={(e) => setEditBusinessType(e.target.value)}
+                      placeholder="Wholesale, Manufacturing..."
+                      className="h-9 text-xs"
+                    />
+                  </div>
+                </div>
+                <Input
+                  required
+                  minLength={3}
+                  value={editReason}
+                  onChange={(e) => setEditReason(e.target.value)}
+                  placeholder="Audit reason for workspace update (min 3 characters)"
+                  className="h-9 text-xs"
+                />
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={
+                    editBusy || !editName.trim() || editReason.trim().length < 3
+                  }
+                >
+                  {editBusy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Save className="h-3.5 w-3.5" />
+                  )}
+                  Save Workspace Details
+                </Button>
+              </form>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Workspace Operational Status</CardTitle>
+              <CardDescription className="text-xs">
+                Suspending a workspace blocks tenant mutations and revokes active support sessions while preserving all workspace records and without suspending user accounts globally.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <Input
+                value={statusReason}
+                onChange={(e) => setStatusReason(e.target.value)}
+                placeholder="Mandatory audit reason (min 3 characters)"
+                className="h-9 text-xs"
               />
-              I confirm changing status for <strong>{workspace.name}</strong> to{" "}
-              <strong>{workspace.status === "suspended" ? "active" : "suspended"}</strong>.
-            </label>
-            <Button
-              type="button"
-              size="sm"
-              variant={workspace.status === "suspended" ? "default" : "danger"}
-              disabled={statusBusy || !statusConfirmed || statusReason.trim().length < 3}
-              onClick={() => void handleToggleWorkspaceStatus()}
-            >
-              {statusBusy
-                ? "Updating..."
-                : workspace.status === "suspended"
-                  ? "Reactivate Workspace"
-                  : "Suspend Workspace"}
-            </Button>
-          </CardContent>
-        </Card>
+              <label className="flex items-center gap-2 text-xs text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={statusConfirmed}
+                  onChange={(e) => setStatusConfirmed(e.target.checked)}
+                />
+                I confirm changing status for <strong>{workspace.name}</strong> to{" "}
+                <strong>{workspace.status === "suspended" ? "active" : "suspended"}</strong>.
+              </label>
+              <Button
+                type="button"
+                size="sm"
+                variant={workspace.status === "suspended" ? "default" : "danger"}
+                disabled={statusBusy || !statusConfirmed || statusReason.trim().length < 3}
+                onClick={() => void handleToggleWorkspaceStatus()}
+              >
+                {statusBusy
+                  ? "Updating..."
+                  : workspace.status === "suspended"
+                    ? "Reactivate Workspace"
+                    : "Suspend Workspace"}
+              </Button>
+            </CardContent>
+          </Card>
+        </div>
       )}
 
       {activeTab === "audit" && (
@@ -862,6 +1161,88 @@ export function SuperAdminWorkspaceDetail({
           </CardContent>
         </Card>
       )}
+
+      {/* Member Action Confirmation Dialog */}
+      <Dialog
+        open={Boolean(memberConfirm)}
+        onOpenChange={(o) => !o && setMemberConfirm(null)}
+      >
+        <DialogContent className="max-w-md border-slate-200 bg-white text-slate-900 shadow-xs">
+          <DialogHeader>
+            <DialogTitle className="text-slate-900">
+              {memberConfirm?.kind === "remove"
+                ? `Remove ${memberConfirm.member.fullName || memberConfirm.member.email}`
+                : memberConfirm?.nextStatus === "suspended"
+                  ? `Suspend Membership for ${memberConfirm?.member.fullName || memberConfirm?.member.email}`
+                  : `Reactivate Membership for ${memberConfirm?.member.fullName || memberConfirm?.member.email}`}
+            </DialogTitle>
+            <DialogDescription className="text-slate-500">
+              {memberConfirm?.kind === "remove"
+                ? "Removes this user from the workspace only. Their global account and other workspaces are unaffected."
+                : "Updates membership status in this workspace only and writes an immutable audit log entry."}
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={(e) => void handleMemberConfirmSubmit(e)} className="space-y-3">
+            <div>
+              <label
+                htmlFor="ws-member-confirm-reason"
+                className="mb-1 block text-xs font-medium text-slate-700"
+              >
+                Audit Reason
+              </label>
+              <Input
+                id="ws-member-confirm-reason"
+                required
+                minLength={3}
+                value={memberConfirmReason}
+                onChange={(e) => setMemberConfirmReason(e.target.value)}
+                placeholder="Provide reason for audit trail..."
+                className="border-slate-200 bg-white text-slate-900"
+              />
+            </div>
+            <label className="flex items-start gap-2 text-xs text-slate-600 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={memberConfirmChecked}
+                onChange={(e) => setMemberConfirmChecked(e.target.checked)}
+                className="mt-0.5 accent-violet-600"
+              />
+              <span>
+                I confirm this membership change in {workspace.name}.
+              </span>
+            </label>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setMemberConfirm(null)}
+                className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                disabled={
+                  !memberConfirmChecked ||
+                  memberConfirmReason.trim().length < 3 ||
+                  memberConfirmBusy
+                }
+                variant={
+                  memberConfirm?.kind === "remove" ||
+                  memberConfirm?.nextStatus === "suspended"
+                    ? "danger"
+                    : "default"
+                }
+              >
+                {memberConfirmBusy && (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                )}
+                Confirm
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

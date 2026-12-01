@@ -1465,4 +1465,85 @@ describe("P2 Server-Side Pagination, Storage Usage, Workspace Members & Error Bo
     assert.match(dashboardSrc, /Recent User Registrations/);
     assert.match(dashboardSrc, /Not Configured/);
   });
+
+  it("enforces Super Admin CRUD, multi-workspace membership, role separation, and audit attribution", () => {
+    const crudSql = fs.readFileSync(
+      path.resolve(
+        "supabase/migrations/20261202010000_super_admin_crud_operations.sql",
+      ),
+      "utf8",
+    );
+    const actionsSrc = fs.readFileSync(
+      path.resolve("src/lib/actions/super-admin-actions.ts"),
+      "utf8",
+    );
+    const exportRouteSrc = fs.readFileSync(
+      path.resolve("src/app/api/super-admin/export-users/route.ts"),
+      "utf8",
+    );
+    const userDetailSrc = fs.readFileSync(
+      path.resolve("src/components/super-admin/super-admin-user-detail.tsx"),
+      "utf8",
+    );
+    const wsDetailSrc = fs.readFileSync(
+      path.resolve("src/components/super-admin/super-admin-workspace-detail.tsx"),
+      "utf8",
+    );
+    const dashboardSrc = fs.readFileSync(
+      path.resolve("src/components/super-admin/super-admin-dashboard.tsx"),
+      "utf8",
+    );
+
+    // 1. User creation: Auth admin provisioning + fail-closed ban on DB failure + invite/setup email + audit
+    assert.match(actionsSrc, /export async function createPlatformUserAction/);
+    assert.match(actionsSrc, /adminSvc\.client\.auth\.admin\.createUser/);
+    assert.match(actionsSrc, /ban_duration:\s*"876000h"/);
+    assert.match(actionsSrc, /adminSvc\.client\.auth\.admin\.inviteUserByEmail/);
+    assert.match(crudSql, /create or replace function public\.platform_provision_user/i);
+    assert.match(crudSql, /'user_created'/);
+
+    // 2. Duplicate email protection in user creation
+    assert.match(actionsSrc, /An account with this email already exists/);
+
+    // 3. Multi-workspace assignment, role changes, membership suspension & removal
+    assert.match(crudSql, /create or replace function public\.platform_admin_assign_workspace_member/i);
+    assert.match(crudSql, /create or replace function public\.platform_admin_remove_workspace_member/i);
+    assert.match(crudSql, /pg_advisory_xact_lock\(hashtext\('workspace_members:' \|\| p_workspace_id::text\)\)/i);
+    assert.match(crudSql, /Cannot demote or suspend the last active workspace owner/i);
+    assert.match(crudSql, /Cannot remove the last active workspace owner/i);
+    assert.match(crudSql, /'workspace_member_added'/);
+    assert.match(crudSql, /'workspace_member_removed'/);
+
+    // 4. Workspace creation + initial owner/admin + edit details + audit
+    assert.match(crudSql, /create or replace function public\.platform_create_workspace/i);
+    assert.match(crudSql, /create or replace function public\.platform_update_workspace/i);
+    assert.match(crudSql, /'workspace_created'/);
+    assert.match(crudSql, /'workspace_updated'/);
+    assert.match(actionsSrc, /export async function createPlatformWorkspaceAction/);
+    assert.match(actionsSrc, /export async function updatePlatformWorkspaceAction/);
+
+    // 5. Password reset & invitation resend with audit attribution
+    assert.match(actionsSrc, /export async function sendUserPasswordResetAction/);
+    assert.match(actionsSrc, /export async function resendUserAccountInviteAction/);
+    assert.match(crudSql, /create or replace function public\.platform_record_auth_admin_audit/i);
+    assert.match(crudSql, /'password_reset_sent'/);
+    assert.match(crudSql, /'user_invitation_resent'/);
+
+    // 6. Strict Super Admin authorization on all new RPCs & export route
+    const superAdminChecks = crudSql.match(/private\.is_platform_super_admin\(\)/gi);
+    assert.ok((superAdminChecks?.length ?? 0) >= 7);
+    assert.match(crudSql, /revoke all on function public\.platform_create_workspace.*from public, anon/i);
+    assert.match(exportRouteSrc, /requirePlatformSuperAdminMutation\("api"\)/);
+    assert.match(exportRouteSrc, /csvSafeCell/);
+
+    // 7. UI controls present on Dashboard, User Detail, and Workspace Detail
+    assert.match(dashboardSrc, /Add User/);
+    assert.match(dashboardSrc, /Export Users/);
+    assert.match(dashboardSrc, /Create Workspace/);
+    assert.match(userDetailSrc, /Send Password Reset/);
+    assert.match(userDetailSrc, /Resend Invitation/);
+    assert.match(userDetailSrc, /Save Profile/);
+    assert.match(wsDetailSrc, /Add Existing User to/);
+    assert.match(wsDetailSrc, /Edit Workspace Details/);
+  });
 });

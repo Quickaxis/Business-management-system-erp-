@@ -5,6 +5,7 @@ import { requirePlatformSuperAdminPageContext } from "@/lib/auth/super-admin";
 import {
   queryPlatformAuditLogsPage,
   queryPlatformUserDetail,
+  queryPlatformWorkspacesPage,
 } from "@/lib/data/super-admin-queries";
 
 export default async function SuperAdminUserDetailPage({
@@ -23,12 +24,19 @@ export default async function SuperAdminUserDetailPage({
     );
   }
 
-  const [{ user, errorMessage }, auditRes] = await Promise.all([
+  const [{ user, errorMessage }, auditRes, workspacesRes] = await Promise.all([
     queryPlatformUserDetail(id),
     queryPlatformAuditLogsPage({
       page: 1,
       pageSize: 15,
       search: id,
+    }),
+    queryPlatformWorkspacesPage({
+      page: 1,
+      pageSize: 100,
+      search: "",
+      status: "all",
+      type: "all",
     }),
   ]);
 
@@ -52,6 +60,7 @@ export default async function SuperAdminUserDetailPage({
     <SuperAdminUserDetail
       user={user}
       recentAuditLogs={auditRes.pageData.items}
+      allWorkspaces={workspacesRes.pageData.items}
       currentAdminUserId={ctx.identity.userId}
     />
   );

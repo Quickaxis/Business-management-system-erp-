@@ -5,6 +5,7 @@ import { SuperAdminWorkspaceDetail } from "@/components/super-admin/super-admin-
 import { requirePlatformSuperAdminPageContext } from "@/lib/auth/super-admin";
 import {
   queryPlatformAuditLogsPage,
+  queryPlatformUsersPage,
   queryPlatformWorkspaceDetail,
   queryPlatformWorkspaceMembersPage,
 } from "@/lib/data/super-admin-queries";
@@ -33,7 +34,7 @@ export default async function SuperAdminWorkspaceDetailPage({
   );
   const supabase = await createSupabaseServerClient();
 
-  const [{ workspace, errorMessage }, membersRes, auditRes, verifyRes] =
+  const [{ workspace, errorMessage }, membersRes, auditRes, usersRes, verifyRes] =
     await Promise.all([
       queryPlatformWorkspaceDetail(id),
       queryPlatformWorkspaceMembersPage({
@@ -45,6 +46,12 @@ export default async function SuperAdminWorkspaceDetailPage({
         workspaceId: id,
         page: 1,
         pageSize: 25,
+      }),
+      queryPlatformUsersPage({
+        page: 1,
+        pageSize: 100,
+        search: "",
+        filter: "all",
       }),
       hasSupportCookie
         ? supabase.rpc("platform_verify_active_support_session", {
@@ -78,6 +85,7 @@ export default async function SuperAdminWorkspaceDetailPage({
       workspace={workspace}
       initialMembersPage={membersRes.pageData}
       initialAuditPage={auditRes.pageData}
+      allUsers={usersRes.pageData.items}
       initialSupportSessionActive={supportActive}
     />
   );

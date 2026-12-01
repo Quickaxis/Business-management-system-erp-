@@ -10,15 +10,19 @@ import {
   Building2,
   CheckCircle2,
   Database,
+  Download,
   FileClock,
   HardDrive,
   Loader2,
+  Plus,
   RefreshCw,
   Search,
   Server,
   ShieldAlert,
   ShieldCheck,
+  Trash2,
   UserCheck,
+  UserPlus,
   UserX,
   Users,
 } from "lucide-react";
@@ -41,6 +45,8 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import {
+  createPlatformUserAction,
+  createPlatformWorkspaceAction,
   enterPlatformSupportWorkspaceAction,
   listWorkspaceInvitationDeliveriesAction,
   resendWorkspaceInvitationInSupportAction,
@@ -249,6 +255,29 @@ export function SuperAdminDashboard({
   const [revokeReason, setRevokeReason] = React.useState("");
   const [revokeConfirmed, setRevokeConfirmed] = React.useState(false);
   const [revokeBusy, setRevokeBusy] = React.useState(false);
+
+  // Add User modal state
+  const [addUserOpen, setAddUserOpen] = React.useState(false);
+  const [newUserFullName, setNewUserFullName] = React.useState("");
+  const [newUserEmail, setNewUserEmail] = React.useState("");
+  const [newUserStatus, setNewUserStatus] = React.useState<"active" | "suspended">("active");
+  const [newUserMemberships, setNewUserMemberships] = React.useState<
+    Array<{ workspaceId: string; role: "owner" | "admin" | "member" | "viewer" }>
+  >([]);
+  const [newUserReason, setNewUserReason] = React.useState("");
+  const [newUserBusy, setNewUserBusy] = React.useState(false);
+
+  // Create Workspace modal state
+  const [createWsOpen, setCreateWsOpen] = React.useState(false);
+  const [newWsName, setNewWsName] = React.useState("");
+  const [newWsType, setNewWsType] = React.useState<"company" | "personal">("company");
+  const [newWsBusinessType, setNewWsBusinessType] = React.useState("");
+  const [newWsOwnerId, setNewWsOwnerId] = React.useState("");
+  const [newWsAdminId, setNewWsAdminId] = React.useState("");
+  const [newWsInvitesText, setNewWsInvitesText] = React.useState("");
+  const [newWsInviteRole, setNewWsInviteRole] = React.useState<"admin" | "member" | "viewer">("member");
+  const [newWsReason, setNewWsReason] = React.useState("");
+  const [newWsBusy, setNewWsBusy] = React.useState(false);
 
   const metrics = initialData.metrics;
 
@@ -706,6 +735,119 @@ export function SuperAdminDashboard({
     router.refresh();
   }
 
+  async function handleCreateUserSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (newUserBusy) return;
+    setNewUserBusy(true);
+    setBanner(null);
+
+    const res = await createPlatformUserAction({
+      fullName: newUserFullName,
+      email: newUserEmail,
+      accountStatus: newUserStatus,
+      memberships: newUserMemberships,
+      reason: newUserReason.trim() || undefined,
+    });
+
+    setNewUserBusy(false);
+    if (res.status === "error") {
+      setBanner({
+        type: "error",
+        text: res.message ?? "Unable to create user.",
+      });
+      return;
+    }
+
+    setAddUserOpen(false);
+    setNewUserFullName("");
+    setNewUserEmail("");
+    setNewUserStatus("active");
+    setNewUserMemberships([]);
+    setNewUserReason("");
+    setBanner({
+      type: "success",
+      text: res.message ?? "User created.",
+    });
+    void fetchUsersPage(1, userSearch, userFilter);
+    router.refresh();
+  }
+
+  async function handleCreateWorkspaceSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (newWsBusy) return;
+    setNewWsBusy(true);
+    setBanner(null);
+
+    const parsedInvites = newWsInvitesText
+      .split(/[\n,;]+/)
+      .map((item) => item.trim())
+      .filter(Boolean)
+      .map((email) => ({ email, role: newWsInviteRole }));
+
+    const res = await createPlatformWorkspaceAction({
+      name: newWsName,
+      type: newWsType,
+      businessType: newWsBusinessType.trim() || undefined,
+      ownerUserId: newWsOwnerId,
+      adminUserId: newWsAdminId || null,
+      initialInvites: parsedInvites,
+      reason: newWsReason.trim() || undefined,
+    });
+
+    setNewWsBusy(false);
+    if (res.status === "error") {
+      setBanner({
+        type: "error",
+        text: res.message ?? "Unable to create workspace.",
+      });
+      return;
+    }
+
+    setCreateWsOpen(false);
+    setNewWsName("");
+    setNewWsType("company");
+    setNewWsBusinessType("");
+    setNewWsOwnerId("");
+    setNewWsAdminId("");
+    setNewWsInvitesText("");
+    setNewWsInviteRole("member");
+    setNewWsReason("");
+    setBanner({
+      type: "success",
+      text: res.message ?? "Workspace created.",
+    });
+    void fetchWorkspacesPage(1, wsSearch, wsStatusFilter, wsTypeFilter);
+    router.refresh();
+  }
+
+  function handleExportUsers() {
+    const params = new URLSearchParams();
+    if (userSearch.trim()) params.set("search", userSearch.trim());
+    if (userAccountStatus === "active" || userAccountStatus === "suspended") {
+      params.set("status", userAccountStatus);
+    }
+    if (userPlatformAccess !== "all") {
+      params.set("platformAccess", userPlatformAccess);
+    }
+    if (userWorkspaceId !== "all") {
+      params.set("workspaceId", userWorkspaceId);
+    }
+    if (userWorkspaceRole !== "all") {
+      params.set("role", userWorkspaceRole);
+    }
+    params.set(
+      "sortBy",
+      userSortBy === "full_name" ? "name" : userSortBy,
+    );
+    params.set("sortDir", userSortDir);
+    const link = document.createElement("a");
+    link.href = `/api/super-admin/export-users?${params.toString()}`;
+    link.download = "platform-users-export.csv";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  }
+
   const sectionErrors = initialData.sectionErrors;
 
   return (
@@ -1106,13 +1248,24 @@ export function SuperAdminDashboard({
       {/* ================= WORKSPACES ================= */}
       {activeTab === "workspaces" && (
         <Card className="border-slate-200 bg-white text-slate-900 shadow-xs">
-          <CardHeader className="border-b border-slate-200">
-            <CardTitle className="text-base text-slate-900">
-              Platform Workspace Directory ({wsPageData.totalCount})
-            </CardTitle>
-            <CardDescription className="text-slate-500">
-              Workspace metadata, active document storage usage &amp; operational suspension controls. Financial records remain private to tenants.
-            </CardDescription>
+          <CardHeader className="flex flex-col gap-3 border-b border-slate-200 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <CardTitle className="text-base text-slate-900">
+                Platform Workspace Directory ({wsPageData.totalCount})
+              </CardTitle>
+              <CardDescription className="text-slate-500">
+                Workspace metadata, active document storage usage &amp; operational suspension controls. Financial records remain private to tenants.
+              </CardDescription>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => setCreateWsOpen(true)}
+              className="shrink-0 bg-violet-600 text-white hover:bg-violet-700"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Create Workspace
+            </Button>
           </CardHeader>
           <CardContent className="pt-4 space-y-4">
             <form
@@ -1324,13 +1477,36 @@ export function SuperAdminDashboard({
       {/* ================= USERS ================= */}
       {activeTab === "users" && (
         <Card className="border-slate-200 bg-white text-slate-900 shadow-xs">
-          <CardHeader className="border-b border-slate-200">
-            <CardTitle className="text-base text-slate-900">
-              Platform User Directory ({userPageData.totalCount})
-            </CardTitle>
-            <CardDescription className="text-slate-500">
-              Registered accounts, workspace memberships &amp; operational account status. Passwords and tokens are never exposed.
-            </CardDescription>
+          <CardHeader className="flex flex-col gap-3 border-b border-slate-200 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <CardTitle className="text-base text-slate-900">
+                Platform User Directory ({userPageData.totalCount})
+              </CardTitle>
+              <CardDescription className="text-slate-500">
+                Registered accounts, workspace memberships &amp; operational account status. Passwords and tokens are never exposed.
+              </CardDescription>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={handleExportUsers}
+                className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Export Users
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => setAddUserOpen(true)}
+                className="bg-violet-600 text-white hover:bg-violet-700"
+              >
+                <UserPlus className="h-3.5 w-3.5" />
+                Add User
+              </Button>
+            </div>
           </CardHeader>
           <CardContent className="pt-4 space-y-4">
             <form
@@ -2553,6 +2729,390 @@ export function SuperAdminDashboard({
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 )}
                 Revoke Role
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Add User Dialog */}
+      <Dialog open={addUserOpen} onOpenChange={(o) => !o && setAddUserOpen(false)}>
+        <DialogContent className="max-w-lg border-slate-200 bg-white text-slate-900 shadow-xs">
+          <DialogHeader>
+            <DialogTitle className="text-slate-900">Create Platform User</DialogTitle>
+            <DialogDescription className="text-slate-500">
+              Creates a Supabase Auth user, provisions their profile, assigns optional workspace memberships, and sends an account setup email.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleCreateUserSubmit} className="space-y-3">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label
+                  htmlFor="add-user-name"
+                  className="mb-1 block text-xs font-medium text-slate-700"
+                >
+                  Full Name
+                </label>
+                <Input
+                  id="add-user-name"
+                  required
+                  value={newUserFullName}
+                  onChange={(e) => setNewUserFullName(e.target.value)}
+                  placeholder="Aarav Mehta"
+                  className="border-slate-200 bg-white text-slate-900"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="add-user-email"
+                  className="mb-1 block text-xs font-medium text-slate-700"
+                >
+                  Email Address
+                </label>
+                <Input
+                  id="add-user-email"
+                  type="email"
+                  required
+                  value={newUserEmail}
+                  onChange={(e) => setNewUserEmail(e.target.value)}
+                  placeholder="aarav@company.com"
+                  className="border-slate-200 bg-white text-slate-900"
+                />
+              </div>
+            </div>
+            <div>
+              <label
+                htmlFor="add-user-status"
+                className="mb-1 block text-xs font-medium text-slate-700"
+              >
+                Initial Account Status
+              </label>
+              <select
+                id="add-user-status"
+                value={newUserStatus}
+                onChange={(e) =>
+                  setNewUserStatus(e.target.value as "active" | "suspended")
+                }
+                className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900"
+              >
+                <option value="active">Active (Send account setup / invite email)</option>
+                <option value="suspended">Suspended (Blocked until reactivated)</option>
+              </select>
+            </div>
+            <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-slate-700">
+                  Workspace Assignments (Optional, Multi-Workspace)
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={wsPageData.items.length === 0}
+                  onClick={() => {
+                    const available = wsPageData.items.find(
+                      (ws) =>
+                        !newUserMemberships.some((m) => m.workspaceId === ws.id),
+                    );
+                    if (available) {
+                      setNewUserMemberships((prev) => [
+                        ...prev,
+                        { workspaceId: available.id, role: "member" },
+                      ]);
+                    }
+                  }}
+                  className="h-7 border-slate-200 bg-white px-2 text-xs text-slate-700"
+                >
+                  <Plus className="h-3 w-3" />
+                  Assign Workspace
+                </Button>
+              </div>
+              {newUserMemberships.length === 0 ? (
+                <p className="text-xs text-slate-500">
+                  No workspaces selected. You can assign workspaces now or later from the user profile.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {newUserMemberships.map((entry, idx) => (
+                    <div key={`${entry.workspaceId}-${idx}`} className="flex items-center gap-2">
+                      <select
+                        value={entry.workspaceId}
+                        onChange={(e) => {
+                          const nextId = e.target.value;
+                          setNewUserMemberships((prev) =>
+                            prev.map((m, i) =>
+                              i === idx ? { ...m, workspaceId: nextId } : m,
+                            ),
+                          );
+                        }}
+                        className="h-8 flex-1 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-900"
+                      >
+                        {wsPageData.items.map((ws) => (
+                          <option key={ws.id} value={ws.id}>
+                            {ws.name} ({ws.type})
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        value={entry.role}
+                        onChange={(e) => {
+                          const nextRole = e.target.value as
+                            | "owner"
+                            | "admin"
+                            | "member"
+                            | "viewer";
+                          setNewUserMemberships((prev) =>
+                            prev.map((m, i) =>
+                              i === idx ? { ...m, role: nextRole } : m,
+                            ),
+                          );
+                        }}
+                        className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-900"
+                      >
+                        <option value="owner">Owner</option>
+                        <option value="admin">Admin</option>
+                        <option value="member">Member</option>
+                        <option value="viewer">Viewer</option>
+                      </select>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() =>
+                          setNewUserMemberships((prev) =>
+                            prev.filter((_, i) => i !== idx),
+                          )
+                        }
+                        className="h-8 px-2 text-rose-600 hover:bg-rose-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div>
+              <label
+                htmlFor="add-user-reason"
+                className="mb-1 block text-xs font-medium text-slate-700"
+              >
+                Audit Reason (Optional)
+              </label>
+              <Input
+                id="add-user-reason"
+                value={newUserReason}
+                onChange={(e) => setNewUserReason(e.target.value)}
+                placeholder="Onboarding new tenant administrator or team member..."
+                className="border-slate-200 bg-white text-slate-900"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setAddUserOpen(false)}
+                className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                disabled={newUserBusy || !newUserFullName.trim() || !newUserEmail.trim()}
+                className="bg-violet-600 text-white hover:bg-violet-700"
+              >
+                {newUserBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                Create User
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Create Workspace Dialog */}
+      <Dialog open={createWsOpen} onOpenChange={(o) => !o && setCreateWsOpen(false)}>
+        <DialogContent className="max-w-lg border-slate-200 bg-white text-slate-900 shadow-xs">
+          <DialogHeader>
+            <DialogTitle className="text-slate-900">Create Workspace</DialogTitle>
+            <DialogDescription className="text-slate-500">
+              Creates a tenant company or personal workspace transactionally with an initial owner, optional administrator, and initial invitations.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleCreateWorkspaceSubmit} className="space-y-3">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label
+                  htmlFor="create-ws-name"
+                  className="mb-1 block text-xs font-medium text-slate-700"
+                >
+                  Company / Workspace Name
+                </label>
+                <Input
+                  id="create-ws-name"
+                  required
+                  value={newWsName}
+                  onChange={(e) => setNewWsName(e.target.value)}
+                  placeholder="Acme Manufacturing Pvt Ltd"
+                  className="border-slate-200 bg-white text-slate-900"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="create-ws-type"
+                  className="mb-1 block text-xs font-medium text-slate-700"
+                >
+                  Workspace Type
+                </label>
+                <select
+                  id="create-ws-type"
+                  value={newWsType}
+                  onChange={(e) =>
+                    setNewWsType(e.target.value as "company" | "personal")
+                  }
+                  className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900"
+                >
+                  <option value="company">Company</option>
+                  <option value="personal">Personal</option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <label
+                htmlFor="create-ws-business-type"
+                className="mb-1 block text-xs font-medium text-slate-700"
+              >
+                Business Category (Optional)
+              </label>
+              <Input
+                id="create-ws-business-type"
+                value={newWsBusinessType}
+                onChange={(e) => setNewWsBusinessType(e.target.value)}
+                placeholder="Wholesale, Manufacturing, Consulting..."
+                className="border-slate-200 bg-white text-slate-900"
+              />
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label
+                  htmlFor="create-ws-owner"
+                  className="mb-1 block text-xs font-medium text-slate-700"
+                >
+                  Initial Owner
+                </label>
+                <select
+                  id="create-ws-owner"
+                  required
+                  value={newWsOwnerId}
+                  onChange={(e) => setNewWsOwnerId(e.target.value)}
+                  className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
+                >
+                  <option value="">Select active user...</option>
+                  {userPageData.items
+                    .filter((u) => u.accountStatus === "active")
+                    .map((u) => (
+                      <option key={u.userId} value={u.userId}>
+                        {u.fullName || u.email} ({u.email})
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <div>
+                <label
+                  htmlFor="create-ws-admin"
+                  className="mb-1 block text-xs font-medium text-slate-700"
+                >
+                  Initial Administrator (Optional)
+                </label>
+                <select
+                  id="create-ws-admin"
+                  value={newWsAdminId}
+                  onChange={(e) => setNewWsAdminId(e.target.value)}
+                  className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
+                >
+                  <option value="">None</option>
+                  {userPageData.items
+                    .filter(
+                      (u) =>
+                        u.accountStatus === "active" && u.userId !== newWsOwnerId,
+                    )
+                    .map((u) => (
+                      <option key={u.userId} value={u.userId}>
+                        {u.fullName || u.email} ({u.email})
+                      </option>
+                    ))}
+                </select>
+              </div>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div className="sm:col-span-2">
+                <label
+                  htmlFor="create-ws-invites"
+                  className="mb-1 block text-xs font-medium text-slate-700"
+                >
+                  Initial Member Invitations (Optional emails, comma/newline separated)
+                </label>
+                <Input
+                  id="create-ws-invites"
+                  value={newWsInvitesText}
+                  onChange={(e) => setNewWsInvitesText(e.target.value)}
+                  placeholder="ops@acme.com, finance@acme.com"
+                  className="border-slate-200 bg-white text-slate-900"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="create-ws-invite-role"
+                  className="mb-1 block text-xs font-medium text-slate-700"
+                >
+                  Invite Role
+                </label>
+                <select
+                  id="create-ws-invite-role"
+                  value={newWsInviteRole}
+                  onChange={(e) =>
+                    setNewWsInviteRole(
+                      e.target.value as "admin" | "member" | "viewer",
+                    )
+                  }
+                  className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
+                >
+                  <option value="admin">Admin</option>
+                  <option value="member">Member</option>
+                  <option value="viewer">Viewer</option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <label
+                htmlFor="create-ws-reason"
+                className="mb-1 block text-xs font-medium text-slate-700"
+              >
+                Audit Reason (Optional)
+              </label>
+              <Input
+                id="create-ws-reason"
+                value={newWsReason}
+                onChange={(e) => setNewWsReason(e.target.value)}
+                placeholder="New enterprise customer onboarding..."
+                className="border-slate-200 bg-white text-slate-900"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setCreateWsOpen(false)}
+                className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                disabled={newWsBusy || !newWsName.trim() || !newWsOwnerId}
+                className="bg-violet-600 text-white hover:bg-violet-700"
+              >
+                {newWsBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                Create Workspace
               </Button>
             </div>
           </form>
