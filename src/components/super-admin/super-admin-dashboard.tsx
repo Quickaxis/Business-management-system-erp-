@@ -42,7 +42,6 @@ import {
 import { Input } from "@/components/ui/input";
 import {
   enterPlatformSupportWorkspaceAction,
-  grantPlatformAdminAction,
   listWorkspaceInvitationDeliveriesAction,
   resendWorkspaceInvitationInSupportAction,
   type InvitationDeliverySummary,
@@ -64,6 +63,7 @@ import {
   type PlatformUserDirectoryItem,
   type PlatformWorkspaceDirectoryItem,
   type PlatformWorkspaceMemberItem,
+  type SystemHealthState,
 } from "@/lib/super-admin/super-admin-utils";
 import { cn } from "@/lib/utils";
 
@@ -142,9 +142,28 @@ export function SuperAdminDashboard({
   const [userFilter, setUserFilter] = React.useState<
     "all" | "active" | "suspended" | "admins"
   >("all");
+  const [userAccountStatus, setUserAccountStatus] = React.useState<
+    "all" | "active" | "suspended" | "missing_profile"
+  >("all");
+  const [userPlatformAccess, setUserPlatformAccess] = React.useState<
+    "all" | "super_admin" | "standard"
+  >("all");
+  const [userWorkspaceId, setUserWorkspaceId] = React.useState<string>("all");
+  const [userWorkspaceRole, setUserWorkspaceRole] = React.useState<
+    "all" | "owner" | "admin" | "member" | "viewer"
+  >("all");
+  const [userSortBy, setUserSortBy] = React.useState<
+    "created_at" | "full_name" | "last_sign_in_at"
+  >("created_at");
+  const [userSortDir, setUserSortDir] = React.useState<"desc" | "asc">("desc");
 
   const [auditSearch, setAuditSearch] = React.useState("");
   const [auditTargetFilter, setAuditTargetFilter] = React.useState<string>("all");
+  const [auditActorSearch, setAuditActorSearch] = React.useState("");
+  const [auditActionFilter, setAuditActionFilter] = React.useState("");
+  const [auditWorkspaceId, setAuditWorkspaceId] = React.useState("all");
+  const [auditFromDate, setAuditFromDate] = React.useState("");
+  const [auditToDate, setAuditToDate] = React.useState("");
 
   // Server-side paginated directory state
   const [wsPageData, setWsPageData] = React.useState<
@@ -224,12 +243,7 @@ export function SuperAdminDashboard({
   const [userConfirmed, setUserConfirmed] = React.useState(false);
   const [userBusy, setUserBusy] = React.useState(false);
 
-  // Grant & revoke super admin dialogs
-  const [grantOpen, setGrantOpen] = React.useState(false);
-  const [grantEmail, setGrantEmail] = React.useState("");
-  const [grantReason, setGrantReason] = React.useState("");
-  const [grantBusy, setGrantBusy] = React.useState(false);
-
+  // Revoke super admin dialog (UI promotion intentionally removed)
   const [revokeTarget, setRevokeTarget] =
     React.useState<PlatformAdminRecord | null>(null);
   const [revokeReason, setRevokeReason] = React.useState("");
@@ -285,16 +299,41 @@ export function SuperAdminDashboard({
   );
 
   const fetchUsersPage = React.useCallback(
-    async (page: number, searchVal = userSearch, filterVal = userFilter) => {
+    async (
+      page: number,
+      searchVal = userSearch,
+      filterVal = userFilter,
+      overrides?: {
+        accountStatus?: "all" | "active" | "suspended" | "missing_profile";
+        platformAccess?: "all" | "super_admin" | "standard";
+        workspaceId?: string;
+        workspaceRole?: "all" | "owner" | "admin" | "member" | "viewer";
+        sortBy?: "created_at" | "full_name" | "last_sign_in_at";
+        sortDir?: "asc" | "desc";
+      },
+    ) => {
       setUserLoading(true);
       setUserLoadError(null);
       try {
+        const acct = overrides?.accountStatus ?? userAccountStatus;
+        const pAccess = overrides?.platformAccess ?? userPlatformAccess;
+        const wsId = overrides?.workspaceId ?? userWorkspaceId;
+        const wsRole = overrides?.workspaceRole ?? userWorkspaceRole;
+        const sBy = overrides?.sortBy ?? userSortBy;
+        const sDir = overrides?.sortDir ?? userSortDir;
+
         const params = new URLSearchParams({
           kind: "users",
           page: String(page),
           pageSize: String(userPageData.pageSize),
           filter: filterVal,
+          accountStatus: acct,
+          platformAccess: pAccess,
+          workspaceRole: wsRole,
+          sortBy: sBy,
+          sortDir: sDir,
         });
+        if (wsId && wsId !== "all") params.set("workspaceId", wsId);
         if (searchVal.trim()) params.set("search", searchVal.trim());
         const res = await fetch(`/api/super-admin/directory?${params.toString()}`, {
           cache: "no-store",
@@ -313,14 +352,41 @@ export function SuperAdminDashboard({
         setUserLoading(false);
       }
     },
-    [userSearch, userFilter, userPageData.pageSize],
+    [
+      userSearch,
+      userFilter,
+      userAccountStatus,
+      userPlatformAccess,
+      userWorkspaceId,
+      userWorkspaceRole,
+      userSortBy,
+      userSortDir,
+      userPageData.pageSize,
+    ],
   );
 
   const fetchAuditPage = React.useCallback(
-    async (page: number, searchVal = auditSearch, targetVal = auditTargetFilter) => {
+    async (
+      page: number,
+      searchVal = auditSearch,
+      targetVal = auditTargetFilter,
+      overrides?: {
+        actorSearch?: string;
+        action?: string;
+        workspaceId?: string;
+        fromDate?: string;
+        toDate?: string;
+      },
+    ) => {
       setAuditLoading(true);
       setAuditLoadError(null);
       try {
+        const actor = overrides?.actorSearch ?? auditActorSearch;
+        const action = overrides?.action ?? auditActionFilter;
+        const wsId = overrides?.workspaceId ?? auditWorkspaceId;
+        const fromD = overrides?.fromDate ?? auditFromDate;
+        const toD = overrides?.toDate ?? auditToDate;
+
         const params = new URLSearchParams({
           kind: "audit",
           page: String(page),
@@ -328,6 +394,11 @@ export function SuperAdminDashboard({
           targetType: targetVal,
         });
         if (searchVal.trim()) params.set("search", searchVal.trim());
+        if (actor.trim()) params.set("actorSearch", actor.trim());
+        if (action.trim()) params.set("action", action.trim());
+        if (wsId && wsId !== "all") params.set("workspaceId", wsId);
+        if (fromD) params.set("fromDate", fromD);
+        if (toD) params.set("toDate", toD);
         const res = await fetch(`/api/super-admin/directory?${params.toString()}`, {
           cache: "no-store",
         });
@@ -345,7 +416,16 @@ export function SuperAdminDashboard({
         setAuditLoading(false);
       }
     },
-    [auditSearch, auditTargetFilter, auditPageData.pageSize],
+    [
+      auditSearch,
+      auditTargetFilter,
+      auditActorSearch,
+      auditActionFilter,
+      auditWorkspaceId,
+      auditFromDate,
+      auditToDate,
+      auditPageData.pageSize,
+    ],
   );
 
   const wsMembersGuardRef = React.useRef(createLatestRequestGuard());
@@ -583,36 +663,6 @@ export function SuperAdminDashboard({
     router.refresh();
   }
 
-  async function handleGrantAdminSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    if (grantBusy) return;
-    setGrantBusy(true);
-    setBanner(null);
-
-    const res = await grantPlatformAdminAction({
-      email: grantEmail,
-      reason: grantReason,
-    });
-
-    setGrantBusy(false);
-    if (res.status === "error") {
-      setBanner({
-        type: "error",
-        text: res.message ?? "Unable to grant Platform Super Admin.",
-      });
-      return;
-    }
-
-    setGrantOpen(false);
-    setGrantEmail("");
-    setGrantReason("");
-    setBanner({
-      type: "success",
-      text: res.message ?? "Platform Super Admin granted.",
-    });
-    router.refresh();
-  }
-
   async function handleRevokeAdminSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!revokeTarget || !revokeConfirmed || revokeBusy) return;
@@ -755,18 +805,84 @@ export function SuperAdminDashboard({
             />
           </div>
 
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <TrendBarCard
-              title="New User Signups (Last 14 Days · IST)"
-              points={metrics.userSignupsSeries}
-              barColorClass="bg-sky-400"
-            />
-            <TrendBarCard
-              title="Workspace Creations (Last 14 Days · IST)"
-              points={metrics.workspaceCreationsSeries}
-              barColorClass="bg-amber-400"
-            />
-          </div>
+          {/* Recent Registrations Table */}
+          <Card className="border-slate-200 bg-white text-slate-900 shadow-xs">
+            <CardHeader className="flex flex-row items-center justify-between border-b border-slate-200 pb-3">
+              <div>
+                <CardTitle className="text-sm text-slate-900">
+                  Recent User Registrations
+                </CardTitle>
+                <CardDescription className="text-slate-500">
+                  Newest registered accounts and their workspace memberships
+                </CardDescription>
+              </div>
+              <Link
+                href="/super-admin?tab=users"
+                className="text-xs font-medium text-violet-700 hover:underline"
+              >
+                View All Users
+              </Link>
+            </CardHeader>
+            <CardContent className="pt-3">
+              {initialData.users.length === 0 ? (
+                <p className="py-6 text-center text-xs text-slate-500">
+                  No registered users found.
+                </p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-slate-500">
+                        <th className="py-2 pr-3 font-semibold">User</th>
+                        <th className="py-2 pr-3 font-semibold">Email</th>
+                        <th className="py-2 pr-3 font-semibold">Status</th>
+                        <th className="py-2 pr-3 font-semibold">Access</th>
+                        <th className="py-2 pr-3 font-semibold">Workspaces</th>
+                        <th className="py-2 text-right font-semibold">Registered</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {initialData.users.slice(0, 6).map((u) => (
+                        <tr key={u.userId} className="hover:bg-slate-50/70">
+                          <td className="py-2 pr-3 font-medium text-slate-900">
+                            <Link
+                              href={`/super-admin/users/${u.userId}`}
+                              className="text-violet-700 hover:underline"
+                            >
+                              {u.fullName}
+                            </Link>
+                          </td>
+                          <td className="py-2 pr-3 text-slate-600">{u.email}</td>
+                          <td className="py-2 pr-3">
+                            <Badge
+                              variant={
+                                u.accountStatus === "active"
+                                  ? "positive"
+                                  : u.accountStatus === "suspended"
+                                    ? "negative"
+                                    : "warning"
+                              }
+                            >
+                              {u.accountStatus}
+                            </Badge>
+                          </td>
+                          <td className="py-2 pr-3">
+                            {u.isPlatformAdmin ? "Super Admin" : "Standard User"}
+                          </td>
+                          <td className="py-2 pr-3 text-slate-600">
+                            {u.memberships.length}
+                          </td>
+                          <td className="py-2 text-right text-slate-500">
+                            {formatIstDateTime(u.createdAt)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </CardContent>
+          </Card>
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <Card className="border-slate-200 bg-white text-slate-900 shadow-xs">
@@ -844,38 +960,62 @@ export function SuperAdminDashboard({
               <CardContent className="pt-3 space-y-2 text-xs">
                 <HealthSummaryLine
                   label="PostgreSQL Database"
-                  ok={health.dbConnected}
+                  state={health.dbConnected ? "healthy" : "error"}
                   detail={
                     health.dbConnected
-                      ? `Connected · ${health.dbLatencyMs ?? "—"} ms · ${formatBytes(health.dbSizeBytes)}`
-                      : "Unavailable"
+                      ? `Healthy · ${health.dbLatencyMs ?? "—"} ms · ${formatBytes(health.dbSizeBytes)}`
+                      : "Error: Database unreachable"
                   }
                 />
                 <HealthSummaryLine
                   label={`Private Storage (${health.storageProviderLabel})`}
-                  ok={health.storageBucketReachable}
+                  state={
+                    health.storageBucketReachable
+                      ? "healthy"
+                      : !health.storageConfigured
+                        ? "not_configured"
+                        : health.storageStatus === "bucket_missing"
+                          ? "warning"
+                          : "error"
+                  }
                   detail={
                     health.storageBucketReachable
-                      ? `Connected (${health.storageBucketId ?? "private"})`
+                      ? `Healthy (${health.storageBucketId ?? "private"})`
                       : health.storageConfigured
                         ? health.storageStatus === "bucket_missing"
-                          ? "Bucket migration pending"
-                          : "Configured · Verification attention"
+                          ? "Warning: Bucket migration pending"
+                          : "Error: Verification failed"
                         : "Not configured"
                   }
                 />
                 <HealthSummaryLine
-                  label="Automated Cron Secrets"
-                  ok={health.cronSecretConfigured && health.serviceRoleConfigured}
+                  label="Service Role Key"
+                  state={
+                    health.serviceRoleStatus ??
+                    (health.serviceRoleConfigured ? "healthy" : "not_configured")
+                  }
                   detail={
-                    health.cronSecretConfigured && health.serviceRoleConfigured
-                      ? "CRON_SECRET + Service Role ready"
-                      : "Not configured in this runtime"
+                    (health.serviceRoleStatus ??
+                      (health.serviceRoleConfigured ? "healthy" : "not_configured")) ===
+                    "healthy"
+                      ? "Healthy (configured server-side)"
+                      : health.serviceRoleConfigured
+                        ? "Warning: Unexpected key format"
+                        : "Not configured"
+                  }
+                />
+                <HealthSummaryLine
+                  label="CRON_SECRET"
+                  state={health.cronSecretConfigured ? "healthy" : "not_configured"}
+                  detail={
+                    health.cronSecretConfigured
+                      ? "Healthy (configured server-side)"
+                      : "Not configured"
                   }
                 />
                 <HealthSummaryLine
                   label="Latest Schema Migration"
-                  ok={Boolean(health.latestMigration)}
+                  state={health.latestMigration ? "healthy" : "warning"}
                   detail={
                     health.latestMigration
                       ? `${health.latestMigration} (${health.appliedMigrationsCount ?? "?"} applied)`
@@ -1078,9 +1218,22 @@ export function SuperAdminDashboard({
                         </Badge>
                       </div>
                       <div className="text-xs text-slate-500">
-                        Owner: <span className="text-slate-700">{ws.ownerName}</span>{" "}
-                        ({ws.ownerEmail}) · {ws.memberCount} active member
-                        {ws.memberCount === 1 ? "" : "s"} · Storage:{" "}
+                        Owner:{" "}
+                        <Link
+                          href={`/super-admin/users/${ws.ownerUserId}`}
+                          className="text-slate-700 hover:underline"
+                        >
+                          {ws.ownerName}
+                        </Link>{" "}
+                        ({ws.ownerEmail}) · Total members:{" "}
+                        <span className="font-medium text-slate-700">
+                          {ws.totalMemberCount ?? ws.memberCount}
+                        </span>{" "}
+                        · Active members:{" "}
+                        <span className="font-medium text-slate-700">
+                          {ws.activeMemberCount ?? ws.memberCount}
+                        </span>{" "}
+                        · Storage:{" "}
                         <span className="text-slate-700">
                           {ws.storageBytes !== null
                             ? `${formatPlatformStorageBytes(ws.storageBytes)} (${ws.documentCount ?? 0} docs)`
@@ -1096,20 +1249,25 @@ export function SuperAdminDashboard({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <Link
+                        href={`/super-admin/workspaces/${ws.id}`}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-violet-600 px-3 text-xs font-semibold text-white transition-colors hover:bg-violet-700"
+                      >
+                        Manage
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </Link>
                       <Button
                         type="button"
                         size="sm"
+                        variant="outline"
                         disabled={managingWorkspaceId === ws.id}
                         onClick={() => void handleManageWorkspace(ws)}
-                        className="bg-violet-600 text-white hover:bg-violet-700"
+                        className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
                       >
                         {managingWorkspaceId === ws.id ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
                         ) : (
-                          <>
-                            Manage
-                            <ArrowRight className="h-3.5 w-3.5" />
-                          </>
+                          "Open ERP"
                         )}
                       </Button>
                       <Button
@@ -1180,9 +1338,9 @@ export function SuperAdminDashboard({
                 e.preventDefault();
                 void fetchUsersPage(1, userSearch, userFilter);
               }}
-              className="flex flex-col gap-2 sm:flex-row sm:items-center"
+              className="grid gap-2 sm:grid-cols-2 lg:grid-cols-6"
             >
-              <div className="relative flex-1">
+              <div className="relative sm:col-span-2">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
                 <Input
                   value={userSearch}
@@ -1192,32 +1350,110 @@ export function SuperAdminDashboard({
                 />
               </div>
               <select
-                value={userFilter}
+                value={userAccountStatus}
                 onChange={(e) => {
-                  const next = e.target.value as
-                    | "all"
-                    | "active"
-                    | "suspended"
-                    | "admins";
-                  setUserFilter(next);
-                  void fetchUsersPage(1, userSearch, next);
+                  const next = e.target.value as typeof userAccountStatus;
+                  setUserAccountStatus(next);
+                  const nextFilter =
+                    next === "active" || next === "suspended" ? next : "all";
+                  setUserFilter(nextFilter);
+                  void fetchUsersPage(1, userSearch, nextFilter, {
+                    accountStatus: next,
+                  });
                 }}
-                className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900"
+                className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
               >
-                <option value="all">All Users</option>
-                <option value="active">Active Only</option>
-                <option value="suspended">Suspended Only</option>
-                <option value="admins">Platform Admins</option>
+                <option value="all">All Account Statuses</option>
+                <option value="active">Active</option>
+                <option value="suspended">Suspended</option>
+                <option value="missing_profile">Missing Profile</option>
               </select>
-              <Button
-                type="submit"
-                size="sm"
-                variant="outline"
-                disabled={userLoading}
-                className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              <select
+                value={userPlatformAccess}
+                onChange={(e) => {
+                  const next = e.target.value as typeof userPlatformAccess;
+                  setUserPlatformAccess(next);
+                  void fetchUsersPage(1, userSearch, userFilter, {
+                    platformAccess: next,
+                  });
+                }}
+                className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
               >
-                {userLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Search"}
-              </Button>
+                <option value="all">All Platform Access</option>
+                <option value="super_admin">Super Admin</option>
+                <option value="standard">Standard User</option>
+              </select>
+              <select
+                value={userWorkspaceId}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setUserWorkspaceId(next);
+                  void fetchUsersPage(1, userSearch, userFilter, {
+                    workspaceId: next,
+                  });
+                }}
+                className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
+              >
+                <option value="all">All Workspaces</option>
+                {initialData.workspaces.map((ws) => (
+                  <option key={ws.id} value={ws.id}>
+                    {ws.name}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={userWorkspaceRole}
+                onChange={(e) => {
+                  const next = e.target.value as typeof userWorkspaceRole;
+                  setUserWorkspaceRole(next);
+                  void fetchUsersPage(1, userSearch, userFilter, {
+                    workspaceRole: next,
+                  });
+                }}
+                className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
+              >
+                <option value="all">All Workspace Roles</option>
+                <option value="owner">Owner</option>
+                <option value="admin">Admin</option>
+                <option value="member">Member</option>
+                <option value="viewer">Viewer</option>
+              </select>
+              <div className="flex items-center gap-2 sm:col-span-2 lg:col-span-6">
+                <select
+                  value={userSortBy}
+                  onChange={(e) => {
+                    const next = e.target.value as typeof userSortBy;
+                    setUserSortBy(next);
+                    void fetchUsersPage(1, userSearch, userFilter, { sortBy: next });
+                  }}
+                  className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
+                >
+                  <option value="created_at">Sort by Date Created</option>
+                  <option value="full_name">Sort by Name</option>
+                  <option value="last_sign_in_at">Sort by Last Login</option>
+                </select>
+                <select
+                  value={userSortDir}
+                  onChange={(e) => {
+                    const next = e.target.value as typeof userSortDir;
+                    setUserSortDir(next);
+                    void fetchUsersPage(1, userSearch, userFilter, { sortDir: next });
+                  }}
+                  className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
+                >
+                  <option value="desc">Descending</option>
+                  <option value="asc">Ascending</option>
+                </select>
+                <Button
+                  type="submit"
+                  size="sm"
+                  variant="outline"
+                  disabled={userLoading}
+                  className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                >
+                  {userLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Apply Filters"}
+                </Button>
+              </div>
             </form>
 
             {userLoadError && (
@@ -1250,9 +1486,12 @@ export function SuperAdminDashboard({
                       <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
                         <div className="space-y-1 min-w-0">
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-sm font-semibold text-slate-900">
+                            <Link
+                              href={`/super-admin/users/${u.userId}`}
+                              className="text-sm font-semibold text-violet-700 hover:underline"
+                            >
                               {u.fullName}
-                            </span>
+                            </Link>
                             <span className="text-xs text-slate-500">
                               {u.email}
                             </span>
@@ -1385,18 +1624,9 @@ export function SuperAdminDashboard({
                   )
                 </CardTitle>
                 <CardDescription className="text-slate-500">
-                  Isolated from customer workspace roles. Database triggers prevent self-promotion and block revoking the last active Super Admin.
+                  Isolated from customer workspace roles. Platform Super Admin access is provisioned strictly via <code>platform_admins</code> database records and cannot be granted from workspace UI.
                 </CardDescription>
               </div>
-              <Button
-                type="button"
-                size="sm"
-                onClick={() => setGrantOpen(true)}
-                className="bg-violet-600 text-white hover:bg-violet-700"
-              >
-                <ShieldCheck className="h-3.5 w-3.5" />
-                Grant Super Admin
-              </Button>
             </CardHeader>
             <CardContent className="pt-4 space-y-2.5">
               {sectionErrors?.admins && (
@@ -1516,17 +1746,47 @@ export function SuperAdminDashboard({
                 e.preventDefault();
                 void fetchAuditPage(1, auditSearch, auditTargetFilter);
               }}
-              className="flex flex-col gap-2 sm:flex-row sm:items-center"
+              className="grid gap-2 sm:grid-cols-2 lg:grid-cols-6"
             >
-              <div className="relative flex-1">
+              <div className="relative sm:col-span-2">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
                 <Input
                   value={auditSearch}
                   onChange={(e) => setAuditSearch(e.target.value)}
-                  placeholder="Search actor, action, target, or reason..."
+                  placeholder="Search target, action, UUID, or reason..."
                   className="border-slate-200 bg-white pl-8 text-slate-900 placeholder:text-slate-500"
                 />
               </div>
+              <Input
+                value={auditActorSearch}
+                onChange={(e) => setAuditActorSearch(e.target.value)}
+                placeholder="Filter by actor name or UUID..."
+                className="h-9 border-slate-200 bg-white text-xs text-slate-900"
+              />
+              <Input
+                value={auditActionFilter}
+                onChange={(e) => setAuditActionFilter(e.target.value)}
+                placeholder="Exact action (e.g. support_session_started)"
+                className="h-9 border-slate-200 bg-white text-xs text-slate-900"
+              />
+              <select
+                value={auditWorkspaceId}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setAuditWorkspaceId(next);
+                  void fetchAuditPage(1, auditSearch, auditTargetFilter, {
+                    workspaceId: next,
+                  });
+                }}
+                className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
+              >
+                <option value="all">All Workspaces</option>
+                {initialData.workspaces.map((ws) => (
+                  <option key={ws.id} value={ws.id}>
+                    {ws.name}
+                  </option>
+                ))}
+              </select>
               <select
                 value={auditTargetFilter}
                 onChange={(e) => {
@@ -1534,22 +1794,39 @@ export function SuperAdminDashboard({
                   setAuditTargetFilter(next);
                   void fetchAuditPage(1, auditSearch, next);
                 }}
-                className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900"
+                className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
               >
-                <option value="all">All Targets</option>
+                <option value="all">All Target Types</option>
                 <option value="workspace">Workspaces</option>
                 <option value="user">Users</option>
                 <option value="platform_admin">Platform Admins</option>
+                <option value="system">System</option>
               </select>
-              <Button
-                type="submit"
-                size="sm"
-                variant="outline"
-                disabled={auditLoading}
-                className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-              >
-                {auditLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Search"}
-              </Button>
+              <div className="flex flex-wrap items-center gap-2 sm:col-span-2 lg:col-span-6">
+                <label className="text-[11px] text-slate-500">From:</label>
+                <Input
+                  type="date"
+                  value={auditFromDate}
+                  onChange={(e) => setAuditFromDate(e.target.value)}
+                  className="h-8 w-36 border-slate-200 bg-white text-xs text-slate-900"
+                />
+                <label className="text-[11px] text-slate-500">To:</label>
+                <Input
+                  type="date"
+                  value={auditToDate}
+                  onChange={(e) => setAuditToDate(e.target.value)}
+                  className="h-8 w-36 border-slate-200 bg-white text-xs text-slate-900"
+                />
+                <Button
+                  type="submit"
+                  size="sm"
+                  variant="outline"
+                  disabled={auditLoading}
+                  className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                >
+                  {auditLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Apply Filters"}
+                </Button>
+              </div>
             </form>
 
             {auditLoadError && (
@@ -1662,8 +1939,8 @@ export function SuperAdminDashboard({
               <HealthTile
                 icon={<Database className="h-4 w-4 text-sky-300" />}
                 title="PostgreSQL Connectivity"
-                status={health.dbConnected ? "Healthy" : "Unavailable"}
-                ok={health.dbConnected}
+                status={health.dbConnected ? "Healthy" : "Error"}
+                state={health.dbConnected ? "healthy" : "error"}
                 rows={[
                   {
                     label: "Round-trip latency",
@@ -1693,8 +1970,24 @@ export function SuperAdminDashboard({
               <HealthTile
                 icon={<Server className="h-4 w-4 text-emerald-700" />}
                 title="Application & Cron Runtime"
-                status="Online"
-                ok={true}
+                status={
+                  (health.serviceRoleStatus ??
+                    (health.serviceRoleConfigured ? "healthy" : "not_configured")) ===
+                    "healthy" && health.cronSecretConfigured
+                    ? "Healthy"
+                    : !health.serviceRoleConfigured || !health.cronSecretConfigured
+                      ? "Not Configured"
+                      : "Warning"
+                }
+                state={
+                  (health.serviceRoleStatus ??
+                    (health.serviceRoleConfigured ? "healthy" : "not_configured")) ===
+                    "healthy" && health.cronSecretConfigured
+                    ? "healthy"
+                    : !health.serviceRoleConfigured || !health.cronSecretConfigured
+                      ? "not_configured"
+                      : "warning"
+                }
                 rows={[
                   { label: "Node.js runtime", value: health.nodeVersion },
                   {
@@ -1704,14 +1997,20 @@ export function SuperAdminDashboard({
                   {
                     label: "CRON_SECRET",
                     value: health.cronSecretConfigured
-                      ? "Configured"
+                      ? "Healthy (Configured)"
                       : "Not configured",
                   },
                   {
                     label: "Service role key",
-                    value: health.serviceRoleConfigured
-                      ? "Configured"
-                      : "Not configured",
+                    value:
+                      (health.serviceRoleStatus ??
+                        (health.serviceRoleConfigured
+                          ? "healthy"
+                          : "not_configured")) === "healthy"
+                        ? "Healthy (Configured)"
+                        : health.serviceRoleConfigured
+                          ? "Warning (Check format)"
+                          : "Not configured",
                   },
                 ]}
               />
@@ -1720,13 +2019,23 @@ export function SuperAdminDashboard({
                 icon={<HardDrive className="h-4 w-4 text-purple-300" />}
                 title="Storage Provider & Auth Configuration"
                 status={
-                  health.storageBucketReachable
-                    ? "Connected"
-                    : health.storageConfigured
-                      ? "Attention"
-                      : "Not Configured"
+                  health.storageBucketReachable && health.siteUrlConfigured
+                    ? "Healthy"
+                    : !health.storageConfigured
+                      ? "Not Configured"
+                      : health.storageStatus === "bucket_missing" || !health.siteUrlConfigured
+                        ? "Warning"
+                        : "Error"
                 }
-                ok={health.storageBucketReachable && health.siteUrlConfigured}
+                state={
+                  health.storageBucketReachable && health.siteUrlConfigured
+                    ? "healthy"
+                    : !health.storageConfigured
+                      ? "not_configured"
+                      : health.storageStatus === "bucket_missing" || !health.siteUrlConfigured
+                        ? "warning"
+                        : "error"
+                }
                 rows={[
                   {
                     label: "Active storage provider",
@@ -1801,9 +2110,9 @@ export function SuperAdminDashboard({
                 icon={<ShieldAlert className="h-4 w-4 text-violet-700" />}
                 title="Background Queues & Telemetry"
                 status={
-                  health.recurringDueBacklog !== null ? "Tracked" : "Unavailable"
+                  health.recurringDueBacklog !== null ? "Healthy" : "Warning"
                 }
-                ok={health.recurringDueBacklog !== null}
+                state={health.recurringDueBacklog !== null ? "healthy" : "warning"}
                 rows={[
                   {
                     label: "Due auto-recurring queue",
@@ -2183,76 +2492,6 @@ export function SuperAdminDashboard({
         </DialogContent>
       </Dialog>
 
-      {/* Grant Super Admin Dialog */}
-      <Dialog open={grantOpen} onOpenChange={setGrantOpen}>
-        <DialogContent className="max-w-md border-slate-200 bg-white text-slate-900 shadow-xs">
-          <DialogHeader>
-            <DialogTitle className="text-slate-900">
-              Grant Platform Super Admin
-            </DialogTitle>
-            <DialogDescription className="text-slate-500">
-              User must already hold an active registered account in Auth.
-            </DialogDescription>
-          </DialogHeader>
-          <form onSubmit={handleGrantAdminSubmit} className="space-y-3">
-            <div>
-              <label
-                htmlFor="grant-admin-email"
-                className="mb-1 block text-xs font-medium text-slate-700"
-              >
-                Registered User Email
-              </label>
-              <Input
-                id="grant-admin-email"
-                type="email"
-                required
-                value={grantEmail}
-                onChange={(e) => setGrantEmail(e.target.value)}
-                placeholder="operator@company.com"
-                className="border-slate-200 bg-white text-slate-900"
-              />
-            </div>
-            <div>
-              <label
-                htmlFor="grant-admin-reason"
-                className="mb-1 block text-xs font-medium text-slate-700"
-              >
-                Justification Reason
-              </label>
-              <Input
-                id="grant-admin-reason"
-                required
-                minLength={3}
-                value={grantReason}
-                onChange={(e) => setGrantReason(e.target.value)}
-                placeholder="Primary backup SaaS operator..."
-                className="border-slate-200 bg-white text-slate-900"
-              />
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setGrantOpen(false)}
-                className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-              >
-                Cancel
-              </Button>
-              <Button
-                type="submit"
-                disabled={grantBusy || grantReason.trim().length < 3}
-                className="bg-violet-600 text-white hover:bg-violet-700"
-              >
-                {grantBusy && (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                )}
-                Grant Role
-              </Button>
-            </div>
-          </form>
-        </DialogContent>
-      </Dialog>
-
       {/* Revoke Super Admin Dialog */}
       <Dialog
         open={Boolean(revokeTarget)}
@@ -2385,74 +2624,22 @@ function PlatformStatCard({
   );
 }
 
-function TrendBarCard({
-  title,
-  points,
-  barColorClass,
-}: {
-  title: string;
-  points: { day: string; count: number }[];
-  barColorClass: string;
-}) {
-  const maxVal = Math.max(1, ...points.map((p) => p.count));
-  const total = points.reduce((acc, p) => acc + p.count, 0);
-  return (
-    <Card className="border-slate-200 bg-white text-slate-900 shadow-xs">
-      <CardHeader className="pb-2">
-        <div className="flex items-center justify-between">
-          <CardTitle className="text-sm text-slate-900">{title}</CardTitle>
-          <span className="text-xs font-semibold tabular-nums text-slate-600">
-            {total} total
-          </span>
-        </div>
-      </CardHeader>
-      <CardContent className="pt-2">
-        {points.length === 0 ? (
-          <div className="py-8 text-center text-xs text-slate-500">
-            Trend telemetry unavailable
-          </div>
-        ) : (
-          <div className="flex h-28 items-end gap-1.5 pt-2">
-            {points.map((pt) => {
-              const pct = Math.max(6, Math.round((pt.count / maxVal) * 100));
-              return (
-                <div
-                  key={pt.day}
-                  className="flex flex-1 flex-col items-center gap-1"
-                  title={`${pt.day}: ${pt.count}`}
-                >
-                  <span className="text-[10px] tabular-nums text-slate-500">
-                    {pt.count > 0 ? pt.count : ""}
-                  </span>
-                  <div className="w-full flex items-end h-16">
-                    <div
-                      style={{ height: `${pt.count === 0 ? 4 : pct}%` }}
-                      className={cn(
-                        "w-full rounded-t-sm transition-all",
-                        pt.count === 0 ? "bg-slate-800" : barColorClass,
-                      )}
-                    />
-                  </div>
-                  <span className="text-[9px] text-slate-500">
-                    {pt.day.slice(8)}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </CardContent>
-    </Card>
-  );
+function healthBadgeVariant(
+  state: SystemHealthState,
+): "positive" | "warning" | "negative" | "neutral" {
+  if (state === "healthy") return "positive";
+  if (state === "warning") return "warning";
+  if (state === "error") return "negative";
+  return "neutral";
 }
 
 function HealthSummaryLine({
   label,
-  ok,
+  state,
   detail,
 }: {
   label: string;
-  ok: boolean;
+  state: SystemHealthState;
   detail: string;
 }) {
   return (
@@ -2461,7 +2648,13 @@ function HealthSummaryLine({
       <span
         className={cn(
           "text-right text-[11px]",
-          ok ? "text-emerald-700" : "text-violet-700",
+          state === "healthy"
+            ? "text-emerald-700"
+            : state === "warning"
+              ? "text-amber-700"
+              : state === "error"
+                ? "text-rose-700"
+                : "text-slate-600",
         )}
       >
         {detail}
@@ -2474,13 +2667,13 @@ function HealthTile({
   icon,
   title,
   status,
-  ok,
+  state,
   rows,
 }: {
   icon: React.ReactNode;
   title: string;
   status: string;
-  ok: boolean;
+  state: SystemHealthState;
   rows: { label: string; value: string }[];
 }) {
   return (
@@ -2490,7 +2683,7 @@ function HealthTile({
           {icon}
           <span>{title}</span>
         </div>
-        <Badge variant={ok ? "positive" : "warning"}>{status}</Badge>
+        <Badge variant={healthBadgeVariant(state)}>{status}</Badge>
       </div>
       <div className="space-y-1.5 text-xs">
         {rows.map((r) => (

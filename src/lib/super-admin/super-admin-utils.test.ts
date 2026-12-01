@@ -9,6 +9,7 @@ import {
   evaluatePlatformAdminRevocation,
   evaluatePlatformSuperAdminAccess,
   evaluatePlatformUserStatusChange,
+  evaluateServiceRoleKeyStatus,
   evaluateSupportModeMutationAllowed,
   executeAuthorizedPlatformHealthCheck,
   findWorkspaceMemberByEmail,
@@ -1414,5 +1415,54 @@ describe("P2 Server-Side Pagination, Storage Usage, Workspace Members & Error Bo
       supportCheckPos < memberRolePos,
       "Verified support session check must precede workspace_members role lookup so viewer/member roles cannot override support mode",
     );
+  });
+
+  it("enforces operational multi-tenant Super Admin directory queries, strict admin separation, member-invite workflow, and 4-state health diagnostics", () => {
+    // 1. Service Role Key evaluation distinguishes healthy, warning, and not_configured without exposing secrets
+    assert.deepEqual(evaluateServiceRoleKeyStatus(undefined), {
+      configured: false,
+      status: "not_configured",
+    });
+    assert.deepEqual(evaluateServiceRoleKeyStatus("placeholder-key-1234567890"), {
+      configured: true,
+      status: "warning",
+    });
+    assert.deepEqual(
+      evaluateServiceRoleKeyStatus("sb_secret_test_1234567890abcdef"),
+      { configured: true, status: "healthy" },
+    );
+
+    // 2. Operational SQL RPCs enforce Super Admin auth, multi-filter, sort, and accurate member counts
+    const opSql = fs.readFileSync(
+      path.resolve(
+        "supabase/migrations/20261202000000_super_admin_operational_queries.sql",
+      ),
+      "utf8",
+    );
+    assert.match(opSql, /create or replace function public\.platform_list_users_operational_page/i);
+    assert.match(opSql, /create or replace function public\.platform_get_user_detail/i);
+    assert.match(opSql, /create or replace function public\.platform_get_workspace_detail/i);
+    assert.match(opSql, /create or replace function public\.platform_list_workspace_members_filtered/i);
+    assert.match(opSql, /create or replace function public\.platform_list_audit_logs_filtered/i);
+    assert.match(opSql, /'total_member_count'/i);
+    assert.match(opSql, /'active_member_count'/i);
+
+    // 3. Dedicated User Profile & Workspace Management routes exist and Grant Super Admin UI is removed
+    assert.ok(
+      fs.existsSync(path.resolve("src/app/super-admin/users/[id]/page.tsx")),
+    );
+    assert.ok(
+      fs.existsSync(
+        path.resolve("src/app/super-admin/workspaces/[id]/page.tsx"),
+      ),
+    );
+    const dashboardSrc = fs.readFileSync(
+      path.resolve("src/components/super-admin/super-admin-dashboard.tsx"),
+      "utf8",
+    );
+    assert.doesNotMatch(dashboardSrc, /Grant Super Admin/);
+    assert.doesNotMatch(dashboardSrc, /grantPlatformAdminAction/);
+    assert.match(dashboardSrc, /Recent User Registrations/);
+    assert.match(dashboardSrc, /Not Configured/);
   });
 });

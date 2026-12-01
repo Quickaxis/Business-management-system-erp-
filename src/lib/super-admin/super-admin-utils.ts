@@ -35,6 +35,8 @@ export interface PlatformOverviewMetrics {
   workspaceCreationsSeries: PlatformOverviewSeriesPoint[];
 }
 
+export type SystemHealthState = "healthy" | "warning" | "error" | "not_configured";
+
 export interface PlatformWorkspaceDirectoryItem {
   id: string;
   name: string;
@@ -47,10 +49,19 @@ export interface PlatformWorkspaceDirectoryItem {
   ownerName: string;
   ownerEmail: string;
   memberCount: number;
+  totalMemberCount?: number;
+  activeMemberCount?: number;
   documentCount: number | null;
   storageBytes: number | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface PlatformWorkspaceDetail extends PlatformWorkspaceDirectoryItem {
+  totalMemberCount: number;
+  activeMemberCount: number;
+  invitedMemberCount: number;
+  suspendedMemberCount: number;
 }
 
 export interface PlatformWorkspaceMemberItem {
@@ -79,6 +90,7 @@ export interface PlatformUserMembershipSummary {
   workspaceStatus: PlatformOperationalStatus;
   role: string;
   memberStatus: string;
+  joinedAt?: string;
 }
 
 export interface PlatformUserDirectoryItem {
@@ -92,6 +104,10 @@ export interface PlatformUserDirectoryItem {
   createdAt: string;
   lastSignInAt: string | null;
   memberships: PlatformUserMembershipSummary[];
+}
+
+export interface PlatformUserDetail extends PlatformUserDirectoryItem {
+  emailConfirmedAt: string | null;
 }
 
 export interface PlatformAdminRecord {
@@ -146,6 +162,7 @@ export interface PlatformSystemHealthSnapshot {
   storagePendingCleanupsCount: number | null;
   cronSecretConfigured: boolean;
   serviceRoleConfigured: boolean;
+  serviceRoleStatus?: SystemHealthState;
   siteUrlConfigured: boolean;
   nodeVersion: string;
   uptimeSeconds: number;
@@ -656,4 +673,27 @@ export async function findWorkspaceMemberByEmail(
     }
     page += 1;
   }
+}
+
+/**
+ * Evaluates SUPABASE_SERVICE_ROLE_KEY presence and non-placeholder format server-side
+ * without ever returning or logging the secret value.
+ */
+export function evaluateServiceRoleKeyStatus(rawKey: string | undefined): {
+  configured: boolean;
+  status: SystemHealthState;
+} {
+  const trimmed = rawKey?.trim() ?? "";
+  if (!trimmed) {
+    return { configured: false, status: "not_configured" };
+  }
+  const looksPlaceholder = /^(your-|placeholder|changeme|example)/i.test(trimmed);
+  const looksValidFormat =
+    !looksPlaceholder &&
+    (trimmed.startsWith("sb_secret_") || trimmed.split(".").length === 3) &&
+    trimmed.length >= 24;
+  return {
+    configured: true,
+    status: looksValidFormat ? "healthy" : "warning",
+  };
 }

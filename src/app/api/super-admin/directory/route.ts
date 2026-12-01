@@ -60,6 +60,17 @@ export async function GET(request: NextRequest) {
 
   if (kind === "users") {
     const filterParam = sp.get("filter");
+    const accountStatusParam = sp.get("accountStatus");
+    const platformAccessParam = sp.get("platformAccess");
+    const workspaceIdParam = sp.get("workspaceId");
+    const workspaceRoleParam = sp.get("workspaceRole");
+    const sortByParam = sp.get("sortBy");
+    const sortDirParam = sp.get("sortDir");
+    const safeWorkspaceId =
+      workspaceIdParam && uuidSchema.safeParse(workspaceIdParam).success
+        ? workspaceIdParam
+        : null;
+
     const res = await queryPlatformUsersPage({
       page,
       pageSize,
@@ -70,6 +81,32 @@ export async function GET(request: NextRequest) {
         filterParam === "admins"
           ? filterParam
           : "all",
+      accountStatus:
+        accountStatusParam === "active" ||
+        accountStatusParam === "suspended" ||
+        accountStatusParam === "missing_profile"
+          ? accountStatusParam
+          : undefined,
+      platformAccess:
+        platformAccessParam === "super_admin" ||
+        platformAccessParam === "standard"
+          ? platformAccessParam
+          : undefined,
+      workspaceId: safeWorkspaceId,
+      workspaceRole:
+        workspaceRoleParam === "owner" ||
+        workspaceRoleParam === "admin" ||
+        workspaceRoleParam === "member" ||
+        workspaceRoleParam === "viewer"
+          ? workspaceRoleParam
+          : "all",
+      sortBy:
+        sortByParam === "full_name" ||
+        sortByParam === "last_sign_in_at" ||
+        sortByParam === "created_at"
+          ? sortByParam
+          : "created_at",
+      sortDir: sortDirParam === "asc" ? "asc" : "desc",
     });
     if (res.errorMessage) {
       return NextResponse.json(
@@ -82,6 +119,15 @@ export async function GET(request: NextRequest) {
 
   if (kind === "audit") {
     const targetParam = sp.get("targetType");
+    const actionParam = sanitizePlatformSearchTerm(sp.get("action"));
+    const actorSearchParam = sanitizePlatformSearchTerm(sp.get("actorSearch"));
+    const wsIdParam = sp.get("workspaceId");
+    const safeWorkspaceId =
+      wsIdParam && uuidSchema.safeParse(wsIdParam).success ? wsIdParam : null;
+    const dateRe = /^\d{4}-\d{2}-\d{2}$/;
+    const fromDateParam = sp.get("fromDate");
+    const toDateParam = sp.get("toDate");
+
     const res = await queryPlatformAuditLogsPage({
       page,
       pageSize,
@@ -93,6 +139,12 @@ export async function GET(request: NextRequest) {
         targetParam === "system"
           ? targetParam
           : "all",
+      action: actionParam,
+      actorSearch: actorSearchParam,
+      workspaceId: safeWorkspaceId,
+      fromDate:
+        fromDateParam && dateRe.test(fromDateParam) ? fromDateParam : null,
+      toDate: toDateParam && dateRe.test(toDateParam) ? toDateParam : null,
     });
     if (res.errorMessage) {
       return NextResponse.json(
@@ -111,10 +163,26 @@ export async function GET(request: NextRequest) {
         { status: 400, headers: HEADERS },
       );
     }
+    const roleParam = sp.get("role");
+    const statusParam = sp.get("status");
     const res = await queryPlatformWorkspaceMembersPage({
       workspaceId: wsId,
       page,
       pageSize,
+      search,
+      role:
+        roleParam === "owner" ||
+        roleParam === "admin" ||
+        roleParam === "member" ||
+        roleParam === "viewer"
+          ? roleParam
+          : "all",
+      status:
+        statusParam === "active" ||
+        statusParam === "invited" ||
+        statusParam === "suspended"
+          ? statusParam
+          : "all",
     });
     if (res.errorMessage) {
       return NextResponse.json(
