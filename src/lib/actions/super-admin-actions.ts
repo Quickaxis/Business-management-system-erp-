@@ -927,20 +927,38 @@ async function findAuthUserByEmail(
   return { user: null, error: null };
 }
 
-const createPlatformUserSchema = z.object({
-  fullName: z.string().trim().min(1, "Full name is required.").max(120),
-  email: z.string().trim().email("Valid email address is required."),
-  accountStatus: z.enum(["active", "suspended"]).default("active"),
-  memberships: z
-    .array(
-      z.object({
-        workspaceId: z.string().uuid("Invalid workspace identifier."),
-        role: z.enum(["owner", "admin", "member", "viewer"]),
-      }),
-    )
-    .default([]),
-  reason: z.string().trim().min(3, "Reason must be at least 3 characters.").max(500).optional(),
-});
+const createPlatformUserSchema = z
+  .object({
+    fullName: z.string().trim().min(1, "Full name is required.").max(120),
+    email: z.string().trim().email("Valid email address is required."),
+    password: z
+      .string()
+      .min(12, "Initial password must be at least 12 characters.")
+      .max(256, "Password must be 256 characters or fewer."),
+    confirmPassword: z
+      .string()
+      .min(12, "Confirm password must be at least 12 characters.")
+      .max(256),
+    accountStatus: z.enum(["active", "suspended"]).default("active"),
+    memberships: z
+      .array(
+        z.object({
+          workspaceId: z.string().uuid("Invalid workspace identifier."),
+          role: z.enum(["owner", "admin", "member", "viewer"]),
+        }),
+      )
+      .default([]),
+    reason: z
+      .string()
+      .trim()
+      .min(3, "Reason must be at least 3 characters.")
+      .max(500)
+      .optional(),
+  })
+  .refine((data) => data.password === data.confirmPassword, {
+    message: "Password and confirmation must match.",
+    path: ["confirmPassword"],
+  });
 
 export async function createPlatformUserAction(
   input: unknown,
@@ -948,7 +966,6 @@ export async function createPlatformUserAction(
   ActionResult<{
     userId: string;
     email: string;
-    emailSent: boolean;
     assignedWorkspaces: number;
   }>
 > {
@@ -985,7 +1002,8 @@ export async function createPlatformUserAction(
 
   const createRes = await adminSvc.client.auth.admin.createUser({
     email: normalizedEmail,
-    email_confirm: false,
+    password: parsed.data.password,
+    email_confirm: true,
     user_metadata: { full_name: parsed.data.fullName },
   });
 
@@ -997,7 +1015,7 @@ export async function createPlatformUserAction(
   }
 
   const newUserId = createRes.data.user.id;
-  const reason = parsed.data.reason ?? "Provisioned user via Platform Super Admin";
+  const reason = parsed.data.reason ?? "Provisioned user directly via Platform Super Admin";
 
   const { error: rpcErr } = await auth.supabase.rpc("platform_provision_user", {
     p_user_id: newUserId,
@@ -1015,24 +1033,10 @@ export async function createPlatformUserAction(
     return { status: "error", message: formatPlatformDbError(rpcErr) };
   }
 
-  let emailSent = false;
   if (parsed.data.accountStatus === "suspended") {
     await adminSvc.client.auth.admin
       .updateUserById(newUserId, { ban_duration: "876000h" })
       .catch(() => undefined);
-  } else {
-    const inviteRes = await adminSvc.client.auth.admin.inviteUserByEmail(normalizedEmail, {
-      data: { full_name: parsed.data.fullName },
-    });
-    if (!inviteRes.error) {
-      emailSent = true;
-    } else if (/already\s+(?:been\s+)?registered|email_exists/i.test(inviteRes.error.message)) {
-      const otpRes = await adminSvc.client.auth.signInWithOtp({
-        email: normalizedEmail,
-        options: { shouldCreateUser: false },
-      });
-      emailSent = !otpRes.error;
-    }
   }
 
   revalidatePath("/super-admin");
@@ -1040,14 +1044,11 @@ export async function createPlatformUserAction(
     status: "success",
     message:
       parsed.data.accountStatus === "suspended"
-        ? `Created suspended user ${normalizedEmail} with ${parsed.data.memberships.length} workspace assignment(s).`
-        : emailSent
-          ? `Created user ${normalizedEmail}, assigned ${parsed.data.memberships.length} workspace(s), and sent account setup email.`
-          : `Created user ${normalizedEmail} and assigned ${parsed.data.memberships.length} workspace(s) (email delivery could not be confirmed; you can resend invitation from the user profile).`,
+        ? `Created suspended login account ${normalizedEmail} with ${parsed.data.memberships.length} workspace assignment(s).`
+        : `Created active login account ${normalizedEmail} (email confirmed, ready for immediate sign-in) with ${parsed.data.memberships.length} workspace assignment(s).`,
     data: {
       userId: newUserId,
       email: normalizedEmail,
-      emailSent,
       assignedWorkspaces: parsed.data.memberships.length,
     },
   };

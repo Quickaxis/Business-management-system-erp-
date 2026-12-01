@@ -11,6 +11,8 @@ import {
   CheckCircle2,
   Database,
   Download,
+  Eye,
+  EyeOff,
   FileClock,
   HardDrive,
   Loader2,
@@ -260,12 +262,28 @@ export function SuperAdminDashboard({
   const [addUserOpen, setAddUserOpen] = React.useState(false);
   const [newUserFullName, setNewUserFullName] = React.useState("");
   const [newUserEmail, setNewUserEmail] = React.useState("");
+  const [newUserPassword, setNewUserPassword] = React.useState("");
+  const [newUserConfirmPassword, setNewUserConfirmPassword] = React.useState("");
+  const [showNewUserPassword, setShowNewUserPassword] = React.useState(false);
+  const [showNewUserConfirmPassword, setShowNewUserConfirmPassword] = React.useState(false);
   const [newUserStatus, setNewUserStatus] = React.useState<"active" | "suspended">("active");
   const [newUserMemberships, setNewUserMemberships] = React.useState<
     Array<{ workspaceId: string; role: "owner" | "admin" | "member" | "viewer" }>
   >([]);
   const [newUserReason, setNewUserReason] = React.useState("");
   const [newUserBusy, setNewUserBusy] = React.useState(false);
+
+  function resetAddUserForm() {
+    setNewUserFullName("");
+    setNewUserEmail("");
+    setNewUserPassword("");
+    setNewUserConfirmPassword("");
+    setShowNewUserPassword(false);
+    setShowNewUserConfirmPassword(false);
+    setNewUserStatus("active");
+    setNewUserMemberships([]);
+    setNewUserReason("");
+  }
 
   // Create Workspace modal state
   const [createWsOpen, setCreateWsOpen] = React.useState(false);
@@ -744,6 +762,8 @@ export function SuperAdminDashboard({
     const res = await createPlatformUserAction({
       fullName: newUserFullName,
       email: newUserEmail,
+      password: newUserPassword,
+      confirmPassword: newUserConfirmPassword,
       accountStatus: newUserStatus,
       memberships: newUserMemberships,
       reason: newUserReason.trim() || undefined,
@@ -759,14 +779,10 @@ export function SuperAdminDashboard({
     }
 
     setAddUserOpen(false);
-    setNewUserFullName("");
-    setNewUserEmail("");
-    setNewUserStatus("active");
-    setNewUserMemberships([]);
-    setNewUserReason("");
+    resetAddUserForm();
     setBanner({
       type: "success",
-      text: res.message ?? "User created.",
+      text: res.message ?? "Account created.",
     });
     void fetchUsersPage(1, userSearch, userFilter);
     router.refresh();
@@ -2736,12 +2752,20 @@ export function SuperAdminDashboard({
       </Dialog>
 
       {/* Add User Dialog */}
-      <Dialog open={addUserOpen} onOpenChange={(o) => !o && setAddUserOpen(false)}>
+      <Dialog
+        open={addUserOpen}
+        onOpenChange={(o) => {
+          if (!o) {
+            setAddUserOpen(false);
+            resetAddUserForm();
+          }
+        }}
+      >
         <DialogContent className="max-w-lg border-slate-200 bg-white text-slate-900 shadow-xs">
           <DialogHeader>
-            <DialogTitle className="text-slate-900">Create Platform User</DialogTitle>
+            <DialogTitle className="text-slate-900">Create Login Account</DialogTitle>
             <DialogDescription className="text-slate-500">
-              Creates a Supabase Auth user, provisions their profile, assigns optional workspace memberships, and sends an account setup email.
+              Create a login account directly. Set the user&apos;s login ID and password yourself. No invitation email is required.
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleCreateUserSubmit} className="space-y-3">
@@ -2767,7 +2791,7 @@ export function SuperAdminDashboard({
                   htmlFor="add-user-email"
                   className="mb-1 block text-xs font-medium text-slate-700"
                 >
-                  Email Address
+                  Login ID (Email Address)
                 </label>
                 <Input
                   id="add-user-email"
@@ -2780,6 +2804,85 @@ export function SuperAdminDashboard({
                 />
               </div>
             </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label
+                  htmlFor="add-user-password"
+                  className="mb-1 block text-xs font-medium text-slate-700"
+                >
+                  Initial Password (min 12 chars)
+                </label>
+                <div className="relative">
+                  <Input
+                    id="add-user-password"
+                    type={showNewUserPassword ? "text" : "password"}
+                    required
+                    minLength={12}
+                    autoComplete="new-password"
+                    value={newUserPassword}
+                    onChange={(e) => setNewUserPassword(e.target.value)}
+                    placeholder="Minimum 12 characters"
+                    className="border-slate-200 bg-white pr-9 text-slate-900"
+                  />
+                  <button
+                    type="button"
+                    aria-label={showNewUserPassword ? "Hide initial password" : "Show initial password"}
+                    onClick={() => setShowNewUserPassword((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800"
+                  >
+                    {showNewUserPassword ? (
+                      <EyeOff className="h-3.5 w-3.5" />
+                    ) : (
+                      <Eye className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </div>
+              </div>
+              <div>
+                <label
+                  htmlFor="add-user-confirm-password"
+                  className="mb-1 block text-xs font-medium text-slate-700"
+                >
+                  Confirm Password
+                </label>
+                <div className="relative">
+                  <Input
+                    id="add-user-confirm-password"
+                    type={showNewUserConfirmPassword ? "text" : "password"}
+                    required
+                    minLength={12}
+                    autoComplete="new-password"
+                    value={newUserConfirmPassword}
+                    onChange={(e) => setNewUserConfirmPassword(e.target.value)}
+                    placeholder="Re-enter initial password"
+                    className="border-slate-200 bg-white pr-9 text-slate-900"
+                  />
+                  <button
+                    type="button"
+                    aria-label={
+                      showNewUserConfirmPassword
+                        ? "Hide confirm password"
+                        : "Show confirm password"
+                    }
+                    onClick={() => setShowNewUserConfirmPassword((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800"
+                  >
+                    {showNewUserConfirmPassword ? (
+                      <EyeOff className="h-3.5 w-3.5" />
+                    ) : (
+                      <Eye className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </div>
+              </div>
+            </div>
+            {newUserPassword &&
+              newUserConfirmPassword &&
+              newUserPassword !== newUserConfirmPassword && (
+                <p className="text-xs text-rose-600">
+                  Initial password and confirmation do not match.
+                </p>
+              )}
             <div>
               <label
                 htmlFor="add-user-status"
@@ -2795,9 +2898,14 @@ export function SuperAdminDashboard({
                 }
                 className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900"
               >
-                <option value="active">Active (Send account setup / invite email)</option>
+                <option value="active">
+                  Active (Email confirmed by Super Admin — immediate login enabled)
+                </option>
                 <option value="suspended">Suspended (Blocked until reactivated)</option>
               </select>
+              <p className="mt-1 text-[11px] text-slate-500">
+                Email confirmation is performed directly by Platform Super Admin; no invitation or setup email is sent.
+              </p>
             </div>
             <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
               <div className="flex items-center justify-between">
@@ -2911,18 +3019,27 @@ export function SuperAdminDashboard({
               <Button
                 type="button"
                 variant="outline"
-                onClick={() => setAddUserOpen(false)}
+                onClick={() => {
+                  setAddUserOpen(false);
+                  resetAddUserForm();
+                }}
                 className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
               >
                 Cancel
               </Button>
               <Button
                 type="submit"
-                disabled={newUserBusy || !newUserFullName.trim() || !newUserEmail.trim()}
+                disabled={
+                  newUserBusy ||
+                  !newUserFullName.trim() ||
+                  !newUserEmail.trim() ||
+                  newUserPassword.length < 12 ||
+                  newUserPassword !== newUserConfirmPassword
+                }
                 className="bg-violet-600 text-white hover:bg-violet-700"
               >
                 {newUserBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                Create User
+                Create Account
               </Button>
             </div>
           </form>

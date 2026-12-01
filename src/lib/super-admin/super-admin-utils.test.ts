@@ -1494,13 +1494,30 @@ describe("P2 Server-Side Pagination, Storage Usage, Workspace Members & Error Bo
       "utf8",
     );
 
-    // 1. User creation: Auth admin provisioning + fail-closed ban on DB failure + invite/setup email + audit
+    // 1. Direct user creation: Auth admin provisioning with password + email_confirm: true, NO invitation emails, fail-closed ban on DB failure
     assert.match(actionsSrc, /export async function createPlatformUserAction/);
+    assert.match(actionsSrc, /Initial password must be at least 12 characters/);
+    assert.match(actionsSrc, /Password and confirmation must match/);
     assert.match(actionsSrc, /adminSvc\.client\.auth\.admin\.createUser/);
+    assert.match(actionsSrc, /password:\s*parsed\.data\.password/);
+    assert.match(actionsSrc, /email_confirm:\s*true/);
     assert.match(actionsSrc, /ban_duration:\s*"876000h"/);
-    assert.match(actionsSrc, /adminSvc\.client\.auth\.admin\.inviteUserByEmail/);
-    assert.match(crudSql, /create or replace function public\.platform_provision_user/i);
-    assert.match(crudSql, /'user_created'/);
+    const createUserSlice = actionsSrc.slice(
+      actionsSrc.indexOf("export async function createPlatformUserAction"),
+      actionsSrc.indexOf("const updateUserProfileSchema"),
+    );
+    assert.doesNotMatch(createUserSlice, /inviteUserByEmail/);
+    assert.doesNotMatch(createUserSlice, /signInWithOtp/);
+    assert.doesNotMatch(createUserSlice, /emailSent/);
+    const provisionSqlSlice = crudSql.slice(
+      crudSql.indexOf("create or replace function public.platform_provision_user"),
+      crudSql.indexOf("-- 2. Update User Profile"),
+    );
+    assert.match(provisionSqlSlice, /create or replace function public\.platform_provision_user/i);
+    assert.match(provisionSqlSlice, /'user_created'/);
+    assert.doesNotMatch(provisionSqlSlice, /password/i);
+    assert.match(dashboardSrc, /Create Account/);
+    assert.match(dashboardSrc, /No invitation email is required\./);
 
     // 2. Duplicate email protection in user creation
     assert.match(actionsSrc, /An account with this email already exists/);
