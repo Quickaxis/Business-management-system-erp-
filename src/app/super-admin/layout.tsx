@@ -13,7 +13,12 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { WorkspaceProvider } from "@/context/workspace-context";
+import { requireAuthenticatedAppContext } from "@/lib/auth/session";
 import { requirePlatformSuperAdminPageContext } from "@/lib/auth/super-admin";
+import { queryPlatformWorkspacesPage } from "@/lib/data/super-admin-queries";
+import { isStorageConfigured } from "@/lib/storage/service";
+import type { Workspace } from "@/types/workspace";
 
 export const metadata: Metadata = {
   title: "Platform Control · Super Admin",
@@ -28,32 +33,32 @@ async function SuperAdminLayoutContent({
 
   if (!ctx.authorized) {
     return (
-      <div className="min-h-dvh bg-[#0F1218] text-slate-100 flex items-center justify-center p-4">
-        <Card className="max-w-lg w-full border-slate-800 bg-slate-900/95 text-slate-100">
-          <CardHeader className="border-b border-slate-800">
-            <div className="flex items-center gap-2.5 text-amber-400">
+      <div className="min-h-dvh bg-[#F7F6FB] text-slate-900 flex items-center justify-center p-4">
+        <Card className="max-w-lg w-full border-slate-200 bg-white text-slate-900 shadow-sm">
+          <CardHeader className="border-b border-slate-100">
+            <div className="flex items-center gap-2.5 text-violet-700">
               <ShieldAlert className="h-5 w-5" />
-              <CardTitle className="text-slate-100">
+              <CardTitle className="text-slate-900">
                 {ctx.schemaPending
                   ? "Platform Super Admin Schema Pending"
                   : "403 · Platform Control Restricted"}
               </CardTitle>
             </div>
-            <CardDescription className="text-slate-400">
+            <CardDescription className="text-slate-500">
               Signed in as {ctx.userEmail || "authenticated user"}
             </CardDescription>
           </CardHeader>
-          <CardContent className="pt-4 space-y-4 text-xs text-slate-300">
+          <CardContent className="pt-4 space-y-4 text-xs text-slate-600">
             <p className="leading-relaxed">{ctx.reason}</p>
             {ctx.schemaPending ? (
-              <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-amber-200 space-y-1.5">
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-amber-900 space-y-1.5">
                 <div className="font-semibold">Bootstrap Required After Migration 016</div>
                 <p>
                   Apply migration <code>20261128000016_platform_super_admin.sql</code> and bootstrap the first operator using <code>public.bootstrap_first_platform_admin(user_id, reason)</code>.
                 </p>
               </div>
             ) : (
-              <p className="text-slate-400">
+              <p className="text-slate-500">
                 Tenant workspace ownership and admin roles are isolated from platform SaaS administration.
               </p>
             )}
@@ -71,8 +76,44 @@ async function SuperAdminLayoutContent({
     );
   }
 
+  const [appCtx, wsPageRes] = await Promise.all([
+    requireAuthenticatedAppContext(),
+    queryPlatformWorkspacesPage({
+      page: 1,
+      pageSize: 100,
+      status: "all",
+      type: "all",
+    }),
+  ]);
+
+  const platformWorkspaces: Workspace[] = wsPageRes.pageData.items.map((w) => ({
+    id: w.id,
+    name: w.name,
+    shortLabel: w.name,
+    kind: w.type === "personal" ? "personal" : "company",
+    businessType: w.businessType,
+    industryOrSubtitle: w.ownerEmail || w.ownerName,
+    accentHex: w.type === "personal" ? "#1d4ed8" : "#6d28d9",
+    currency: "INR",
+    status: w.status,
+    ownerUserId: w.ownerUserId,
+    createdAt: w.createdAt,
+    updatedAt: w.updatedAt,
+  }));
+
   return (
-    <SuperAdminShell identity={ctx.identity}>{children}</SuperAdminShell>
+    <WorkspaceProvider
+      initialUser={appCtx.user}
+      initialWorkspaces={appCtx.workspaces}
+      initialPlatformWorkspaces={platformWorkspaces}
+      initialActiveWorkspaceId={appCtx.activeWorkspaceId}
+      r2Configured={isStorageConfigured()}
+      isPlatformSuperAdmin
+      isSupportMode={appCtx.isSupportMode}
+      supportModeReadOnly={appCtx.supportModeReadOnly}
+    >
+      <SuperAdminShell identity={ctx.identity}>{children}</SuperAdminShell>
+    </WorkspaceProvider>
   );
 }
 
@@ -84,7 +125,7 @@ export default function SuperAdminLayout({
   return (
     <Suspense
       fallback={
-        <div className="min-h-dvh bg-[#0F1218] p-6">
+        <div className="min-h-dvh bg-[#F7F6FB] p-6">
           <InlineRoutePendingState
             title="Platform Control"
             description="Verifying Platform Super Admin session..."

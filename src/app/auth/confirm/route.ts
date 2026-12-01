@@ -37,7 +37,9 @@ export async function GET(request: NextRequest) {
     });
 
     if (!error) {
-      return NextResponse.redirect(`${origin}${next}`);
+      // Guide invite-link users to the explicit acceptance page rather than auto-activating
+      const targetPath = type === "invite" && next === "/" ? "/invitations" : next;
+      return NextResponse.redirect(`${origin}${targetPath}`);
     }
   }
 

@@ -6,18 +6,24 @@ import { useRouter, useSearchParams } from "next/navigation";
 import {
   Activity,
   AlertTriangle,
+  ArrowRight,
   Building2,
   CheckCircle2,
   Database,
+  Download,
+  Eye,
+  EyeOff,
   FileClock,
   HardDrive,
   Loader2,
+  Plus,
   RefreshCw,
   Search,
   Server,
   ShieldAlert,
   ShieldCheck,
   UserCheck,
+  UserPlus,
   UserX,
   Users,
 } from "lucide-react";
@@ -40,7 +46,12 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import {
-  grantPlatformAdminAction,
+  createPlatformUserAction,
+  createPlatformWorkspaceAction,
+  enterPlatformSupportWorkspaceAction,
+  listWorkspaceInvitationDeliveriesAction,
+  resendWorkspaceInvitationInSupportAction,
+  type InvitationDeliverySummary,
   revokePlatformAdminAction,
   setUserPlatformAccountStatusAction,
   setWorkspacePlatformStatusAction,
@@ -59,6 +70,7 @@ import {
   type PlatformUserDirectoryItem,
   type PlatformWorkspaceDirectoryItem,
   type PlatformWorkspaceMemberItem,
+  type SystemHealthState,
 } from "@/lib/super-admin/super-admin-utils";
 import { cn } from "@/lib/utils";
 
@@ -115,6 +127,9 @@ export function SuperAdminDashboard({
     initialData.health,
   );
   const [refreshingHealth, setRefreshingHealth] = React.useState(false);
+  const [healthLoadError, setHealthLoadError] = React.useState<string | null>(
+    initialData.sectionErrors?.health ?? null,
+  );
 
   const [banner, setBanner] = React.useState<{
     type: "success" | "error";
@@ -134,28 +149,53 @@ export function SuperAdminDashboard({
   const [userFilter, setUserFilter] = React.useState<
     "all" | "active" | "suspended" | "admins"
   >("all");
+  const [userAccountStatus, setUserAccountStatus] = React.useState<
+    "all" | "active" | "suspended" | "missing_profile"
+  >("all");
+  const [userPlatformAccess, setUserPlatformAccess] = React.useState<
+    "all" | "super_admin" | "standard"
+  >("all");
+  const [userWorkspaceId, setUserWorkspaceId] = React.useState<string>("all");
+  const [userWorkspaceRole, setUserWorkspaceRole] = React.useState<
+    "all" | "owner" | "admin" | "member" | "viewer"
+  >("all");
+  const [userSortBy, setUserSortBy] = React.useState<
+    "created_at" | "full_name" | "last_sign_in_at"
+  >("created_at");
+  const [userSortDir, setUserSortDir] = React.useState<"desc" | "asc">("desc");
 
   const [auditSearch, setAuditSearch] = React.useState("");
   const [auditTargetFilter, setAuditTargetFilter] = React.useState<string>("all");
+  const [auditActorSearch, setAuditActorSearch] = React.useState("");
+  const [auditActionFilter, setAuditActionFilter] = React.useState("");
+  const [auditWorkspaceId, setAuditWorkspaceId] = React.useState("all");
+  const [auditFromDate, setAuditFromDate] = React.useState("");
+  const [auditToDate, setAuditToDate] = React.useState("");
 
   // Server-side paginated directory state
   const [wsPageData, setWsPageData] = React.useState<
     PlatformPaginatedResult<PlatformWorkspaceDirectoryItem>
   >(initialData.workspacesPage);
   const [wsLoading, setWsLoading] = React.useState(false);
-  const [wsLoadError, setWsLoadError] = React.useState<string | null>(null);
+  const [wsLoadError, setWsLoadError] = React.useState<string | null>(
+    initialData.sectionErrors?.workspaces ?? null,
+  );
 
   const [userPageData, setUserPageData] = React.useState<
     PlatformPaginatedResult<PlatformUserDirectoryItem>
   >(initialData.usersPage);
   const [userLoading, setUserLoading] = React.useState(false);
-  const [userLoadError, setUserLoadError] = React.useState<string | null>(null);
+  const [userLoadError, setUserLoadError] = React.useState<string | null>(
+    initialData.sectionErrors?.users ?? null,
+  );
 
   const [auditPageData, setAuditPageData] = React.useState<
     PlatformPaginatedResult<PlatformAuditLogRecord>
   >(initialData.auditLogsPage);
   const [auditLoading, setAuditLoading] = React.useState(false);
-  const [auditLoadError, setAuditLoadError] = React.useState<string | null>(null);
+  const [auditLoadError, setAuditLoadError] = React.useState<string | null>(
+    initialData.sectionErrors?.auditLogs ?? null,
+  );
 
   // Workspace members modal state
   const [wsMembersPage, setWsMembersPage] = React.useState<
@@ -163,6 +203,14 @@ export function SuperAdminDashboard({
   >({ items: [], totalCount: 0, page: 1, pageSize: 10, hasMore: false });
   const [wsMembersLoading, setWsMembersLoading] = React.useState(false);
   const [wsMembersError, setWsMembersError] = React.useState<string | null>(null);
+  const [resendingInviteEmail, setResendingInviteEmail] = React.useState<string | null>(null);
+  const [wsResendFeedback, setWsResendFeedback] = React.useState<{
+    type: "success" | "error";
+    message: string;
+  } | null>(null);
+  const [wsInviteDeliveries, setWsInviteDeliveries] = React.useState<
+    Record<string, InvitationDeliverySummary>
+  >({});
 
   // Workspace suspend/reactivate confirmation dialog
   const [wsActionTarget, setWsActionTarget] =
@@ -172,6 +220,28 @@ export function SuperAdminDashboard({
   const [wsReason, setWsReason] = React.useState("");
   const [wsConfirmed, setWsConfirmed] = React.useState(false);
   const [wsBusy, setWsBusy] = React.useState(false);
+  const [managingWorkspaceId, setManagingWorkspaceId] = React.useState<string | null>(
+    null,
+  );
+
+  async function handleManageWorkspace(ws: PlatformWorkspaceDirectoryItem) {
+    if (managingWorkspaceId) return;
+    setManagingWorkspaceId(ws.id);
+    setBanner(null);
+    const res = await enterPlatformSupportWorkspaceAction({
+      workspaceId: ws.id,
+    });
+    setManagingWorkspaceId(null);
+    if (res.status === "error") {
+      setBanner({
+        type: "error",
+        text: res.message ?? `Unable to open ${ws.name}.`,
+      });
+      return;
+    }
+    router.push("/");
+    router.refresh();
+  }
 
   // User suspend/reactivate dialog
   const [userActionTarget, setUserActionTarget] =
@@ -180,17 +250,47 @@ export function SuperAdminDashboard({
   const [userConfirmed, setUserConfirmed] = React.useState(false);
   const [userBusy, setUserBusy] = React.useState(false);
 
-  // Grant & revoke super admin dialogs
-  const [grantOpen, setGrantOpen] = React.useState(false);
-  const [grantEmail, setGrantEmail] = React.useState("");
-  const [grantReason, setGrantReason] = React.useState("");
-  const [grantBusy, setGrantBusy] = React.useState(false);
-
+  // Revoke super admin dialog (UI promotion intentionally removed)
   const [revokeTarget, setRevokeTarget] =
     React.useState<PlatformAdminRecord | null>(null);
   const [revokeReason, setRevokeReason] = React.useState("");
   const [revokeConfirmed, setRevokeConfirmed] = React.useState(false);
   const [revokeBusy, setRevokeBusy] = React.useState(false);
+
+  // Add User modal state
+  const [addUserOpen, setAddUserOpen] = React.useState(false);
+  const [newUserFullName, setNewUserFullName] = React.useState("");
+  const [newUserEmail, setNewUserEmail] = React.useState("");
+  const [newUserPassword, setNewUserPassword] = React.useState("");
+  const [newUserConfirmPassword, setNewUserConfirmPassword] = React.useState("");
+  const [showNewUserPassword, setShowNewUserPassword] = React.useState(false);
+  const [showNewUserConfirmPassword, setShowNewUserConfirmPassword] = React.useState(false);
+  const [newUserReason, setNewUserReason] = React.useState("");
+  const [newUserFormError, setNewUserFormError] = React.useState<string | null>(null);
+  const [newUserBusy, setNewUserBusy] = React.useState(false);
+
+  function resetAddUserForm() {
+    setNewUserFullName("");
+    setNewUserEmail("");
+    setNewUserPassword("");
+    setNewUserConfirmPassword("");
+    setShowNewUserPassword(false);
+    setShowNewUserConfirmPassword(false);
+    setNewUserReason("");
+    setNewUserFormError(null);
+  }
+
+  // Create Workspace modal state
+  const [createWsOpen, setCreateWsOpen] = React.useState(false);
+  const [newWsName, setNewWsName] = React.useState("");
+  const [newWsType, setNewWsType] = React.useState<"company" | "personal">("company");
+  const [newWsBusinessType, setNewWsBusinessType] = React.useState("");
+  const [newWsOwnerId, setNewWsOwnerId] = React.useState("");
+  const [newWsAdminId, setNewWsAdminId] = React.useState("");
+  const [newWsInvitesText, setNewWsInvitesText] = React.useState("");
+  const [newWsInviteRole, setNewWsInviteRole] = React.useState<"admin" | "member" | "viewer">("member");
+  const [newWsReason, setNewWsReason] = React.useState("");
+  const [newWsBusy, setNewWsBusy] = React.useState(false);
 
   const metrics = initialData.metrics;
 
@@ -241,16 +341,41 @@ export function SuperAdminDashboard({
   );
 
   const fetchUsersPage = React.useCallback(
-    async (page: number, searchVal = userSearch, filterVal = userFilter) => {
+    async (
+      page: number,
+      searchVal = userSearch,
+      filterVal = userFilter,
+      overrides?: {
+        accountStatus?: "all" | "active" | "suspended" | "missing_profile";
+        platformAccess?: "all" | "super_admin" | "standard";
+        workspaceId?: string;
+        workspaceRole?: "all" | "owner" | "admin" | "member" | "viewer";
+        sortBy?: "created_at" | "full_name" | "last_sign_in_at";
+        sortDir?: "asc" | "desc";
+      },
+    ) => {
       setUserLoading(true);
       setUserLoadError(null);
       try {
+        const acct = overrides?.accountStatus ?? userAccountStatus;
+        const pAccess = overrides?.platformAccess ?? userPlatformAccess;
+        const wsId = overrides?.workspaceId ?? userWorkspaceId;
+        const wsRole = overrides?.workspaceRole ?? userWorkspaceRole;
+        const sBy = overrides?.sortBy ?? userSortBy;
+        const sDir = overrides?.sortDir ?? userSortDir;
+
         const params = new URLSearchParams({
           kind: "users",
           page: String(page),
           pageSize: String(userPageData.pageSize),
           filter: filterVal,
+          accountStatus: acct,
+          platformAccess: pAccess,
+          workspaceRole: wsRole,
+          sortBy: sBy,
+          sortDir: sDir,
         });
+        if (wsId && wsId !== "all") params.set("workspaceId", wsId);
         if (searchVal.trim()) params.set("search", searchVal.trim());
         const res = await fetch(`/api/super-admin/directory?${params.toString()}`, {
           cache: "no-store",
@@ -269,14 +394,41 @@ export function SuperAdminDashboard({
         setUserLoading(false);
       }
     },
-    [userSearch, userFilter, userPageData.pageSize],
+    [
+      userSearch,
+      userFilter,
+      userAccountStatus,
+      userPlatformAccess,
+      userWorkspaceId,
+      userWorkspaceRole,
+      userSortBy,
+      userSortDir,
+      userPageData.pageSize,
+    ],
   );
 
   const fetchAuditPage = React.useCallback(
-    async (page: number, searchVal = auditSearch, targetVal = auditTargetFilter) => {
+    async (
+      page: number,
+      searchVal = auditSearch,
+      targetVal = auditTargetFilter,
+      overrides?: {
+        actorSearch?: string;
+        action?: string;
+        workspaceId?: string;
+        fromDate?: string;
+        toDate?: string;
+      },
+    ) => {
       setAuditLoading(true);
       setAuditLoadError(null);
       try {
+        const actor = overrides?.actorSearch ?? auditActorSearch;
+        const action = overrides?.action ?? auditActionFilter;
+        const wsId = overrides?.workspaceId ?? auditWorkspaceId;
+        const fromD = overrides?.fromDate ?? auditFromDate;
+        const toD = overrides?.toDate ?? auditToDate;
+
         const params = new URLSearchParams({
           kind: "audit",
           page: String(page),
@@ -284,6 +436,11 @@ export function SuperAdminDashboard({
           targetType: targetVal,
         });
         if (searchVal.trim()) params.set("search", searchVal.trim());
+        if (actor.trim()) params.set("actorSearch", actor.trim());
+        if (action.trim()) params.set("action", action.trim());
+        if (wsId && wsId !== "all") params.set("workspaceId", wsId);
+        if (fromD) params.set("fromDate", fromD);
+        if (toD) params.set("toDate", toD);
         const res = await fetch(`/api/super-admin/directory?${params.toString()}`, {
           cache: "no-store",
         });
@@ -301,7 +458,16 @@ export function SuperAdminDashboard({
         setAuditLoading(false);
       }
     },
-    [auditSearch, auditTargetFilter, auditPageData.pageSize],
+    [
+      auditSearch,
+      auditTargetFilter,
+      auditActorSearch,
+      auditActionFilter,
+      auditWorkspaceId,
+      auditFromDate,
+      auditToDate,
+      auditPageData.pageSize,
+    ],
   );
 
   const wsMembersGuardRef = React.useRef(createLatestRequestGuard());
@@ -311,7 +477,49 @@ export function SuperAdminDashboard({
     wsMembersGuardRef.current.invalidate();
     wsMembersAbortRef.current?.abort();
     wsMembersAbortRef.current = null;
+    setWsResendFeedback(null);
+    setWsInviteDeliveries({});
   }, []);
+
+  const refreshWorkspaceDeliveries = React.useCallback(async (workspaceId: string) => {
+    const deliveryRes = await listWorkspaceInvitationDeliveriesAction(workspaceId);
+    if (deliveryRes.status === "success" && deliveryRes.data) {
+      const latestByEmail: Record<string, InvitationDeliverySummary> = {};
+      for (const item of deliveryRes.data) {
+        if (!latestByEmail[item.normalizedEmail]) {
+          latestByEmail[item.normalizedEmail] = item;
+        }
+      }
+      setWsInviteDeliveries(latestByEmail);
+    }
+  }, []);
+
+  async function handleResendInvitation(workspaceId: string, email: string) {
+    setResendingInviteEmail(email);
+    setWsResendFeedback(null);
+    try {
+      const res = await resendWorkspaceInvitationInSupportAction({
+        workspaceId,
+        email,
+      });
+      setWsResendFeedback({
+        type: res.status === "success" ? "success" : "error",
+        message:
+          res.message ??
+          (res.status === "success"
+            ? "Invitation resent."
+            : "Unable to resend workspace invitation."),
+      });
+      await refreshWorkspaceDeliveries(workspaceId);
+    } catch {
+      setWsResendFeedback({
+        type: "error",
+        message: "Unable to resend workspace invitation. Please try again.",
+      });
+    } finally {
+      setResendingInviteEmail(null);
+    }
+  }
 
   React.useEffect(() => {
     return () => {
@@ -360,6 +568,7 @@ export function SuperAdminDashboard({
           return;
         }
         setWsMembersPage(payload);
+        void refreshWorkspaceDeliveries(workspaceId);
       } catch (err) {
         if (
           (err as { name?: string } | null)?.name === "AbortError" ||
@@ -374,7 +583,7 @@ export function SuperAdminDashboard({
         }
       }
     },
-    [],
+    [refreshWorkspaceDeliveries],
   );
 
   const filteredWorkspaces = wsPageData.items;
@@ -384,6 +593,7 @@ export function SuperAdminDashboard({
   async function refreshHealthNow() {
     if (refreshingHealth) return;
     setRefreshingHealth(true);
+    setHealthLoadError(null);
     try {
       const res = await fetch("/api/super-admin/health?refresh=1", {
         cache: "no-store",
@@ -396,9 +606,11 @@ export function SuperAdminDashboard({
         setHealth(payload.health);
       }
       if (!res.ok && payload.error) {
+        setHealthLoadError(payload.error);
         setBanner({ type: "error", text: payload.error });
       }
     } catch {
+      setHealthLoadError("Failed to poll live platform health endpoint.");
       setBanner({
         type: "error",
         text: "Failed to poll live platform health endpoint.",
@@ -493,36 +705,6 @@ export function SuperAdminDashboard({
     router.refresh();
   }
 
-  async function handleGrantAdminSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    if (grantBusy) return;
-    setGrantBusy(true);
-    setBanner(null);
-
-    const res = await grantPlatformAdminAction({
-      email: grantEmail,
-      reason: grantReason,
-    });
-
-    setGrantBusy(false);
-    if (res.status === "error") {
-      setBanner({
-        type: "error",
-        text: res.message ?? "Unable to grant Platform Super Admin.",
-      });
-      return;
-    }
-
-    setGrantOpen(false);
-    setGrantEmail("");
-    setGrantReason("");
-    setBanner({
-      type: "success",
-      text: res.message ?? "Platform Super Admin granted.",
-    });
-    router.refresh();
-  }
-
   async function handleRevokeAdminSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!revokeTarget || !revokeConfirmed || revokeBusy) return;
@@ -566,54 +748,172 @@ export function SuperAdminDashboard({
     router.refresh();
   }
 
+  async function handleCreateUserSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (newUserBusy) return;
+
+    const trimmedName = newUserFullName.trim();
+    const trimmedEmail = newUserEmail.trim();
+    if (!trimmedName) {
+      setNewUserFormError("Full name is required.");
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setNewUserFormError("Enter a valid email address.");
+      return;
+    }
+    if (newUserPassword.length < 12) {
+      setNewUserFormError("Password needs at least 12 characters.");
+      return;
+    }
+    if (newUserPassword.length > 256) {
+      setNewUserFormError("Password must be 256 characters or fewer.");
+      return;
+    }
+    if (newUserPassword !== newUserConfirmPassword) {
+      setNewUserFormError("Passwords do not match.");
+      return;
+    }
+
+    setNewUserBusy(true);
+    setNewUserFormError(null);
+    setBanner(null);
+
+    try {
+      const res = await createPlatformUserAction({
+        fullName: trimmedName,
+        email: trimmedEmail,
+        password: newUserPassword,
+        confirmPassword: newUserConfirmPassword,
+        reason: newUserReason.trim() || undefined,
+      });
+
+      if (res.status === "error") {
+        const msg = res.message || "Unable to create login account.";
+        setNewUserFormError(msg);
+        setBanner({ type: "error", text: msg });
+        return;
+      }
+
+      setAddUserOpen(false);
+      resetAddUserForm();
+      setBanner({
+        type: "success",
+        text: res.message ?? `Created active login account for ${trimmedEmail}.`,
+      });
+      await fetchUsersPage(1, userSearch, userFilter);
+      router.refresh();
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : "Unexpected error while creating login account.";
+      setNewUserFormError(msg);
+      setBanner({ type: "error", text: msg });
+    } finally {
+      setNewUserBusy(false);
+    }
+  }
+
+  async function handleCreateWorkspaceSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (newWsBusy) return;
+    setNewWsBusy(true);
+    setBanner(null);
+
+    const parsedInvites = newWsInvitesText
+      .split(/[\n,;]+/)
+      .map((item) => item.trim())
+      .filter(Boolean)
+      .map((email) => ({ email, role: newWsInviteRole }));
+
+    const res = await createPlatformWorkspaceAction({
+      name: newWsName,
+      type: newWsType,
+      businessType: newWsBusinessType.trim() || undefined,
+      ownerUserId: newWsOwnerId,
+      adminUserId: newWsAdminId || null,
+      initialInvites: parsedInvites,
+      reason: newWsReason.trim() || undefined,
+    });
+
+    setNewWsBusy(false);
+    if (res.status === "error") {
+      setBanner({
+        type: "error",
+        text: res.message ?? "Unable to create workspace.",
+      });
+      return;
+    }
+
+    setCreateWsOpen(false);
+    setNewWsName("");
+    setNewWsType("company");
+    setNewWsBusinessType("");
+    setNewWsOwnerId("");
+    setNewWsAdminId("");
+    setNewWsInvitesText("");
+    setNewWsInviteRole("member");
+    setNewWsReason("");
+    setBanner({
+      type: "success",
+      text: res.message ?? "Workspace created.",
+    });
+    void fetchWorkspacesPage(1, wsSearch, wsStatusFilter, wsTypeFilter);
+    router.refresh();
+  }
+
+  function handleExportUsers() {
+    const params = new URLSearchParams();
+    if (userSearch.trim()) params.set("search", userSearch.trim());
+    if (userAccountStatus === "active" || userAccountStatus === "suspended") {
+      params.set("status", userAccountStatus);
+    }
+    if (userPlatformAccess !== "all") {
+      params.set("platformAccess", userPlatformAccess);
+    }
+    if (userWorkspaceId !== "all") {
+      params.set("workspaceId", userWorkspaceId);
+    }
+    if (userWorkspaceRole !== "all") {
+      params.set("role", userWorkspaceRole);
+    }
+    params.set(
+      "sortBy",
+      userSortBy === "full_name" ? "name" : userSortBy,
+    );
+    params.set("sortDir", userSortDir);
+    const link = document.createElement("a");
+    link.href = `/api/super-admin/export-users?${params.toString()}`;
+    link.download = "platform-users-export.csv";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  }
+
+  const sectionErrors = initialData.sectionErrors;
+
   return (
     <div className="space-y-5">
-      {/* Section Header + Quick Section Links */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-xl font-bold tracking-tight text-slate-100">
-            SaaS Platform Administration
-          </h1>
-          <p className="text-xs text-slate-400">
-            Global tenancy, user governance, privilege controls &amp; verifiable telemetry — customer financial ledgers excluded.
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-1.5">
-          {(
-            [
-              { id: "overview", label: "Overview" },
-              { id: "workspaces", label: "Workspaces" },
-              { id: "users", label: "Users" },
-              { id: "admins", label: "Admins" },
-              { id: "audit", label: "Audit Trail" },
-              { id: "health", label: "Health" },
-            ] as { id: SuperAdminSectionTab; label: string }[]
-          ).map((tab) => (
-            <Link
-              key={tab.id}
-              href={`/super-admin?tab=${tab.id}`}
-              className={cn(
-                "rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors",
-                activeTab === tab.id
-                  ? "border-amber-400/50 bg-amber-400/15 text-amber-200"
-                  : "border-slate-800 bg-slate-900 text-slate-300 hover:bg-slate-800",
-              )}
-            >
-              {tab.label}
-            </Link>
-          ))}
-        </div>
+      {/* Section Header (Left Sidebar is the single primary navigation) */}
+      <div>
+        <h1 className="text-xl font-bold tracking-tight text-slate-900">
+          SaaS Platform Administration
+        </h1>
+        <p className="text-xs text-slate-500">
+          Global tenancy, user governance, privilege controls &amp; verifiable telemetry — customer financial ledgers excluded.
+        </p>
       </div>
 
       {schemaPending && (
-        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200">
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-violet-700">
           Platform Super Admin schema awaits migration{" "}
           <code>20261128000016_platform_super_admin.sql</code>.
         </div>
       )}
 
       {errorMessage && (
-        <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
+        <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-700">
           {errorMessage}
         </div>
       )}
@@ -623,8 +923,8 @@ export function SuperAdminDashboard({
           className={cn(
             "flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs",
             banner.type === "success"
-              ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-200"
-              : "border-rose-500/40 bg-rose-500/10 text-rose-200",
+              ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700"
+              : "border-rose-500/40 bg-rose-500/10 text-rose-700",
           )}
         >
           {banner.type === "success" ? (
@@ -639,88 +939,184 @@ export function SuperAdminDashboard({
       {/* ================= OVERVIEW ================= */}
       {activeTab === "overview" && (
         <div className="space-y-5">
+          {sectionErrors?.metrics && (
+            <SectionErrorBanner
+              message={`Overview metrics unavailable: ${sectionErrors.metrics}`}
+              onRetry={() => router.refresh()}
+            />
+          )}
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <PlatformStatCard
               icon={<Users className="h-4 w-4 text-sky-300" />}
               label="Registered Users"
-              value={metrics.totalUsers}
-              sub={`${metrics.activeUsers} active · ${metrics.suspendedUsers} suspended`}
+              value={sectionErrors?.metrics ? null : metrics.totalUsers}
+              sub={
+                sectionErrors?.metrics
+                  ? "Metrics query failed"
+                  : `${metrics.activeUsers} active · ${metrics.suspendedUsers} suspended`
+              }
             />
             <PlatformStatCard
-              icon={<Building2 className="h-4 w-4 text-amber-300" />}
+              icon={<Building2 className="h-4 w-4 text-violet-700" />}
               label="Total Workspaces"
-              value={metrics.totalWorkspaces}
-              sub={`${metrics.activeWorkspaces} active · ${metrics.suspendedWorkspaces} suspended`}
+              value={sectionErrors?.metrics ? null : metrics.totalWorkspaces}
+              sub={
+                sectionErrors?.metrics
+                  ? "Metrics query failed"
+                  : `${metrics.activeWorkspaces} active · ${metrics.suspendedWorkspaces} suspended`
+              }
             />
             <PlatformStatCard
-              icon={<UserCheck className="h-4 w-4 text-emerald-300" />}
+              icon={<UserCheck className="h-4 w-4 text-emerald-700" />}
               label="Active Memberships"
-              value={metrics.totalMemberships}
-              sub={`${metrics.companyWorkspaces} company · ${metrics.personalWorkspaces} personal`}
+              value={sectionErrors?.metrics ? null : metrics.totalMemberships}
+              sub={
+                sectionErrors?.metrics
+                  ? "Metrics query failed"
+                  : `${metrics.companyWorkspaces} company · ${metrics.personalWorkspaces} personal`
+              }
             />
             <PlatformStatCard
               icon={<ShieldCheck className="h-4 w-4 text-purple-300" />}
               label="Platform Admins"
-              value={metrics.activePlatformAdmins}
+              value={
+                sectionErrors?.metrics && sectionErrors?.admins
+                  ? null
+                  : metrics.activePlatformAdmins
+              }
               sub={`DB ${health.dbConnected ? "Healthy" : "Unavailable"}${
                 health.dbLatencyMs !== null ? ` (${health.dbLatencyMs}ms)` : ""
               }`}
             />
           </div>
 
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <TrendBarCard
-              title="New User Signups (Last 14 Days · IST)"
-              points={metrics.userSignupsSeries}
-              barColorClass="bg-sky-400"
-            />
-            <TrendBarCard
-              title="Workspace Creations (Last 14 Days · IST)"
-              points={metrics.workspaceCreationsSeries}
-              barColorClass="bg-amber-400"
-            />
-          </div>
+          {/* Recent Registrations Table */}
+          <Card className="border-slate-200 bg-white text-slate-900 shadow-xs">
+            <CardHeader className="flex flex-row items-center justify-between border-b border-slate-200 pb-3">
+              <div>
+                <CardTitle className="text-sm text-slate-900">
+                  Recent User Registrations
+                </CardTitle>
+                <CardDescription className="text-slate-500">
+                  Newest registered accounts and their workspace memberships
+                </CardDescription>
+              </div>
+              <Link
+                href="/super-admin?tab=users"
+                className="text-xs font-medium text-violet-700 hover:underline"
+              >
+                View All Users
+              </Link>
+            </CardHeader>
+            <CardContent className="pt-3">
+              {initialData.users.length === 0 ? (
+                <p className="py-6 text-center text-xs text-slate-500">
+                  No registered users found.
+                </p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-slate-500">
+                        <th className="py-2 pr-3 font-semibold">User</th>
+                        <th className="py-2 pr-3 font-semibold">Email</th>
+                        <th className="py-2 pr-3 font-semibold">Status</th>
+                        <th className="py-2 pr-3 font-semibold">Access</th>
+                        <th className="py-2 pr-3 font-semibold">Workspaces</th>
+                        <th className="py-2 text-right font-semibold">Registered</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {initialData.users.slice(0, 6).map((u) => (
+                        <tr key={u.userId} className="hover:bg-slate-50/70">
+                          <td className="py-2 pr-3 font-medium text-slate-900">
+                            <Link
+                              href={`/super-admin/users/${u.userId}`}
+                              className="text-violet-700 hover:underline"
+                            >
+                              {u.fullName}
+                            </Link>
+                          </td>
+                          <td className="py-2 pr-3 text-slate-600">{u.email}</td>
+                          <td className="py-2 pr-3">
+                            <Badge
+                              variant={
+                                u.accountStatus === "active"
+                                  ? "positive"
+                                  : u.accountStatus === "suspended"
+                                    ? "negative"
+                                    : "warning"
+                              }
+                            >
+                              {u.accountStatus}
+                            </Badge>
+                          </td>
+                          <td className="py-2 pr-3">
+                            {u.isPlatformAdmin ? "Super Admin" : "Standard User"}
+                          </td>
+                          <td className="py-2 pr-3 text-slate-600">
+                            {u.memberships.length}
+                          </td>
+                          <td className="py-2 text-right text-slate-500">
+                            {formatIstDateTime(u.createdAt)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </CardContent>
+          </Card>
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <Card className="border-slate-800 bg-[#141923] text-slate-100">
-              <CardHeader className="flex flex-row items-center justify-between border-b border-slate-800 pb-3">
+            <Card className="border-slate-200 bg-white text-slate-900 shadow-xs">
+              <CardHeader className="flex flex-row items-center justify-between border-b border-slate-200 pb-3">
                 <div>
-                  <CardTitle className="text-sm text-slate-100">
+                  <CardTitle className="text-sm text-slate-900">
                     Recent Platform Audit Activity
                   </CardTitle>
-                  <CardDescription className="text-slate-400">
+                  <CardDescription className="text-slate-500">
                     Latest privileged operator actions across tenants &amp; admins
                   </CardDescription>
                 </div>
                 <Link
                   href="/super-admin?tab=audit"
-                  className="text-xs font-medium text-amber-300 hover:underline"
+                  className="text-xs font-medium text-violet-700 hover:underline"
                 >
                   View All
                 </Link>
               </CardHeader>
               <CardContent className="pt-3 space-y-2">
-                {initialData.auditLogs.length === 0 ? (
-                  <p className="py-6 text-center text-xs text-slate-400">
+                {auditLoadError ? (
+                  <SectionErrorBanner
+                    message={`Audit activity unavailable: ${auditLoadError}`}
+                    retrying={auditLoading}
+                    onRetry={() =>
+                      void fetchAuditPage(1, auditSearch, auditTargetFilter)
+                    }
+                  />
+                ) : initialData.auditLogs.length === 0 ? (
+                  <p className="py-6 text-center text-xs text-slate-500">
                     No platform admin events recorded yet.
                   </p>
                 ) : (
                   initialData.auditLogs.slice(0, 6).map((log) => (
                     <div
                       key={log.id}
-                      className="flex items-start justify-between gap-2 rounded-xl border border-slate-800/80 bg-slate-900/60 p-2.5 text-xs"
+                      className="flex items-start justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 text-xs"
                     >
                       <div className="min-w-0">
-                        <div className="font-semibold text-slate-200 truncate">
+                        <div className="font-semibold text-slate-700 truncate">
                           {PLATFORM_AUDIT_ACTION_LABELS[log.action] ?? log.action}{" "}
-                          · <span className="text-amber-300">{log.targetLabel}</span>
+                          · <span className="text-violet-700">{log.targetLabel}</span>
                         </div>
-                        <div className="mt-0.5 text-[11px] text-slate-400 truncate">
+                        <div className="mt-0.5 text-[11px] text-slate-500 truncate">
                           By {log.actorName}
                           {log.reason ? ` — "${log.reason}"` : ""}
                         </div>
                       </div>
-                      <span className="shrink-0 text-[10px] text-slate-400">
+                      <span className="shrink-0 text-[10px] text-slate-500">
                         {formatIstDateTime(log.createdAt)}
                       </span>
                     </div>
@@ -729,19 +1125,19 @@ export function SuperAdminDashboard({
               </CardContent>
             </Card>
 
-            <Card className="border-slate-800 bg-[#141923] text-slate-100">
-              <CardHeader className="flex flex-row items-center justify-between border-b border-slate-800 pb-3">
+            <Card className="border-slate-200 bg-white text-slate-900 shadow-xs">
+              <CardHeader className="flex flex-row items-center justify-between border-b border-slate-200 pb-3">
                 <div>
-                  <CardTitle className="text-sm text-slate-100">
+                  <CardTitle className="text-sm text-slate-900">
                     System Health Summary
                   </CardTitle>
-                  <CardDescription className="text-slate-400">
+                  <CardDescription className="text-slate-500">
                     Real infrastructure &amp; background worker telemetry
                   </CardDescription>
                 </div>
                 <Link
                   href="/super-admin?tab=health"
-                  className="text-xs font-medium text-amber-300 hover:underline"
+                  className="text-xs font-medium text-violet-700 hover:underline"
                 >
                   Inspect Diagnostics
                 </Link>
@@ -749,38 +1145,62 @@ export function SuperAdminDashboard({
               <CardContent className="pt-3 space-y-2 text-xs">
                 <HealthSummaryLine
                   label="PostgreSQL Database"
-                  ok={health.dbConnected}
+                  state={health.dbConnected ? "healthy" : "error"}
                   detail={
                     health.dbConnected
-                      ? `Connected · ${health.dbLatencyMs ?? "—"} ms · ${formatBytes(health.dbSizeBytes)}`
-                      : "Unavailable"
+                      ? `Healthy · ${health.dbLatencyMs ?? "—"} ms · ${formatBytes(health.dbSizeBytes)}`
+                      : "Error: Database unreachable"
                   }
                 />
                 <HealthSummaryLine
                   label={`Private Storage (${health.storageProviderLabel})`}
-                  ok={health.storageBucketReachable}
+                  state={
+                    health.storageBucketReachable
+                      ? "healthy"
+                      : !health.storageConfigured
+                        ? "not_configured"
+                        : health.storageStatus === "bucket_missing"
+                          ? "warning"
+                          : "error"
+                  }
                   detail={
                     health.storageBucketReachable
-                      ? `Connected (${health.storageBucketId ?? "private"})`
+                      ? `Healthy (${health.storageBucketId ?? "private"})`
                       : health.storageConfigured
                         ? health.storageStatus === "bucket_missing"
-                          ? "Bucket migration pending"
-                          : "Configured · Verification attention"
+                          ? "Warning: Bucket migration pending"
+                          : "Error: Verification failed"
                         : "Not configured"
                   }
                 />
                 <HealthSummaryLine
-                  label="Automated Cron Secrets"
-                  ok={health.cronSecretConfigured && health.serviceRoleConfigured}
+                  label="Service Role Key"
+                  state={
+                    health.serviceRoleStatus ??
+                    (health.serviceRoleConfigured ? "healthy" : "not_configured")
+                  }
                   detail={
-                    health.cronSecretConfigured && health.serviceRoleConfigured
-                      ? "CRON_SECRET + Service Role ready"
-                      : "Not configured in this runtime"
+                    (health.serviceRoleStatus ??
+                      (health.serviceRoleConfigured ? "healthy" : "not_configured")) ===
+                    "healthy"
+                      ? "Healthy (configured server-side)"
+                      : health.serviceRoleConfigured
+                        ? "Warning: Unexpected key format"
+                        : "Not configured"
+                  }
+                />
+                <HealthSummaryLine
+                  label="CRON_SECRET"
+                  state={health.cronSecretConfigured ? "healthy" : "not_configured"}
+                  detail={
+                    health.cronSecretConfigured
+                      ? "Healthy (configured server-side)"
+                      : "Not configured"
                   }
                 />
                 <HealthSummaryLine
                   label="Latest Schema Migration"
-                  ok={Boolean(health.latestMigration)}
+                  state={health.latestMigration ? "healthy" : "warning"}
                   detail={
                     health.latestMigration
                       ? `${health.latestMigration} (${health.appliedMigrationsCount ?? "?"} applied)`
@@ -790,19 +1210,105 @@ export function SuperAdminDashboard({
               </CardContent>
             </Card>
           </div>
+
+          {/* Recent Workspace Registrations */}
+          <Card className="border-slate-200 bg-white text-slate-900 shadow-xs">
+            <CardHeader className="flex flex-row items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <CardTitle className="text-sm text-slate-900">
+                  Recent Workspace Registrations
+                </CardTitle>
+                <CardDescription className="text-slate-500">
+                  Latest customer tenants — click Manage to open a workspace in Business OS
+                </CardDescription>
+              </div>
+              <Link
+                href="/super-admin?tab=workspaces"
+                className="text-xs font-semibold text-violet-700 hover:underline"
+              >
+                View All
+              </Link>
+            </CardHeader>
+            <CardContent className="pt-3">
+              {wsLoadError ? (
+                <SectionErrorBanner
+                  message={`Recent workspaces unavailable: ${wsLoadError}`}
+                  retrying={wsLoading}
+                  onRetry={() =>
+                    void fetchWorkspacesPage(1, wsSearch, wsStatusFilter, wsTypeFilter)
+                  }
+                />
+              ) : initialData.workspacesPage.items.length === 0 ? (
+                <p className="py-6 text-center text-xs text-slate-500">
+                  No customer workspaces registered yet.
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 lg:grid-cols-3">
+                  {initialData.workspacesPage.items.slice(0, 6).map((ws) => (
+                    <div
+                      key={`recent-ws-${ws.id}`}
+                      className="flex items-center justify-between gap-2.5 rounded-xl border border-slate-200 bg-slate-50/60 p-3"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-violet-100 text-xs font-bold text-violet-700">
+                          {ws.name.trim().slice(0, 2).toUpperCase()}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-semibold text-slate-900">
+                            {ws.name}
+                          </div>
+                          <div className="truncate text-[11px] text-slate-500">
+                            {ws.ownerName} · {ws.memberCount} member
+                            {ws.memberCount === 1 ? "" : "s"}
+                          </div>
+                        </div>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={managingWorkspaceId === ws.id}
+                        onClick={() => void handleManageWorkspace(ws)}
+                        className="h-7 shrink-0 bg-violet-600 px-2.5 text-[11px] text-white hover:bg-violet-700"
+                      >
+                        {managingWorkspaceId === ws.id ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <>
+                            Manage
+                            <ArrowRight className="h-3 w-3" />
+                          </>
+                        )}
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
         </div>
       )}
 
       {/* ================= WORKSPACES ================= */}
       {activeTab === "workspaces" && (
-        <Card className="border-slate-800 bg-[#141923] text-slate-100">
-          <CardHeader className="border-b border-slate-800">
-            <CardTitle className="text-base text-slate-100">
-              Platform Workspace Directory ({wsPageData.totalCount})
-            </CardTitle>
-            <CardDescription className="text-slate-400">
-              Workspace metadata, active document storage usage &amp; operational suspension controls. Financial records remain private to tenants.
-            </CardDescription>
+        <Card className="border-slate-200 bg-white text-slate-900 shadow-xs">
+          <CardHeader className="flex flex-col gap-3 border-b border-slate-200 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <CardTitle className="text-base text-slate-900">
+                Platform Workspace Directory ({wsPageData.totalCount})
+              </CardTitle>
+              <CardDescription className="text-slate-500">
+                Workspace metadata, active document storage usage &amp; operational suspension controls. Financial records remain private to tenants.
+              </CardDescription>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => setCreateWsOpen(true)}
+              className="shrink-0 bg-violet-600 text-white hover:bg-violet-700"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Create Workspace
+            </Button>
           </CardHeader>
           <CardContent className="pt-4 space-y-4">
             <form
@@ -813,12 +1319,12 @@ export function SuperAdminDashboard({
               className="flex flex-col gap-2 sm:flex-row sm:items-center"
             >
               <div className="relative flex-1">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
                 <Input
                   value={wsSearch}
                   onChange={(e) => setWsSearch(e.target.value)}
                   placeholder="Search workspace name, owner email, or UUID..."
-                  className="border-slate-700 bg-slate-900 pl-8 text-slate-100 placeholder:text-slate-500"
+                  className="border-slate-200 bg-white pl-8 text-slate-900 placeholder:text-slate-500"
                 />
               </div>
               <select
@@ -828,7 +1334,7 @@ export function SuperAdminDashboard({
                   setWsStatusFilter(next);
                   void fetchWorkspacesPage(1, wsSearch, next, wsTypeFilter);
                 }}
-                className="h-9 rounded-lg border border-slate-700 bg-slate-900 px-3 text-xs text-slate-100"
+                className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900"
               >
                 <option value="all">All Statuses</option>
                 <option value="active">Active</option>
@@ -841,7 +1347,7 @@ export function SuperAdminDashboard({
                   setWsTypeFilter(next);
                   void fetchWorkspacesPage(1, wsSearch, wsStatusFilter, next);
                 }}
-                className="h-9 rounded-lg border border-slate-700 bg-slate-900 px-3 text-xs text-slate-100"
+                className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900"
               >
                 <option value="all">All Types</option>
                 <option value="company">Company</option>
@@ -852,24 +1358,33 @@ export function SuperAdminDashboard({
                 size="sm"
                 variant="outline"
                 disabled={wsLoading}
-                className="border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
+                className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
               >
                 {wsLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Search"}
               </Button>
             </form>
 
             {wsLoadError && (
-              <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
-                {wsLoadError}
-              </div>
+              <SectionErrorBanner
+                message={wsLoadError}
+                retrying={wsLoading}
+                onRetry={() =>
+                  void fetchWorkspacesPage(
+                    wsPageData.page,
+                    wsSearch,
+                    wsStatusFilter,
+                    wsTypeFilter,
+                  )
+                }
+              />
             )}
 
             {wsLoading && filteredWorkspaces.length === 0 ? (
-              <p className="py-10 text-center text-xs text-slate-400">
+              <p className="py-10 text-center text-xs text-slate-500">
                 Loading workspaces...
               </p>
-            ) : filteredWorkspaces.length === 0 ? (
-              <p className="py-10 text-center text-xs text-slate-400">
+            ) : !wsLoadError && filteredWorkspaces.length === 0 ? (
+              <p className="py-10 text-center text-xs text-slate-500">
                 No workspaces match current filters.
               </p>
             ) : (
@@ -877,16 +1392,16 @@ export function SuperAdminDashboard({
                 {filteredWorkspaces.map((ws) => (
                   <div
                     key={ws.id}
-                    className="flex flex-col gap-3 rounded-xl border border-slate-800 bg-slate-900/70 p-3.5 sm:flex-row sm:items-center sm:justify-between"
+                    className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 sm:flex-row sm:items-center sm:justify-between"
                   >
                     <div className="space-y-1 min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-semibold text-slate-100">
+                        <span className="text-sm font-semibold text-slate-900">
                           {ws.name}
                         </span>
                         <Badge
                           variant={ws.type === "personal" ? "info" : "outline"}
-                          className="border-slate-700 text-slate-200"
+                          className="border-slate-200 text-slate-700"
                         >
                           {ws.type}
                         </Badge>
@@ -898,11 +1413,24 @@ export function SuperAdminDashboard({
                           {ws.status}
                         </Badge>
                       </div>
-                      <div className="text-xs text-slate-400">
-                        Owner: <span className="text-slate-200">{ws.ownerName}</span>{" "}
-                        ({ws.ownerEmail}) · {ws.memberCount} active member
-                        {ws.memberCount === 1 ? "" : "s"} · Storage:{" "}
-                        <span className="text-slate-200">
+                      <div className="text-xs text-slate-500">
+                        Owner:{" "}
+                        <Link
+                          href={`/super-admin/users/${ws.ownerUserId}`}
+                          className="text-slate-700 hover:underline"
+                        >
+                          {ws.ownerName}
+                        </Link>{" "}
+                        ({ws.ownerEmail}) · Total members:{" "}
+                        <span className="font-medium text-slate-700">
+                          {ws.totalMemberCount ?? ws.memberCount}
+                        </span>{" "}
+                        · Active members:{" "}
+                        <span className="font-medium text-slate-700">
+                          {ws.activeMemberCount ?? ws.memberCount}
+                        </span>{" "}
+                        · Storage:{" "}
+                        <span className="text-slate-700">
                           {ws.storageBytes !== null
                             ? `${formatPlatformStorageBytes(ws.storageBytes)} (${ws.documentCount ?? 0} docs)`
                             : "Unavailable"}
@@ -910,13 +1438,34 @@ export function SuperAdminDashboard({
                         · Created {formatIstDateTime(ws.createdAt)}
                       </div>
                       {ws.status === "suspended" && ws.suspendedReason && (
-                        <div className="text-[11px] text-rose-300">
+                        <div className="text-[11px] text-rose-700">
                           Suspension reason: {ws.suspendedReason}
                         </div>
                       )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <Link
+                        href={`/super-admin/workspaces/${ws.id}`}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-violet-600 px-3 text-xs font-semibold text-white transition-colors hover:bg-violet-700"
+                      >
+                        Manage
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </Link>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={managingWorkspaceId === ws.id}
+                        onClick={() => void handleManageWorkspace(ws)}
+                        className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                      >
+                        {managingWorkspaceId === ws.id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          "Open ERP"
+                        )}
+                      </Button>
                       <Button
                         type="button"
                         size="sm"
@@ -925,7 +1474,7 @@ export function SuperAdminDashboard({
                           setWsDetailTarget(ws);
                           void fetchWorkspaceMembers(ws.id, 1);
                         }}
-                        className="border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
+                        className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
                       >
                         Metadata &amp; Members
                       </Button>
@@ -940,8 +1489,8 @@ export function SuperAdminDashboard({
                         }}
                         className={
                           ws.status === "suspended"
-                            ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
-                            : "border-rose-500/40 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20"
+                            ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20"
+                            : "border-rose-500/40 bg-rose-500/10 text-rose-700 hover:bg-rose-500/20"
                         }
                       >
                         {ws.status === "suspended"
@@ -970,14 +1519,40 @@ export function SuperAdminDashboard({
 
       {/* ================= USERS ================= */}
       {activeTab === "users" && (
-        <Card className="border-slate-800 bg-[#141923] text-slate-100">
-          <CardHeader className="border-b border-slate-800">
-            <CardTitle className="text-base text-slate-100">
-              Platform User Directory ({userPageData.totalCount})
-            </CardTitle>
-            <CardDescription className="text-slate-400">
-              Registered accounts, workspace memberships &amp; operational account status. Passwords and tokens are never exposed.
-            </CardDescription>
+        <Card className="border-slate-200 bg-white text-slate-900 shadow-xs">
+          <CardHeader className="flex flex-col gap-3 border-b border-slate-200 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <CardTitle className="text-base text-slate-900">
+                Platform User Directory ({userPageData.totalCount})
+              </CardTitle>
+              <CardDescription className="text-slate-500">
+                Registered accounts, workspace memberships &amp; operational account status. Passwords and tokens are never exposed.
+              </CardDescription>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={handleExportUsers}
+                className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Export Users
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => {
+                  resetAddUserForm();
+                  setAddUserOpen(true);
+                }}
+                className="bg-violet-600 text-white hover:bg-violet-700"
+              >
+                <UserPlus className="h-3.5 w-3.5" />
+                Add User
+              </Button>
+            </div>
           </CardHeader>
           <CardContent className="pt-4 space-y-4">
             <form
@@ -985,58 +1560,140 @@ export function SuperAdminDashboard({
                 e.preventDefault();
                 void fetchUsersPage(1, userSearch, userFilter);
               }}
-              className="flex flex-col gap-2 sm:flex-row sm:items-center"
+              className="grid gap-2 sm:grid-cols-2 lg:grid-cols-6"
             >
-              <div className="relative flex-1">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <div className="relative sm:col-span-2">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
                 <Input
                   value={userSearch}
                   onChange={(e) => setUserSearch(e.target.value)}
                   placeholder="Search by user name, email, or UUID..."
-                  className="border-slate-700 bg-slate-900 pl-8 text-slate-100 placeholder:text-slate-500"
+                  className="border-slate-200 bg-white pl-8 text-slate-900 placeholder:text-slate-500"
                 />
               </div>
               <select
-                value={userFilter}
+                value={userAccountStatus}
                 onChange={(e) => {
-                  const next = e.target.value as
-                    | "all"
-                    | "active"
-                    | "suspended"
-                    | "admins";
-                  setUserFilter(next);
-                  void fetchUsersPage(1, userSearch, next);
+                  const next = e.target.value as typeof userAccountStatus;
+                  setUserAccountStatus(next);
+                  const nextFilter =
+                    next === "active" || next === "suspended" ? next : "all";
+                  setUserFilter(nextFilter);
+                  void fetchUsersPage(1, userSearch, nextFilter, {
+                    accountStatus: next,
+                  });
                 }}
-                className="h-9 rounded-lg border border-slate-700 bg-slate-900 px-3 text-xs text-slate-100"
+                className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
               >
-                <option value="all">All Users</option>
-                <option value="active">Active Only</option>
-                <option value="suspended">Suspended Only</option>
-                <option value="admins">Platform Admins</option>
+                <option value="all">All Account Statuses</option>
+                <option value="active">Active</option>
+                <option value="suspended">Suspended</option>
+                <option value="missing_profile">Missing Profile</option>
               </select>
-              <Button
-                type="submit"
-                size="sm"
-                variant="outline"
-                disabled={userLoading}
-                className="border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
+              <select
+                value={userPlatformAccess}
+                onChange={(e) => {
+                  const next = e.target.value as typeof userPlatformAccess;
+                  setUserPlatformAccess(next);
+                  void fetchUsersPage(1, userSearch, userFilter, {
+                    platformAccess: next,
+                  });
+                }}
+                className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
               >
-                {userLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Search"}
-              </Button>
+                <option value="all">All Platform Access</option>
+                <option value="super_admin">Super Admin</option>
+                <option value="standard">Standard User</option>
+              </select>
+              <select
+                value={userWorkspaceId}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setUserWorkspaceId(next);
+                  void fetchUsersPage(1, userSearch, userFilter, {
+                    workspaceId: next,
+                  });
+                }}
+                className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
+              >
+                <option value="all">All Workspaces</option>
+                {initialData.workspaces.map((ws) => (
+                  <option key={ws.id} value={ws.id}>
+                    {ws.name}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={userWorkspaceRole}
+                onChange={(e) => {
+                  const next = e.target.value as typeof userWorkspaceRole;
+                  setUserWorkspaceRole(next);
+                  void fetchUsersPage(1, userSearch, userFilter, {
+                    workspaceRole: next,
+                  });
+                }}
+                className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
+              >
+                <option value="all">All Workspace Roles</option>
+                <option value="owner">Owner</option>
+                <option value="admin">Admin</option>
+                <option value="member">Member</option>
+                <option value="viewer">Viewer</option>
+              </select>
+              <div className="flex items-center gap-2 sm:col-span-2 lg:col-span-6">
+                <select
+                  value={userSortBy}
+                  onChange={(e) => {
+                    const next = e.target.value as typeof userSortBy;
+                    setUserSortBy(next);
+                    void fetchUsersPage(1, userSearch, userFilter, { sortBy: next });
+                  }}
+                  className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
+                >
+                  <option value="created_at">Sort by Date Created</option>
+                  <option value="full_name">Sort by Name</option>
+                  <option value="last_sign_in_at">Sort by Last Login</option>
+                </select>
+                <select
+                  value={userSortDir}
+                  onChange={(e) => {
+                    const next = e.target.value as typeof userSortDir;
+                    setUserSortDir(next);
+                    void fetchUsersPage(1, userSearch, userFilter, { sortDir: next });
+                  }}
+                  className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
+                >
+                  <option value="desc">Descending</option>
+                  <option value="asc">Ascending</option>
+                </select>
+                <Button
+                  type="submit"
+                  size="sm"
+                  variant="outline"
+                  disabled={userLoading}
+                  className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                >
+                  {userLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Apply Filters"}
+                </Button>
+              </div>
             </form>
 
             {userLoadError && (
-              <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
-                {userLoadError}
-              </div>
+              <SectionErrorBanner
+                message={userLoadError}
+                retrying={userLoading}
+                onRetry={() =>
+                  void fetchUsersPage(userPageData.page, userSearch, userFilter)
+                }
+              />
             )}
 
             {userLoading && filteredUsers.length === 0 ? (
-              <p className="py-10 text-center text-xs text-slate-400">
+              <p className="py-10 text-center text-xs text-slate-500">
                 Loading users...
               </p>
-            ) : filteredUsers.length === 0 ? (
-              <p className="py-10 text-center text-xs text-slate-400">
+            ) : !userLoadError && filteredUsers.length === 0 ? (
+              <p className="py-10 text-center text-xs text-slate-500">
                 No users match your search.
               </p>
             ) : (
@@ -1046,15 +1703,18 @@ export function SuperAdminDashboard({
                   return (
                     <div
                       key={u.userId}
-                      className="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5 space-y-2"
+                      className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-2"
                     >
                       <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
                         <div className="space-y-1 min-w-0">
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-sm font-semibold text-slate-100">
+                            <Link
+                              href={`/super-admin/users/${u.userId}`}
+                              className="text-sm font-semibold text-violet-700 hover:underline"
+                            >
                               {u.fullName}
-                            </span>
-                            <span className="text-xs text-slate-400">
+                            </Link>
+                            <span className="text-xs text-slate-500">
                               {u.email}
                             </span>
                             <Badge
@@ -1076,18 +1736,18 @@ export function SuperAdminDashboard({
                             {isSelf && (
                               <Badge
                                 variant="outline"
-                                className="border-slate-700 text-slate-300"
+                                className="border-slate-200 text-slate-700"
                               >
                                 Current Session
                               </Badge>
                             )}
                           </div>
-                          <div className="text-[11px] text-slate-400">
+                          <div className="text-[11px] text-slate-500">
                             Joined {formatIstDateTime(u.createdAt)} · Last sign in:{" "}
                             {formatIstDateTime(u.lastSignInAt)}
                           </div>
                           {u.statusReason && (
-                            <div className="text-[11px] text-rose-300">
+                            <div className="text-[11px] text-rose-700">
                               Status note: {u.statusReason}
                             </div>
                           )}
@@ -1099,7 +1759,7 @@ export function SuperAdminDashboard({
                               Self-action protected
                             </span>
                           ) : u.isPlatformAdmin ? (
-                            <span className="text-[11px] text-amber-300/80">
+                            <span className="text-[11px] text-violet-700/80">
                               Revoke admin before suspending
                             </span>
                           ) : (
@@ -1114,8 +1774,8 @@ export function SuperAdminDashboard({
                               }}
                               className={
                                 u.accountStatus === "suspended"
-                                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
-                                  : "border-rose-500/40 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20"
+                                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20"
+                                  : "border-rose-500/40 bg-rose-500/10 text-rose-700 hover:bg-rose-500/20"
                               }
                             >
                               {u.accountStatus === "suspended" ? (
@@ -1135,14 +1795,14 @@ export function SuperAdminDashboard({
                       </div>
 
                       {u.memberships.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5 pt-1 border-t border-slate-800/70">
+                        <div className="flex flex-wrap gap-1.5 pt-1 border-t border-slate-200">
                           {u.memberships.map((m) => (
                             <span
                               key={`${u.userId}-${m.workspaceId}`}
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-950/70 px-2 py-0.5 text-[11px] text-slate-300"
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[11px] text-slate-600"
                             >
                               <span>{m.workspaceName}</span>
-                              <span className="text-amber-300">{m.role}</span>
+                              <span className="text-violet-700">{m.role}</span>
                               {m.workspaceStatus === "suspended" && (
                                 <span className="text-rose-400">
                                   (ws suspended)
@@ -1175,41 +1835,42 @@ export function SuperAdminDashboard({
       {/* ================= ADMINISTRATORS ================= */}
       {activeTab === "admins" && (
         <div className="space-y-4">
-          <Card className="border-slate-800 bg-[#141923] text-slate-100">
-            <CardHeader className="flex flex-col gap-3 border-b border-slate-800 sm:flex-row sm:items-center sm:justify-between">
+          <Card className="border-slate-200 bg-white text-slate-900 shadow-xs">
+            <CardHeader className="flex flex-col gap-3 border-b border-slate-200 sm:flex-row sm:items-center sm:justify-between">
               <div>
-                <CardTitle className="text-base text-slate-100">
-                  Platform Super Administrators ({activeAdminIds.length} Active)
+                <CardTitle className="text-base text-slate-900">
+                  Platform Super Administrators (
+                  {sectionErrors?.admins
+                    ? "Unavailable"
+                    : `${activeAdminIds.length} Active`}
+                  )
                 </CardTitle>
-                <CardDescription className="text-slate-400">
-                  Isolated from customer workspace roles. Database triggers prevent self-promotion and block revoking the last active Super Admin.
+                <CardDescription className="text-slate-500">
+                  Isolated from customer workspace roles. Platform Super Admin access is provisioned strictly via <code>platform_admins</code> database records and cannot be granted from workspace UI.
                 </CardDescription>
               </div>
-              <Button
-                type="button"
-                size="sm"
-                onClick={() => setGrantOpen(true)}
-                className="bg-amber-400 text-slate-950 hover:bg-amber-300"
-              >
-                <ShieldCheck className="h-3.5 w-3.5" />
-                Grant Super Admin
-              </Button>
             </CardHeader>
             <CardContent className="pt-4 space-y-2.5">
+              {sectionErrors?.admins && (
+                <SectionErrorBanner
+                  message={`Failed to load administrators: ${sectionErrors.admins}`}
+                  onRetry={() => router.refresh()}
+                />
+              )}
               {initialData.admins.map((adm) => {
                 const isLastActive =
                   adm.status === "active" && activeAdminIds.length <= 1;
                 return (
                   <div
                     key={adm.userId}
-                    className="flex flex-col gap-2 rounded-xl border border-slate-800 bg-slate-900/70 p-3.5 sm:flex-row sm:items-center sm:justify-between"
+                    className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 sm:flex-row sm:items-center sm:justify-between"
                   >
                     <div className="space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-semibold text-slate-100">
+                        <span className="text-sm font-semibold text-slate-900">
                           {adm.fullName}
                         </span>
-                        <span className="text-xs text-slate-400">
+                        <span className="text-xs text-slate-500">
                           {adm.email}
                         </span>
                         <Badge
@@ -1222,19 +1883,19 @@ export function SuperAdminDashboard({
                         {adm.userId === currentAdminId && (
                           <Badge
                             variant="outline"
-                            className="border-slate-700 text-slate-300"
+                            className="border-slate-200 text-slate-700"
                           >
                             You
                           </Badge>
                         )}
                       </div>
-                      <div className="text-[11px] text-slate-400">
+                      <div className="text-[11px] text-slate-500">
                         Granted by {adm.grantedByName} on{" "}
                         {formatIstDateTime(adm.createdAt)}
                         {adm.grantReason ? ` · "${adm.grantReason}"` : ""}
                       </div>
                       {adm.status === "revoked" && adm.revokedAt && (
-                        <div className="text-[11px] text-rose-300">
+                        <div className="text-[11px] text-rose-700">
                           Revoked {formatIstDateTime(adm.revokedAt)}
                           {adm.revokeReason ? `: "${adm.revokeReason}"` : ""}
                         </div>
@@ -1257,7 +1918,7 @@ export function SuperAdminDashboard({
                           setRevokeReason("");
                           setRevokeConfirmed(false);
                         }}
-                        className="border-rose-500/40 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20 disabled:opacity-40"
+                        className="border-rose-500/40 bg-rose-500/10 text-rose-700 hover:bg-rose-500/20 disabled:opacity-40"
                       >
                         {isLastActive ? "Last Active Protected" : "Revoke Role"}
                       </Button>
@@ -1268,17 +1929,17 @@ export function SuperAdminDashboard({
             </CardContent>
           </Card>
 
-          <Card className="border-slate-800 bg-[#141923] text-slate-100">
-            <CardHeader className="border-b border-slate-800">
-              <CardTitle className="text-sm text-slate-100">
+          <Card className="border-slate-200 bg-white text-slate-900 shadow-xs">
+            <CardHeader className="border-b border-slate-200">
+              <CardTitle className="text-sm text-slate-900">
                 Out-of-Band First-Admin Bootstrap Reference
               </CardTitle>
-              <CardDescription className="text-slate-400">
+              <CardDescription className="text-slate-500">
                 No email or secret is ever hardcoded. The initial Super Admin is provisioned once via Postgres SQL / Service Role RPC when <code>platform_admins</code> is empty:
               </CardDescription>
             </CardHeader>
             <CardContent className="pt-3 text-xs">
-              <pre className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-950 p-3 text-slate-300">
+              <pre className="overflow-x-auto rounded-xl border border-slate-200 bg-slate-950 p-3 text-slate-600">
 {`SELECT public.bootstrap_first_platform_admin(
   '<REGISTERED_AUTH_USER_UUID>'::uuid,
   'Initial platform operator bootstrap'
@@ -1291,13 +1952,13 @@ export function SuperAdminDashboard({
 
       {/* ================= AUDIT TRAIL ================= */}
       {activeTab === "audit" && (
-        <Card className="border-slate-800 bg-[#141923] text-slate-100">
-          <CardHeader className="border-b border-slate-800">
-            <CardTitle className="flex items-center gap-2 text-base text-slate-100">
-              <FileClock className="h-4 w-4 text-amber-300" />
+        <Card className="border-slate-200 bg-white text-slate-900 shadow-xs">
+          <CardHeader className="border-b border-slate-200">
+            <CardTitle className="flex items-center gap-2 text-base text-slate-900">
+              <FileClock className="h-4 w-4 text-violet-700" />
               <span>Immutable Platform Audit Logs ({auditPageData.totalCount})</span>
             </CardTitle>
-            <CardDescription className="text-slate-400">
+            <CardDescription className="text-slate-500">
               Append-only log of workspace suspensions, user actions, and platform privilege updates. Customer financial payloads are omitted.
             </CardDescription>
           </CardHeader>
@@ -1307,17 +1968,47 @@ export function SuperAdminDashboard({
                 e.preventDefault();
                 void fetchAuditPage(1, auditSearch, auditTargetFilter);
               }}
-              className="flex flex-col gap-2 sm:flex-row sm:items-center"
+              className="grid gap-2 sm:grid-cols-2 lg:grid-cols-6"
             >
-              <div className="relative flex-1">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <div className="relative sm:col-span-2">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
                 <Input
                   value={auditSearch}
                   onChange={(e) => setAuditSearch(e.target.value)}
-                  placeholder="Search actor, action, target, or reason..."
-                  className="border-slate-700 bg-slate-900 pl-8 text-slate-100 placeholder:text-slate-500"
+                  placeholder="Search target, action, UUID, or reason..."
+                  className="border-slate-200 bg-white pl-8 text-slate-900 placeholder:text-slate-500"
                 />
               </div>
+              <Input
+                value={auditActorSearch}
+                onChange={(e) => setAuditActorSearch(e.target.value)}
+                placeholder="Filter by actor name or UUID..."
+                className="h-9 border-slate-200 bg-white text-xs text-slate-900"
+              />
+              <Input
+                value={auditActionFilter}
+                onChange={(e) => setAuditActionFilter(e.target.value)}
+                placeholder="Exact action (e.g. support_session_started)"
+                className="h-9 border-slate-200 bg-white text-xs text-slate-900"
+              />
+              <select
+                value={auditWorkspaceId}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setAuditWorkspaceId(next);
+                  void fetchAuditPage(1, auditSearch, auditTargetFilter, {
+                    workspaceId: next,
+                  });
+                }}
+                className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
+              >
+                <option value="all">All Workspaces</option>
+                {initialData.workspaces.map((ws) => (
+                  <option key={ws.id} value={ws.id}>
+                    {ws.name}
+                  </option>
+                ))}
+              </select>
               <select
                 value={auditTargetFilter}
                 onChange={(e) => {
@@ -1325,63 +2016,88 @@ export function SuperAdminDashboard({
                   setAuditTargetFilter(next);
                   void fetchAuditPage(1, auditSearch, next);
                 }}
-                className="h-9 rounded-lg border border-slate-700 bg-slate-900 px-3 text-xs text-slate-100"
+                className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
               >
-                <option value="all">All Targets</option>
+                <option value="all">All Target Types</option>
                 <option value="workspace">Workspaces</option>
                 <option value="user">Users</option>
                 <option value="platform_admin">Platform Admins</option>
+                <option value="system">System</option>
               </select>
-              <Button
-                type="submit"
-                size="sm"
-                variant="outline"
-                disabled={auditLoading}
-                className="border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
-              >
-                {auditLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Search"}
-              </Button>
+              <div className="flex flex-wrap items-center gap-2 sm:col-span-2 lg:col-span-6">
+                <label className="text-[11px] text-slate-500">From:</label>
+                <Input
+                  type="date"
+                  value={auditFromDate}
+                  onChange={(e) => setAuditFromDate(e.target.value)}
+                  className="h-8 w-36 border-slate-200 bg-white text-xs text-slate-900"
+                />
+                <label className="text-[11px] text-slate-500">To:</label>
+                <Input
+                  type="date"
+                  value={auditToDate}
+                  onChange={(e) => setAuditToDate(e.target.value)}
+                  className="h-8 w-36 border-slate-200 bg-white text-xs text-slate-900"
+                />
+                <Button
+                  type="submit"
+                  size="sm"
+                  variant="outline"
+                  disabled={auditLoading}
+                  className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                >
+                  {auditLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Apply Filters"}
+                </Button>
+              </div>
             </form>
 
             {auditLoadError && (
-              <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
-                {auditLoadError}
-              </div>
+              <SectionErrorBanner
+                message={auditLoadError}
+                retrying={auditLoading}
+                onRetry={() =>
+                  void fetchAuditPage(
+                    auditPageData.page,
+                    auditSearch,
+                    auditTargetFilter,
+                  )
+                }
+              />
             )}
 
             <div className="space-y-2">
               {auditLoading && filteredAuditLogs.length === 0 ? (
-                <p className="py-10 text-center text-xs text-slate-400">
+                <p className="py-10 text-center text-xs text-slate-500">
                   Loading audit logs...
                 </p>
-              ) : filteredAuditLogs.length === 0 ? (
-                <p className="py-10 text-center text-xs text-slate-400">
+              ) : !auditLoadError && filteredAuditLogs.length === 0 ? (
+                <p className="py-10 text-center text-xs text-slate-500">
                   No platform audit events match your filter.
                 </p>
               ) : (
                 filteredAuditLogs.map((log) => (
                   <div
                     key={log.id}
-                    className="rounded-xl border border-slate-800 bg-slate-900/70 p-3 text-xs space-y-1"
+                    className="rounded-xl border border-slate-200 bg-slate-50/60 p-3 text-xs space-y-1"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
                         <Badge
                           variant="outline"
-                          className="border-amber-400/30 bg-amber-400/10 text-amber-200"
+                          className="border-violet-200 bg-violet-50 text-violet-700"
                         >
                           {PLATFORM_AUDIT_ACTION_LABELS[log.action] ?? log.action}
                         </Badge>
-                        <span className="font-semibold text-slate-100">
+                        <span className="font-semibold text-slate-900">
                           {log.targetLabel}
                         </span>
                       </div>
-                      <span className="text-[11px] text-slate-400">
+                      <span className="text-[11px] text-slate-500">
                         {formatIstDateTime(log.createdAt)} IST
                       </span>
                     </div>
-                    <div className="text-[11px] text-slate-400">
-                      Actor: <span className="text-slate-200">{log.actorName}</span> ·
+                    <div className="text-[11px] text-slate-500">
+                      Actor: <span className="text-slate-700">{log.actorName}</span> ·
                       Target type: {log.targetType}
                       {log.reason ? ` · Reason: "${log.reason}"` : ""}
                     </div>
@@ -1407,14 +2123,21 @@ export function SuperAdminDashboard({
       {/* ================= SYSTEM HEALTH ================= */}
       {activeTab === "health" && (
         <div className="space-y-4">
-          <Card className="border-slate-800 bg-[#141923] text-slate-100">
-            <CardHeader className="flex flex-row items-center justify-between border-b border-slate-800">
+          {healthLoadError && (
+            <SectionErrorBanner
+              message={healthLoadError}
+              retrying={refreshingHealth}
+              onRetry={() => void refreshHealthNow()}
+            />
+          )}
+          <Card className="border-slate-200 bg-white text-slate-900 shadow-xs">
+            <CardHeader className="flex flex-row items-center justify-between border-b border-slate-200">
               <div>
-                <CardTitle className="flex items-center gap-2 text-base text-slate-100">
-                  <Activity className="h-4 w-4 text-emerald-300" />
+                <CardTitle className="flex items-center gap-2 text-base text-slate-900">
+                  <Activity className="h-4 w-4 text-emerald-700" />
                   <span>Verifiable System Health &amp; Telemetry</span>
                 </CardTitle>
-                <CardDescription className="text-slate-400">
+                <CardDescription className="text-slate-500">
                   Last checked: {formatIstDateTime(health.checkedAt)} IST · Unavailable telemetry is reported explicitly rather than estimated.
                 </CardDescription>
               </div>
@@ -1424,7 +2147,7 @@ export function SuperAdminDashboard({
                 variant="outline"
                 disabled={refreshingHealth}
                 onClick={() => void refreshHealthNow()}
-                className="border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
+                className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
               >
                 {refreshingHealth ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1438,8 +2161,8 @@ export function SuperAdminDashboard({
               <HealthTile
                 icon={<Database className="h-4 w-4 text-sky-300" />}
                 title="PostgreSQL Connectivity"
-                status={health.dbConnected ? "Healthy" : "Unavailable"}
-                ok={health.dbConnected}
+                status={health.dbConnected ? "Healthy" : "Error"}
+                state={health.dbConnected ? "healthy" : "error"}
                 rows={[
                   {
                     label: "Round-trip latency",
@@ -1467,10 +2190,26 @@ export function SuperAdminDashboard({
               />
 
               <HealthTile
-                icon={<Server className="h-4 w-4 text-emerald-300" />}
+                icon={<Server className="h-4 w-4 text-emerald-700" />}
                 title="Application & Cron Runtime"
-                status="Online"
-                ok={true}
+                status={
+                  (health.serviceRoleStatus ??
+                    (health.serviceRoleConfigured ? "healthy" : "not_configured")) ===
+                    "healthy" && health.cronSecretConfigured
+                    ? "Healthy"
+                    : !health.serviceRoleConfigured || !health.cronSecretConfigured
+                      ? "Not Configured"
+                      : "Warning"
+                }
+                state={
+                  (health.serviceRoleStatus ??
+                    (health.serviceRoleConfigured ? "healthy" : "not_configured")) ===
+                    "healthy" && health.cronSecretConfigured
+                    ? "healthy"
+                    : !health.serviceRoleConfigured || !health.cronSecretConfigured
+                      ? "not_configured"
+                      : "warning"
+                }
                 rows={[
                   { label: "Node.js runtime", value: health.nodeVersion },
                   {
@@ -1480,14 +2219,20 @@ export function SuperAdminDashboard({
                   {
                     label: "CRON_SECRET",
                     value: health.cronSecretConfigured
-                      ? "Configured"
+                      ? "Healthy (Configured)"
                       : "Not configured",
                   },
                   {
                     label: "Service role key",
-                    value: health.serviceRoleConfigured
-                      ? "Configured"
-                      : "Not configured",
+                    value:
+                      (health.serviceRoleStatus ??
+                        (health.serviceRoleConfigured
+                          ? "healthy"
+                          : "not_configured")) === "healthy"
+                        ? "Healthy (Configured)"
+                        : health.serviceRoleConfigured
+                          ? "Warning (Check format)"
+                          : "Not configured",
                   },
                 ]}
               />
@@ -1496,13 +2241,23 @@ export function SuperAdminDashboard({
                 icon={<HardDrive className="h-4 w-4 text-purple-300" />}
                 title="Storage Provider & Auth Configuration"
                 status={
-                  health.storageBucketReachable
-                    ? "Connected"
-                    : health.storageConfigured
-                      ? "Attention"
-                      : "Not Configured"
+                  health.storageBucketReachable && health.siteUrlConfigured
+                    ? "Healthy"
+                    : !health.storageConfigured
+                      ? "Not Configured"
+                      : health.storageStatus === "bucket_missing" || !health.siteUrlConfigured
+                        ? "Warning"
+                        : "Error"
                 }
-                ok={health.storageBucketReachable && health.siteUrlConfigured}
+                state={
+                  health.storageBucketReachable && health.siteUrlConfigured
+                    ? "healthy"
+                    : !health.storageConfigured
+                      ? "not_configured"
+                      : health.storageStatus === "bucket_missing" || !health.siteUrlConfigured
+                        ? "warning"
+                        : "error"
+                }
                 rows={[
                   {
                     label: "Active storage provider",
@@ -1574,12 +2329,12 @@ export function SuperAdminDashboard({
               />
 
               <HealthTile
-                icon={<ShieldAlert className="h-4 w-4 text-amber-300" />}
+                icon={<ShieldAlert className="h-4 w-4 text-violet-700" />}
                 title="Background Queues & Telemetry"
                 status={
-                  health.recurringDueBacklog !== null ? "Tracked" : "Unavailable"
+                  health.recurringDueBacklog !== null ? "Healthy" : "Warning"
                 }
-                ok={health.recurringDueBacklog !== null}
+                state={health.recurringDueBacklog !== null ? "healthy" : "warning"}
                 rows={[
                   {
                     label: "Due auto-recurring queue",
@@ -1627,12 +2382,12 @@ export function SuperAdminDashboard({
           }
         }}
       >
-        <DialogContent className="max-w-lg border-slate-800 bg-[#141923] text-slate-100 max-h-[85vh] overflow-y-auto">
+        <DialogContent className="max-w-lg border-slate-200 bg-white text-slate-900 shadow-xs max-h-[85vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle className="text-slate-100">
+            <DialogTitle className="text-slate-900">
               Workspace Metadata &amp; Members
             </DialogTitle>
-            <DialogDescription className="text-slate-400">
+            <DialogDescription className="text-slate-500">
               Structural tenancy record, active document storage &amp; member directory — private customer documents and transactions are excluded.
             </DialogDescription>
           </DialogHeader>
@@ -1681,50 +2436,72 @@ export function SuperAdminDashboard({
                 )}
               </div>
 
-              <div className="border-t border-slate-800 pt-3 space-y-2">
+              <div className="border-t border-slate-200 pt-3 space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="font-semibold text-slate-200">
+                  <span className="font-semibold text-slate-700">
                     Workspace Members ({wsMembersPage.totalCount})
                   </span>
                   {wsMembersLoading && (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-400" />
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-500" />
                   )}
                 </div>
 
+                {wsResendFeedback && (
+                  <div
+                    role="status"
+                    className={`rounded-lg border px-3 py-2 text-xs ${
+                      wsResendFeedback.type === "success"
+                        ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+                        : "border-rose-200 bg-rose-50 text-rose-900"
+                    }`}
+                  >
+                    {wsResendFeedback.message}
+                  </div>
+                )}
+
                 {wsMembersError ? (
-                  <p className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-2.5 text-rose-200">
+                  <p className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-2.5 text-rose-700">
                     {wsMembersError}
                   </p>
                 ) : wsMembersLoading && wsMembersPage.items.length === 0 ? (
-                  <p className="py-4 text-center text-slate-400">
+                  <p className="py-4 text-center text-slate-500">
                     Loading workspace members...
                   </p>
                 ) : wsMembersPage.items.length === 0 ? (
-                  <p className="py-4 text-center text-slate-400">
+                  <p className="py-4 text-center text-slate-500">
                     No members found in this workspace.
                   </p>
                 ) : (
                   <div className="space-y-1.5">
-                    {wsMembersPage.items.map((m) => (
+                    {wsMembersPage.items.map((m) => {
+                      const latestDelivery = m.email
+                        ? wsInviteDeliveries[m.email.toLowerCase()]
+                        : undefined;
+                      return (
                       <div
                         key={m.id}
-                        className="flex flex-col gap-1 rounded-lg border border-slate-800 bg-slate-900/70 p-2.5 sm:flex-row sm:items-center sm:justify-between"
+                        className="flex flex-col gap-1 rounded-lg border border-slate-200 bg-slate-50/60 p-2.5 sm:flex-row sm:items-center sm:justify-between"
                       >
                         <div className="min-w-0">
-                          <div className="font-medium text-slate-100 truncate">
+                          <div className="font-medium text-slate-900 truncate">
                             {m.fullName}{" "}
-                            <span className="text-slate-400 font-normal">
+                            <span className="text-slate-500 font-normal">
                               ({m.email || "No email"})
                             </span>
                           </div>
-                          <div className="text-[11px] text-slate-400">
+                          <div className="text-[11px] text-slate-500">
                             Joined {formatIstDateTime(m.joinedAt)}
                           </div>
+                          {m.memberStatus === "invited" && latestDelivery?.deliveryStatus === "unknown" && (
+                            <div className="text-[11px] font-medium text-amber-700">
+                              Previous provider outcome could not be determined. Retry explicitly.
+                            </div>
+                          )}
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                           <Badge
                             variant="outline"
-                            className="border-amber-400/30 bg-amber-400/10 text-amber-200"
+                            className="border-violet-200 bg-violet-50 text-violet-700"
                           >
                             {m.role}
                           </Badge>
@@ -1737,6 +2514,37 @@ export function SuperAdminDashboard({
                           >
                             {m.memberStatus}
                           </Badge>
+                          {m.memberStatus === "invited" && latestDelivery && (
+                            <Badge
+                              variant={
+                                latestDelivery.deliveryStatus === "sent"
+                                  ? "positive"
+                                  : latestDelivery.deliveryStatus === "failed"
+                                    ? "negative"
+                                    : "warning"
+                              }
+                            >
+                              delivery: {latestDelivery.deliveryStatus}
+                            </Badge>
+                          )}
+                          {m.memberStatus === "invited" && m.email && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={resendingInviteEmail === m.email}
+                              onClick={() =>
+                                void handleResendInvitation(
+                                  wsDetailTarget.id,
+                                  m.email,
+                                )
+                              }
+                            >
+                              {resendingInviteEmail === m.email
+                                ? "Resending..."
+                                : "Resend Invitation"}
+                            </Button>
+                          )}
                           {m.accountStatus === "suspended" && (
                             <Badge variant="negative">account suspended</Badge>
                           )}
@@ -1745,7 +2553,8 @@ export function SuperAdminDashboard({
                           )}
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
 
@@ -1770,14 +2579,14 @@ export function SuperAdminDashboard({
         open={Boolean(wsActionTarget)}
         onOpenChange={(o) => !o && setWsActionTarget(null)}
       >
-        <DialogContent className="max-w-md border-slate-800 bg-[#141923] text-slate-100">
+        <DialogContent className="max-w-md border-slate-200 bg-white text-slate-900 shadow-xs">
           <DialogHeader>
-            <DialogTitle className="text-slate-100">
+            <DialogTitle className="text-slate-900">
               {wsActionTarget?.status === "suspended"
                 ? `Reactivate "${wsActionTarget?.name}"`
                 : `Suspend "${wsActionTarget?.name}"`}
             </DialogTitle>
-            <DialogDescription className="text-slate-400">
+            <DialogDescription className="text-slate-500">
               {wsActionTarget?.status === "suspended"
                 ? "Restore workspace access and mutations for existing members."
                 : "Suspending preserves 100% of workspace records safely while blocking tenant access/mutations."}
@@ -1787,7 +2596,7 @@ export function SuperAdminDashboard({
             <div>
               <label
                 htmlFor="ws-status-reason"
-                className="mb-1 block text-xs font-medium text-slate-200"
+                className="mb-1 block text-xs font-medium text-slate-700"
               >
                 Mandatory Administrative Reason
               </label>
@@ -1798,10 +2607,10 @@ export function SuperAdminDashboard({
                 value={wsReason}
                 onChange={(e) => setWsReason(e.target.value)}
                 placeholder="Billing hold, abuse check, or tenant request..."
-                className="border-slate-700 bg-slate-900 text-slate-100"
+                className="border-slate-200 bg-white text-slate-900"
               />
             </div>
-            <label className="flex items-start gap-2 text-xs text-slate-300 cursor-pointer">
+            <label className="flex items-start gap-2 text-xs text-slate-600 cursor-pointer">
               <input
                 type="checkbox"
                 checked={wsConfirmed}
@@ -1817,14 +2626,14 @@ export function SuperAdminDashboard({
                 type="button"
                 variant="outline"
                 onClick={() => setWsActionTarget(null)}
-                className="border-slate-700 bg-slate-800 text-slate-200"
+                className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
               >
                 Cancel
               </Button>
               <Button
                 type="submit"
                 disabled={!wsConfirmed || wsReason.trim().length < 3 || wsBusy}
-                className="bg-amber-400 text-slate-950 hover:bg-amber-300"
+                className="bg-violet-600 text-white hover:bg-violet-700"
               >
                 {wsBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 Confirm
@@ -1839,14 +2648,14 @@ export function SuperAdminDashboard({
         open={Boolean(userActionTarget)}
         onOpenChange={(o) => !o && setUserActionTarget(null)}
       >
-        <DialogContent className="max-w-md border-slate-800 bg-[#141923] text-slate-100">
+        <DialogContent className="max-w-md border-slate-200 bg-white text-slate-900 shadow-xs">
           <DialogHeader>
-            <DialogTitle className="text-slate-100">
+            <DialogTitle className="text-slate-900">
               {userActionTarget?.accountStatus === "suspended"
                 ? `Reactivate ${userActionTarget?.email}`
                 : `Suspend ${userActionTarget?.email}`}
             </DialogTitle>
-            <DialogDescription className="text-slate-400">
+            <DialogDescription className="text-slate-500">
               {userActionTarget?.accountStatus === "suspended"
                 ? "Re-enable sign-in and workspace session access for this account."
                 : "Blocks app session access without deleting user or workspace history."}
@@ -1856,7 +2665,7 @@ export function SuperAdminDashboard({
             <div>
               <label
                 htmlFor="user-status-reason"
-                className="mb-1 block text-xs font-medium text-slate-200"
+                className="mb-1 block text-xs font-medium text-slate-700"
               >
                 Mandatory Reason
               </label>
@@ -1867,10 +2676,10 @@ export function SuperAdminDashboard({
                 value={userReason}
                 onChange={(e) => setUserReason(e.target.value)}
                 placeholder="Account compromise, offboarding, or verification hold..."
-                className="border-slate-700 bg-slate-900 text-slate-100"
+                className="border-slate-200 bg-white text-slate-900"
               />
             </div>
-            <label className="flex items-start gap-2 text-xs text-slate-300 cursor-pointer">
+            <label className="flex items-start gap-2 text-xs text-slate-600 cursor-pointer">
               <input
                 type="checkbox"
                 checked={userConfirmed}
@@ -1886,7 +2695,7 @@ export function SuperAdminDashboard({
                 type="button"
                 variant="outline"
                 onClick={() => setUserActionTarget(null)}
-                className="border-slate-700 bg-slate-800 text-slate-200"
+                className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
               >
                 Cancel
               </Button>
@@ -1895,80 +2704,10 @@ export function SuperAdminDashboard({
                 disabled={
                   !userConfirmed || userReason.trim().length < 3 || userBusy
                 }
-                className="bg-amber-400 text-slate-950 hover:bg-amber-300"
+                className="bg-violet-600 text-white hover:bg-violet-700"
               >
                 {userBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 Confirm
-              </Button>
-            </div>
-          </form>
-        </DialogContent>
-      </Dialog>
-
-      {/* Grant Super Admin Dialog */}
-      <Dialog open={grantOpen} onOpenChange={setGrantOpen}>
-        <DialogContent className="max-w-md border-slate-800 bg-[#141923] text-slate-100">
-          <DialogHeader>
-            <DialogTitle className="text-slate-100">
-              Grant Platform Super Admin
-            </DialogTitle>
-            <DialogDescription className="text-slate-400">
-              User must already hold an active registered account in Auth.
-            </DialogDescription>
-          </DialogHeader>
-          <form onSubmit={handleGrantAdminSubmit} className="space-y-3">
-            <div>
-              <label
-                htmlFor="grant-admin-email"
-                className="mb-1 block text-xs font-medium text-slate-200"
-              >
-                Registered User Email
-              </label>
-              <Input
-                id="grant-admin-email"
-                type="email"
-                required
-                value={grantEmail}
-                onChange={(e) => setGrantEmail(e.target.value)}
-                placeholder="operator@company.com"
-                className="border-slate-700 bg-slate-900 text-slate-100"
-              />
-            </div>
-            <div>
-              <label
-                htmlFor="grant-admin-reason"
-                className="mb-1 block text-xs font-medium text-slate-200"
-              >
-                Justification Reason
-              </label>
-              <Input
-                id="grant-admin-reason"
-                required
-                minLength={3}
-                value={grantReason}
-                onChange={(e) => setGrantReason(e.target.value)}
-                placeholder="Primary backup SaaS operator..."
-                className="border-slate-700 bg-slate-900 text-slate-100"
-              />
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setGrantOpen(false)}
-                className="border-slate-700 bg-slate-800 text-slate-200"
-              >
-                Cancel
-              </Button>
-              <Button
-                type="submit"
-                disabled={grantBusy || grantReason.trim().length < 3}
-                className="bg-amber-400 text-slate-950 hover:bg-amber-300"
-              >
-                {grantBusy && (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                )}
-                Grant Role
               </Button>
             </div>
           </form>
@@ -1980,12 +2719,12 @@ export function SuperAdminDashboard({
         open={Boolean(revokeTarget)}
         onOpenChange={(o) => !o && setRevokeTarget(null)}
       >
-        <DialogContent className="max-w-md border-slate-800 bg-[#141923] text-slate-100">
+        <DialogContent className="max-w-md border-slate-200 bg-white text-slate-900 shadow-xs">
           <DialogHeader>
-            <DialogTitle className="text-slate-100">
+            <DialogTitle className="text-slate-900">
               Revoke Platform Admin: {revokeTarget?.email}
             </DialogTitle>
-            <DialogDescription className="text-slate-400">
+            <DialogDescription className="text-slate-500">
               Removes platform-wide SaaS access while keeping workspace ownership intact.
             </DialogDescription>
           </DialogHeader>
@@ -1993,7 +2732,7 @@ export function SuperAdminDashboard({
             <div>
               <label
                 htmlFor="revoke-admin-reason"
-                className="mb-1 block text-xs font-medium text-slate-200"
+                className="mb-1 block text-xs font-medium text-slate-700"
               >
                 Revocation Reason
               </label>
@@ -2004,10 +2743,10 @@ export function SuperAdminDashboard({
                 value={revokeReason}
                 onChange={(e) => setRevokeReason(e.target.value)}
                 placeholder="Role rotation / offboarding..."
-                className="border-slate-700 bg-slate-900 text-slate-100"
+                className="border-slate-200 bg-white text-slate-900"
               />
             </div>
-            <label className="flex items-start gap-2 text-xs text-slate-300 cursor-pointer">
+            <label className="flex items-start gap-2 text-xs text-slate-600 cursor-pointer">
               <input
                 type="checkbox"
                 checked={revokeConfirmed}
@@ -2021,7 +2760,7 @@ export function SuperAdminDashboard({
                 type="button"
                 variant="outline"
                 onClick={() => setRevokeTarget(null)}
-                className="border-slate-700 bg-slate-800 text-slate-200"
+                className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
               >
                 Cancel
               </Button>
@@ -2041,6 +2780,429 @@ export function SuperAdminDashboard({
           </form>
         </DialogContent>
       </Dialog>
+
+      {/* Add User Dialog */}
+      <Dialog
+        open={addUserOpen}
+        onOpenChange={(o) => {
+          if (!o) {
+            setAddUserOpen(false);
+            resetAddUserForm();
+          }
+        }}
+      >
+        <DialogContent className="max-w-lg border-slate-200 bg-white text-slate-900 shadow-xs">
+          <DialogHeader>
+            <DialogTitle className="text-slate-900">Create Login Account</DialogTitle>
+            <DialogDescription className="text-slate-500">
+              Create a login account directly. Set the user&apos;s login ID and password yourself. No invitation email is required.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleCreateUserSubmit} autoComplete="off" className="space-y-3">
+            {newUserFormError && (
+              <div
+                role="alert"
+                className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800"
+              >
+                {newUserFormError}
+              </div>
+            )}
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label
+                  htmlFor="add-user-name"
+                  className="mb-1 block text-xs font-medium text-slate-700"
+                >
+                  Full Name
+                </label>
+                <Input
+                  id="add-user-name"
+                  required
+                  autoComplete="name"
+                  value={newUserFullName}
+                  onChange={(e) => {
+                    setNewUserFullName(e.target.value);
+                    if (newUserFormError) setNewUserFormError(null);
+                  }}
+                  placeholder="Enter full name"
+                  className="border-slate-200 bg-white text-slate-900"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="add-user-email"
+                  className="mb-1 block text-xs font-medium text-slate-700"
+                >
+                  Login ID (Email Address)
+                </label>
+                <Input
+                  id="add-user-email"
+                  type="email"
+                  required
+                  autoComplete="email"
+                  value={newUserEmail}
+                  onChange={(e) => {
+                    setNewUserEmail(e.target.value);
+                    if (newUserFormError) setNewUserFormError(null);
+                  }}
+                  placeholder="Enter email address"
+                  className="border-slate-200 bg-white text-slate-900"
+                />
+              </div>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label
+                  htmlFor="add-user-password"
+                  className="mb-1 block text-xs font-medium text-slate-700"
+                >
+                  Initial Password (min 12 chars)
+                </label>
+                <div className="relative">
+                  <Input
+                    id="add-user-password"
+                    type={showNewUserPassword ? "text" : "password"}
+                    required
+                    minLength={12}
+                    maxLength={256}
+                    autoComplete="new-password"
+                    value={newUserPassword}
+                    onChange={(e) => {
+                      setNewUserPassword(e.target.value);
+                      if (newUserFormError) setNewUserFormError(null);
+                    }}
+                    placeholder="Minimum 12 characters"
+                    className="border-slate-200 bg-white pr-9 text-slate-900"
+                  />
+                  <button
+                    type="button"
+                    aria-label={showNewUserPassword ? "Hide initial password" : "Show initial password"}
+                    onClick={() => setShowNewUserPassword((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800"
+                  >
+                    {showNewUserPassword ? (
+                      <EyeOff className="h-3.5 w-3.5" />
+                    ) : (
+                      <Eye className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </div>
+                {newUserPassword.length > 0 && newUserPassword.length < 12 && (
+                  <p className="mt-1 text-xs text-rose-600">
+                    Password needs at least 12 characters.
+                  </p>
+                )}
+              </div>
+              <div>
+                <label
+                  htmlFor="add-user-confirm-password"
+                  className="mb-1 block text-xs font-medium text-slate-700"
+                >
+                  Confirm Password
+                </label>
+                <div className="relative">
+                  <Input
+                    id="add-user-confirm-password"
+                    type={showNewUserConfirmPassword ? "text" : "password"}
+                    required
+                    minLength={12}
+                    maxLength={256}
+                    autoComplete="new-password"
+                    value={newUserConfirmPassword}
+                    onChange={(e) => {
+                      setNewUserConfirmPassword(e.target.value);
+                      if (newUserFormError) setNewUserFormError(null);
+                    }}
+                    placeholder="Re-enter initial password"
+                    className="border-slate-200 bg-white pr-9 text-slate-900"
+                  />
+                  <button
+                    type="button"
+                    aria-label={
+                      showNewUserConfirmPassword
+                        ? "Hide confirm password"
+                        : "Show confirm password"
+                    }
+                    onClick={() => setShowNewUserConfirmPassword((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800"
+                  >
+                    {showNewUserConfirmPassword ? (
+                      <EyeOff className="h-3.5 w-3.5" />
+                    ) : (
+                      <Eye className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </div>
+                {newUserConfirmPassword.length > 0 &&
+                  newUserPassword !== newUserConfirmPassword && (
+                    <p className="mt-1 text-xs text-rose-600">
+                      Passwords do not match.
+                    </p>
+                  )}
+              </div>
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Accounts are created as active with email confirmed directly by Platform Super Admin (no invitation email sent). Customers create their own company on first sign-in.
+            </p>
+            <div>
+              <label
+                htmlFor="add-user-reason"
+                className="mb-1 block text-xs font-medium text-slate-700"
+              >
+                Audit Reason (Optional)
+              </label>
+              <Input
+                id="add-user-reason"
+                autoComplete="off"
+                value={newUserReason}
+                onChange={(e) => setNewUserReason(e.target.value)}
+                placeholder="Reason for provisioning this account"
+                className="border-slate-200 bg-white text-slate-900"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setAddUserOpen(false);
+                  resetAddUserForm();
+                }}
+                className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                disabled={newUserBusy}
+                className="bg-violet-600 text-white hover:bg-violet-700"
+              >
+                {newUserBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {newUserBusy ? "Creating Account..." : "Create Account"}
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Create Workspace Dialog */}
+      <Dialog open={createWsOpen} onOpenChange={(o) => !o && setCreateWsOpen(false)}>
+        <DialogContent className="max-w-lg border-slate-200 bg-white text-slate-900 shadow-xs">
+          <DialogHeader>
+            <DialogTitle className="text-slate-900">Create Workspace</DialogTitle>
+            <DialogDescription className="text-slate-500">
+              Creates a tenant company or personal workspace transactionally with an initial owner, optional administrator, and initial invitations.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleCreateWorkspaceSubmit} className="space-y-3">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label
+                  htmlFor="create-ws-name"
+                  className="mb-1 block text-xs font-medium text-slate-700"
+                >
+                  Company / Workspace Name
+                </label>
+                <Input
+                  id="create-ws-name"
+                  required
+                  value={newWsName}
+                  onChange={(e) => setNewWsName(e.target.value)}
+                  placeholder="Acme Manufacturing Pvt Ltd"
+                  className="border-slate-200 bg-white text-slate-900"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="create-ws-type"
+                  className="mb-1 block text-xs font-medium text-slate-700"
+                >
+                  Workspace Type
+                </label>
+                <select
+                  id="create-ws-type"
+                  value={newWsType}
+                  onChange={(e) =>
+                    setNewWsType(e.target.value as "company" | "personal")
+                  }
+                  className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900"
+                >
+                  <option value="company">Company</option>
+                  <option value="personal">Personal</option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <label
+                htmlFor="create-ws-business-type"
+                className="mb-1 block text-xs font-medium text-slate-700"
+              >
+                Business Category (Optional)
+              </label>
+              <Input
+                id="create-ws-business-type"
+                value={newWsBusinessType}
+                onChange={(e) => setNewWsBusinessType(e.target.value)}
+                placeholder="Wholesale, Manufacturing, Consulting..."
+                className="border-slate-200 bg-white text-slate-900"
+              />
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label
+                  htmlFor="create-ws-owner"
+                  className="mb-1 block text-xs font-medium text-slate-700"
+                >
+                  Initial Owner
+                </label>
+                <select
+                  id="create-ws-owner"
+                  required
+                  value={newWsOwnerId}
+                  onChange={(e) => setNewWsOwnerId(e.target.value)}
+                  className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
+                >
+                  <option value="">Select active user...</option>
+                  {userPageData.items
+                    .filter((u) => u.accountStatus === "active")
+                    .map((u) => (
+                      <option key={u.userId} value={u.userId}>
+                        {u.fullName || u.email} ({u.email})
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <div>
+                <label
+                  htmlFor="create-ws-admin"
+                  className="mb-1 block text-xs font-medium text-slate-700"
+                >
+                  Initial Administrator (Optional)
+                </label>
+                <select
+                  id="create-ws-admin"
+                  value={newWsAdminId}
+                  onChange={(e) => setNewWsAdminId(e.target.value)}
+                  className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
+                >
+                  <option value="">None</option>
+                  {userPageData.items
+                    .filter(
+                      (u) =>
+                        u.accountStatus === "active" && u.userId !== newWsOwnerId,
+                    )
+                    .map((u) => (
+                      <option key={u.userId} value={u.userId}>
+                        {u.fullName || u.email} ({u.email})
+                      </option>
+                    ))}
+                </select>
+              </div>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div className="sm:col-span-2">
+                <label
+                  htmlFor="create-ws-invites"
+                  className="mb-1 block text-xs font-medium text-slate-700"
+                >
+                  Initial Member Invitations (Optional emails, comma/newline separated)
+                </label>
+                <Input
+                  id="create-ws-invites"
+                  value={newWsInvitesText}
+                  onChange={(e) => setNewWsInvitesText(e.target.value)}
+                  placeholder="ops@acme.com, finance@acme.com"
+                  className="border-slate-200 bg-white text-slate-900"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="create-ws-invite-role"
+                  className="mb-1 block text-xs font-medium text-slate-700"
+                >
+                  Invite Role
+                </label>
+                <select
+                  id="create-ws-invite-role"
+                  value={newWsInviteRole}
+                  onChange={(e) =>
+                    setNewWsInviteRole(
+                      e.target.value as "admin" | "member" | "viewer",
+                    )
+                  }
+                  className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900"
+                >
+                  <option value="admin">Admin</option>
+                  <option value="member">Member</option>
+                  <option value="viewer">Viewer</option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <label
+                htmlFor="create-ws-reason"
+                className="mb-1 block text-xs font-medium text-slate-700"
+              >
+                Audit Reason (Optional)
+              </label>
+              <Input
+                id="create-ws-reason"
+                value={newWsReason}
+                onChange={(e) => setNewWsReason(e.target.value)}
+                placeholder="New enterprise customer onboarding..."
+                className="border-slate-200 bg-white text-slate-900"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setCreateWsOpen(false)}
+                className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                disabled={newWsBusy || !newWsName.trim() || !newWsOwnerId}
+                className="bg-violet-600 text-white hover:bg-violet-700"
+              >
+                {newWsBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                Create Workspace
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+function SectionErrorBanner({
+  message,
+  retrying = false,
+  onRetry,
+}: {
+  message: string;
+  retrying?: boolean;
+  onRetry: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-700">
+      <div className="flex items-center gap-2 min-w-0">
+        <AlertTriangle className="h-4 w-4 shrink-0 text-rose-700" />
+        <span className="break-words">{message}</span>
+      </div>
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        disabled={retrying}
+        onClick={onRetry}
+        className="h-7 shrink-0 border-rose-400/40 bg-rose-500/15 px-2.5 text-[11px] text-rose-800 hover:bg-rose-500/25"
+      >
+        {retrying ? <Loader2 className="h-3 w-3 animate-spin" /> : "Retry"}
+      </Button>
     </div>
   );
 }
@@ -2053,102 +3215,62 @@ function PlatformStatCard({
 }: {
   icon: React.ReactNode;
   label: string;
-  value: number;
+  value: number | null;
   sub: string;
 }) {
   return (
-    <Card className="border-slate-800 bg-[#141923] text-slate-100">
+    <Card className="border-slate-200 bg-white text-slate-900 shadow-xs">
       <CardContent className="p-4 space-y-1.5">
-        <div className="flex items-center justify-between text-xs text-slate-400">
+        <div className="flex items-center justify-between text-xs text-slate-500">
           <span>{label}</span>
           {icon}
         </div>
-        <div className="text-2xl font-bold tabular-nums text-slate-100">
-          {value.toLocaleString("en-IN")}
+        <div className="text-2xl font-bold tabular-nums text-slate-900">
+          {value === null ? (
+            <span className="text-base font-semibold text-rose-700">
+              Unavailable
+            </span>
+          ) : (
+            value.toLocaleString("en-IN")
+          )}
         </div>
-        <div className="text-[11px] text-slate-400 truncate">{sub}</div>
+        <div className="text-[11px] text-slate-500 truncate">{sub}</div>
       </CardContent>
     </Card>
   );
 }
 
-function TrendBarCard({
-  title,
-  points,
-  barColorClass,
-}: {
-  title: string;
-  points: { day: string; count: number }[];
-  barColorClass: string;
-}) {
-  const maxVal = Math.max(1, ...points.map((p) => p.count));
-  const total = points.reduce((acc, p) => acc + p.count, 0);
-  return (
-    <Card className="border-slate-800 bg-[#141923] text-slate-100">
-      <CardHeader className="pb-2">
-        <div className="flex items-center justify-between">
-          <CardTitle className="text-sm text-slate-100">{title}</CardTitle>
-          <span className="text-xs font-semibold tabular-nums text-slate-300">
-            {total} total
-          </span>
-        </div>
-      </CardHeader>
-      <CardContent className="pt-2">
-        {points.length === 0 ? (
-          <div className="py-8 text-center text-xs text-slate-500">
-            Trend telemetry unavailable
-          </div>
-        ) : (
-          <div className="flex h-28 items-end gap-1.5 pt-2">
-            {points.map((pt) => {
-              const pct = Math.max(6, Math.round((pt.count / maxVal) * 100));
-              return (
-                <div
-                  key={pt.day}
-                  className="flex flex-1 flex-col items-center gap-1"
-                  title={`${pt.day}: ${pt.count}`}
-                >
-                  <span className="text-[10px] tabular-nums text-slate-400">
-                    {pt.count > 0 ? pt.count : ""}
-                  </span>
-                  <div className="w-full flex items-end h-16">
-                    <div
-                      style={{ height: `${pt.count === 0 ? 4 : pct}%` }}
-                      className={cn(
-                        "w-full rounded-t-sm transition-all",
-                        pt.count === 0 ? "bg-slate-800" : barColorClass,
-                      )}
-                    />
-                  </div>
-                  <span className="text-[9px] text-slate-500">
-                    {pt.day.slice(8)}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </CardContent>
-    </Card>
-  );
+function healthBadgeVariant(
+  state: SystemHealthState,
+): "positive" | "warning" | "negative" | "neutral" {
+  if (state === "healthy") return "positive";
+  if (state === "warning") return "warning";
+  if (state === "error") return "negative";
+  return "neutral";
 }
 
 function HealthSummaryLine({
   label,
-  ok,
+  state,
   detail,
 }: {
   label: string;
-  ok: boolean;
+  state: SystemHealthState;
   detail: string;
 }) {
   return (
-    <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/60 px-3 py-2">
-      <span className="text-slate-300 font-medium">{label}</span>
+    <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/60 px-3 py-2">
+      <span className="text-slate-600 font-medium">{label}</span>
       <span
         className={cn(
           "text-right text-[11px]",
-          ok ? "text-emerald-300" : "text-amber-300",
+          state === "healthy"
+            ? "text-emerald-700"
+            : state === "warning"
+              ? "text-amber-700"
+              : state === "error"
+                ? "text-rose-700"
+                : "text-slate-600",
         )}
       >
         {detail}
@@ -2161,32 +3283,32 @@ function HealthTile({
   icon,
   title,
   status,
-  ok,
+  state,
   rows,
 }: {
   icon: React.ReactNode;
   title: string;
   status: string;
-  ok: boolean;
+  state: SystemHealthState;
   rows: { label: string; value: string }[];
 }) {
   return (
-    <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5 space-y-2.5">
+    <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-2.5">
       <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+        <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
           {icon}
           <span>{title}</span>
         </div>
-        <Badge variant={ok ? "positive" : "warning"}>{status}</Badge>
+        <Badge variant={healthBadgeVariant(state)}>{status}</Badge>
       </div>
       <div className="space-y-1.5 text-xs">
         {rows.map((r) => (
           <div
             key={r.label}
-            className="flex items-center justify-between gap-2 border-b border-slate-800/60 pb-1 last:border-b-0 last:pb-0"
+            className="flex items-center justify-between gap-2 border-b border-slate-100 pb-1 last:border-b-0 last:pb-0"
           >
-            <span className="text-slate-400">{r.label}</span>
-            <span className="font-mono text-[11px] text-slate-200 text-right">
+            <span className="text-slate-500">{r.label}</span>
+            <span className="font-mono text-[11px] text-slate-700 text-right">
               {r.value}
             </span>
           </div>
@@ -2206,11 +3328,11 @@ function MetaRow({
   mono?: boolean;
 }) {
   return (
-    <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-1.5 last:border-b-0">
-      <span className="text-slate-400 shrink-0">{label}</span>
+    <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-1.5 last:border-b-0">
+      <span className="text-slate-500 shrink-0">{label}</span>
       <span
         className={cn(
-          "text-right text-slate-200 break-all",
+          "text-right text-slate-700 break-all",
           mono && "font-mono text-[11px]",
         )}
       >
@@ -2241,7 +3363,7 @@ function PaginationBar({
   }
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-3 text-xs text-slate-400">
+    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3 text-xs text-slate-500">
       <span>
         Page {page} of {totalPages} ({totalCount} total)
       </span>
@@ -2252,7 +3374,7 @@ function PaginationBar({
           variant="outline"
           disabled={loading || page <= 1}
           onClick={() => onPageChange(page - 1)}
-          className="border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
+          className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
         >
           Previous
         </Button>
@@ -2262,7 +3384,7 @@ function PaginationBar({
           variant="outline"
           disabled={loading || !hasMore}
           onClick={() => onPageChange(page + 1)}
-          className="border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
+          className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
         >
           Next
         </Button>

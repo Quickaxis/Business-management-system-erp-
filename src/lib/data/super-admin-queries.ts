@@ -4,10 +4,13 @@ import { isMissingRelationOrFunctionError } from "@/lib/data/query-error-utils";
 import { verifyActiveStorageHealth } from "@/lib/storage/service";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import {
+  createEmptySuperAdminSectionErrors,
   createRedactedPlatformSystemHealthSnapshot,
+  evaluateServiceRoleKeyStatus,
   executeAuthorizedPlatformHealthCheck,
   normalizePlatformPagination,
   PLATFORM_DEFAULT_PAGE_SIZE,
+  reconcileActivePlatformAdminCount,
   sanitizePlatformAuditMetadata,
   sanitizePlatformSearchTerm,
   type PlatformAdminRecord,
@@ -19,10 +22,13 @@ import {
   type PlatformPaginatedResult,
   type PlatformSystemHealthSnapshot,
   type PlatformUserAccountStatus,
+  type PlatformUserDetail,
   type PlatformUserDirectoryItem,
   type PlatformUserMembershipSummary,
+  type PlatformWorkspaceDetail,
   type PlatformWorkspaceDirectoryItem,
   type PlatformWorkspaceMemberItem,
+  type SuperAdminSectionErrors,
 } from "@/lib/super-admin/super-admin-utils";
 
 export interface SuperAdminDashboardData {
@@ -30,11 +36,12 @@ export interface SuperAdminDashboardData {
   workspaces: PlatformWorkspaceDirectoryItem[];
   workspacesPage: PlatformPaginatedResult<PlatformWorkspaceDirectoryItem>;
   users: PlatformUserDirectoryItem[];
-  usersPage: PlatformPaginatedResult<PlatformUserDirectoryItem>;
+  usersPage: PlatformUserDirectoryItem[] extends never ? never : PlatformPaginatedResult<PlatformUserDirectoryItem>;
   admins: PlatformAdminRecord[];
   auditLogs: PlatformAuditLogRecord[];
   auditLogsPage: PlatformPaginatedResult<PlatformAuditLogRecord>;
   health: PlatformSystemHealthSnapshot;
+  sectionErrors: SuperAdminSectionErrors;
 }
 
 function emptyPage<T>(pageSize = PLATFORM_DEFAULT_PAGE_SIZE): PlatformPaginatedResult<T> {
@@ -129,9 +136,12 @@ export async function getPlatformSystemHealthSnapshot(options?: {
         storageMissingEnvVars: storageHealth.missingEnvVars,
         storagePendingCleanupsCount,
         cronSecretConfigured: Boolean(process.env.CRON_SECRET?.trim()),
-        serviceRoleConfigured: Boolean(
-          process.env.SUPABASE_SERVICE_ROLE_KEY?.trim(),
-        ),
+        serviceRoleConfigured: evaluateServiceRoleKeyStatus(
+          process.env.SUPABASE_SERVICE_ROLE_KEY,
+        ).configured,
+        serviceRoleStatus: evaluateServiceRoleKeyStatus(
+          process.env.SUPABASE_SERVICE_ROLE_KEY,
+        ).status,
         siteUrlConfigured: Boolean(process.env.NEXT_PUBLIC_SITE_URL?.trim()),
         nodeVersion: process.version,
         uptimeSeconds: Math.floor(process.uptime()),
@@ -222,7 +232,9 @@ function mapWorkspaceItem(w: Record<string, unknown>): PlatformWorkspaceDirector
     ownerUserId: String(w.owner_user_id),
     ownerName: String(w.owner_name ?? "Owner"),
     ownerEmail: String(w.owner_email ?? ""),
-    memberCount: Number(w.member_count ?? 0),
+    memberCount: Number(w.active_member_count ?? w.member_count ?? 0),
+    totalMemberCount: Number(w.total_member_count ?? w.member_count ?? 0),
+    activeMemberCount: Number(w.active_member_count ?? w.member_count ?? 0),
     documentCount:
       typeof w.document_count === "number" ? w.document_count : null,
     storageBytes:
@@ -250,6 +262,7 @@ function mapUserItem(u: Record<string, unknown>): PlatformUserDirectoryItem {
         obj.workspaceStatus === "suspended" ? "suspended" : "active",
       role: String(obj.role ?? "member"),
       memberStatus: String(obj.memberStatus ?? "active"),
+      joinedAt: typeof obj.joinedAt === "string" ? obj.joinedAt : undefined,
     };
   });
   return {
@@ -337,6 +350,12 @@ export async function queryPlatformUsersPage(params: {
   pageSize?: number;
   search?: string | null;
   filter?: "all" | "active" | "suspended" | "admins";
+  accountStatus?: "all" | "active" | "suspended" | "missing_profile";
+  platformAccess?: "all" | "super_admin" | "standard";
+  workspaceId?: string | null;
+  workspaceRole?: "all" | "owner" | "admin" | "member" | "viewer";
+  sortBy?: "created_at" | "full_name" | "last_sign_in_at";
+  sortDir?: "asc" | "desc";
 }): Promise<{
   pageData: PlatformPaginatedResult<PlatformUserDirectoryItem>;
   errorMessage?: string;
@@ -347,10 +366,43 @@ export async function queryPlatformUsersPage(params: {
     return { pageData: emptyPage(pageSize), errorMessage: ctx.reason };
   }
   const supabase = await createSupabaseServerClient();
+  const safeSearch = sanitizePlatformSearchTerm(params.search);
+
+  const accountStatus =
+    params.accountStatus ??
+    (params.filter === "active" || params.filter === "suspended"
+      ? params.filter
+      : "all");
+  const platformAccess =
+    params.platformAccess ??
+    (params.filter === "admins" ? "super_admin" : "all");
+
+  const opRes = await supabase.rpc("platform_list_users_operational_page", {
+    p_page: page,
+    p_page_size: pageSize,
+    p_search: safeSearch,
+    p_account_status: accountStatus,
+    p_platform_access: platformAccess,
+    p_workspace_id: params.workspaceId ?? null,
+    p_workspace_role: params.workspaceRole ?? "all",
+    p_sort_by: params.sortBy ?? "created_at",
+    p_sort_dir: params.sortDir ?? "desc",
+  });
+
+  if (!opRes.error) {
+    return {
+      pageData: parseRpcPage(opRes.data, mapUserItem, page, pageSize),
+    };
+  }
+
+  if (!isMissingRelationOrFunctionError(opRes.error)) {
+    return { pageData: emptyPage(pageSize), errorMessage: opRes.error.message };
+  }
+
   const { data, error } = await supabase.rpc("platform_list_users_page", {
     p_page: page,
     p_page_size: pageSize,
-    p_search: sanitizePlatformSearchTerm(params.search),
+    p_search: safeSearch,
     p_filter: params.filter ?? "all",
   });
   if (error) {
@@ -366,6 +418,11 @@ export async function queryPlatformAuditLogsPage(params: {
   pageSize?: number;
   search?: string | null;
   targetType?: string;
+  action?: string | null;
+  actorSearch?: string | null;
+  workspaceId?: string | null;
+  fromDate?: string | null;
+  toDate?: string | null;
 }): Promise<{
   pageData: PlatformPaginatedResult<PlatformAuditLogRecord>;
   errorMessage?: string;
@@ -376,10 +433,37 @@ export async function queryPlatformAuditLogsPage(params: {
     return { pageData: emptyPage(pageSize), errorMessage: ctx.reason };
   }
   const supabase = await createSupabaseServerClient();
+  const safeSearch = sanitizePlatformSearchTerm(params.search);
+
+  const filteredRes = await supabase.rpc("platform_list_audit_logs_filtered", {
+    p_page: page,
+    p_page_size: pageSize,
+    p_search: safeSearch,
+    p_target_type: params.targetType ?? "all",
+    p_action: sanitizePlatformSearchTerm(params.action),
+    p_actor_search: sanitizePlatformSearchTerm(params.actorSearch),
+    p_workspace_id: params.workspaceId ?? null,
+    p_from_date: params.fromDate ?? null,
+    p_to_date: params.toDate ?? null,
+  });
+
+  if (!filteredRes.error) {
+    return {
+      pageData: parseRpcPage(filteredRes.data, mapAuditItem, page, pageSize),
+    };
+  }
+
+  if (!isMissingRelationOrFunctionError(filteredRes.error)) {
+    return {
+      pageData: emptyPage(pageSize),
+      errorMessage: filteredRes.error.message,
+    };
+  }
+
   const { data, error } = await supabase.rpc("platform_list_audit_logs_page", {
     p_page: page,
     p_page_size: pageSize,
-    p_search: sanitizePlatformSearchTerm(params.search),
+    p_search: safeSearch,
     p_target_type: params.targetType ?? "all",
   });
   if (error) {
@@ -394,6 +478,9 @@ export async function queryPlatformWorkspaceMembersPage(params: {
   workspaceId: string;
   page?: number;
   pageSize?: number;
+  search?: string | null;
+  role?: "all" | "owner" | "admin" | "member" | "viewer";
+  status?: "all" | "active" | "invited" | "suspended";
 }): Promise<{
   pageData: PlatformPaginatedResult<PlatformWorkspaceMemberItem>;
   errorMessage?: string;
@@ -404,14 +491,6 @@ export async function queryPlatformWorkspaceMembersPage(params: {
     return { pageData: emptyPage(pageSize), errorMessage: ctx.reason };
   }
   const supabase = await createSupabaseServerClient();
-  const { data, error } = await supabase.rpc("platform_list_workspace_members", {
-    p_workspace_id: params.workspaceId,
-    p_page: page,
-    p_page_size: pageSize,
-  });
-  if (error) {
-    return { pageData: emptyPage(pageSize), errorMessage: error.message };
-  }
   const mapMember = (m: Record<string, unknown>): PlatformWorkspaceMemberItem => ({
     id: String(m.id ?? ""),
     userId: String(m.user_id ?? ""),
@@ -422,8 +501,106 @@ export async function queryPlatformWorkspaceMembersPage(params: {
     accountStatus: normalizeUserAccountStatus(m.account_status),
     joinedAt: String(m.joined_at ?? ""),
   });
+
+  const filteredRes = await supabase.rpc(
+    "platform_list_workspace_members_filtered",
+    {
+      p_workspace_id: params.workspaceId,
+      p_page: page,
+      p_page_size: pageSize,
+      p_search: sanitizePlatformSearchTerm(params.search),
+      p_role: params.role ?? "all",
+      p_status: params.status ?? "all",
+    },
+  );
+
+  if (!filteredRes.error) {
+    return {
+      pageData: parseRpcPage(filteredRes.data, mapMember, page, pageSize),
+    };
+  }
+
+  if (!isMissingRelationOrFunctionError(filteredRes.error)) {
+    return {
+      pageData: emptyPage(pageSize),
+      errorMessage: filteredRes.error.message,
+    };
+  }
+
+  const { data, error } = await supabase.rpc("platform_list_workspace_members", {
+    p_workspace_id: params.workspaceId,
+    p_page: page,
+    p_page_size: pageSize,
+  });
+  if (error) {
+    return { pageData: emptyPage(pageSize), errorMessage: error.message };
+  }
   return {
     pageData: parseRpcPage(data, mapMember, page, pageSize),
+  };
+}
+
+export async function queryPlatformUserDetail(userId: string): Promise<{
+  user: PlatformUserDetail | null;
+  errorMessage?: string;
+}> {
+  const ctx = await requirePlatformSuperAdminPageContext();
+  if (!ctx.authorized) {
+    return { user: null, errorMessage: ctx.reason };
+  }
+  const supabase = await createSupabaseServerClient();
+  const { data, error } = await supabase.rpc("platform_get_user_detail", {
+    p_user_id: userId,
+  });
+  if (error || !data) {
+    return {
+      user: null,
+      errorMessage: error?.message ?? "User not found.",
+    };
+  }
+  const raw = data as Record<string, unknown>;
+  const mapped = mapUserItem(raw);
+  return {
+    user: {
+      ...mapped,
+      emailConfirmedAt:
+        typeof raw.email_confirmed_at === "string"
+          ? raw.email_confirmed_at
+          : null,
+    },
+  };
+}
+
+export async function queryPlatformWorkspaceDetail(
+  workspaceId: string,
+): Promise<{
+  workspace: PlatformWorkspaceDetail | null;
+  errorMessage?: string;
+}> {
+  const ctx = await requirePlatformSuperAdminPageContext();
+  if (!ctx.authorized) {
+    return { workspace: null, errorMessage: ctx.reason };
+  }
+  const supabase = await createSupabaseServerClient();
+  const { data, error } = await supabase.rpc("platform_get_workspace_detail", {
+    p_workspace_id: workspaceId,
+  });
+  if (error || !data) {
+    return {
+      workspace: null,
+      errorMessage: error?.message ?? "Workspace not found.",
+    };
+  }
+  const raw = data as Record<string, unknown>;
+  const mapped = mapWorkspaceItem(raw);
+  return {
+    workspace: {
+      ...mapped,
+      totalMemberCount: Number(raw.total_member_count ?? mapped.memberCount),
+      activeMemberCount: Number(raw.active_member_count ?? mapped.memberCount),
+      invitedMemberCount: Number(raw.invited_member_count ?? 0),
+      suspendedMemberCount: Number(raw.suspended_member_count ?? 0),
+    },
   };
 }
 
@@ -448,6 +625,7 @@ export async function getSuperAdminControlPlaneData(): Promise<{
         auditLogs: [],
         auditLogsPage: emptyPage(),
         health: createRedactedPlatformSystemHealthSnapshot(),
+        sectionErrors: createEmptySuperAdminSectionErrors(),
       },
     };
   }
@@ -480,14 +658,18 @@ export async function getSuperAdminControlPlaneData(): Promise<{
       }),
     ]);
 
-  const anyErr =
-    metricsRes.error ??
-    wsPageRes.error ??
-    usersPageRes.error ??
-    adminsRes.error ??
-    auditPageRes.error;
+  const errors = [
+    metricsRes.error,
+    wsPageRes.error,
+    usersPageRes.error,
+    adminsRes.error,
+    auditPageRes.error,
+  ];
+  const allMissingSchema =
+    errors.every((e) => e !== null) &&
+    errors.every((e) => isMissingRelationOrFunctionError(e));
 
-  if (anyErr && isMissingRelationOrFunctionError(anyErr)) {
+  if (allMissingSchema) {
     return {
       schemaPending: true,
       data: {
@@ -500,29 +682,20 @@ export async function getSuperAdminControlPlaneData(): Promise<{
         auditLogs: [],
         auditLogsPage: emptyPage(),
         health: baseHealthRes.health,
+        sectionErrors: createEmptySuperAdminSectionErrors(),
       },
     };
   }
 
-  if (anyErr) {
-    return {
-      schemaPending: false,
-      errorMessage: anyErr.message,
-      data: {
-        metrics: EMPTY_METRICS,
-        workspaces: [],
-        workspacesPage: emptyPage(),
-        users: [],
-        usersPage: emptyPage(),
-        admins: [],
-        auditLogs: [],
-        auditLogsPage: emptyPage(),
-        health: baseHealthRes.health,
-      },
-    };
-  }
+  const sectionErrors: SuperAdminSectionErrors = {
+    metrics: metricsRes.error ? metricsRes.error.message : null,
+    workspaces: wsPageRes.error ? wsPageRes.error.message : null,
+    users: usersPageRes.error ? usersPageRes.error.message : null,
+    admins: adminsRes.error ? adminsRes.error.message : null,
+    auditLogs: auditPageRes.error ? auditPageRes.error.message : null,
+    health: baseHealthRes.errorMessage ?? null,
+  };
 
-  const mRaw = (metricsRes.data ?? {}) as Record<string, unknown>;
   const mapSeries = (rawSeries: unknown): PlatformOverviewSeriesPoint[] => {
     if (!Array.isArray(rawSeries)) return [];
     return rawSeries.map((pt) => {
@@ -534,59 +707,88 @@ export async function getSuperAdminControlPlaneData(): Promise<{
     });
   };
 
-  const metrics: PlatformOverviewMetrics = {
-    totalUsers: Number(mRaw.total_users ?? 0),
-    activeUsers: Number(mRaw.active_users ?? 0),
-    suspendedUsers: Number(mRaw.suspended_users ?? 0),
-    totalWorkspaces: Number(mRaw.total_workspaces ?? 0),
-    activeWorkspaces: Number(mRaw.active_workspaces ?? 0),
-    suspendedWorkspaces: Number(mRaw.suspended_workspaces ?? 0),
-    companyWorkspaces: Number(mRaw.company_workspaces ?? 0),
-    personalWorkspaces: Number(mRaw.personal_workspaces ?? 0),
-    totalMemberships: Number(mRaw.total_memberships ?? 0),
-    activePlatformAdmins: Number(mRaw.active_platform_admins ?? 0),
-    userSignupsSeries: mapSeries(mRaw.user_signups_series),
-    workspaceCreationsSeries: mapSeries(mRaw.workspace_creations_series),
-  };
+  const admins: PlatformAdminRecord[] = adminsRes.error
+    ? []
+    : ((adminsRes.data ?? []) as Record<string, unknown>[]).map((a) => ({
+        userId: String(a.user_id),
+        email: String(a.email ?? ""),
+        fullName: String(a.full_name ?? "Admin"),
+        role: "super_admin",
+        status: a.status === "revoked" ? "revoked" : "active",
+        grantReason:
+          typeof a.grant_reason === "string" ? a.grant_reason : null,
+        revokeReason:
+          typeof a.revoke_reason === "string" ? a.revoke_reason : null,
+        grantedByName: String(a.granted_by_name ?? "Bootstrap"),
+        revokedAt: typeof a.revoked_at === "string" ? a.revoked_at : null,
+        createdAt: String(a.created_at ?? ""),
+      }));
 
-  const workspacesPage = parseRpcPage(
-    wsPageRes.data,
-    mapWorkspaceItem,
-    1,
-    PLATFORM_DEFAULT_PAGE_SIZE,
-  );
-  const usersPage = parseRpcPage(
-    usersPageRes.data,
-    mapUserItem,
-    1,
-    PLATFORM_DEFAULT_PAGE_SIZE,
-  );
-  const auditLogsPage = parseRpcPage(
-    auditPageRes.data,
-    mapAuditItem,
-    1,
-    PLATFORM_DEFAULT_PAGE_SIZE,
-  );
+  const mRaw = (metricsRes.data ?? {}) as Record<string, unknown>;
+  const reconciledAdminCount = reconcileActivePlatformAdminCount({
+    metricsCount: metricsRes.error ? null : Number(mRaw.active_platform_admins ?? 0),
+    admins,
+    adminsError: sectionErrors.admins,
+  });
 
-  const admins: PlatformAdminRecord[] = (
-    (adminsRes.data ?? []) as Record<string, unknown>[]
-  ).map((a) => ({
-    userId: String(a.user_id),
-    email: String(a.email ?? ""),
-    fullName: String(a.full_name ?? "Admin"),
-    role: "super_admin",
-    status: a.status === "revoked" ? "revoked" : "active",
-    grantReason:
-      typeof a.grant_reason === "string" ? a.grant_reason : null,
-    revokeReason:
-      typeof a.revoke_reason === "string" ? a.revoke_reason : null,
-    grantedByName: String(a.granted_by_name ?? "Bootstrap"),
-    revokedAt: typeof a.revoked_at === "string" ? a.revoked_at : null,
-    createdAt: String(a.created_at ?? ""),
-  }));
+  const metrics: PlatformOverviewMetrics = metricsRes.error
+    ? {
+        ...EMPTY_METRICS,
+        activePlatformAdmins: reconciledAdminCount ?? 0,
+      }
+    : {
+        totalUsers: Number(mRaw.total_users ?? 0),
+        activeUsers: Number(mRaw.active_users ?? 0),
+        suspendedUsers: Number(mRaw.suspended_users ?? 0),
+        totalWorkspaces: Number(mRaw.total_workspaces ?? 0),
+        activeWorkspaces: Number(mRaw.active_workspaces ?? 0),
+        suspendedWorkspaces: Number(mRaw.suspended_workspaces ?? 0),
+        companyWorkspaces: Number(mRaw.company_workspaces ?? 0),
+        personalWorkspaces: Number(mRaw.personal_workspaces ?? 0),
+        totalMemberships: Number(mRaw.total_memberships ?? 0),
+        activePlatformAdmins:
+          reconciledAdminCount ?? Number(mRaw.active_platform_admins ?? 0),
+        userSignupsSeries: mapSeries(mRaw.user_signups_series),
+        workspaceCreationsSeries: mapSeries(mRaw.workspace_creations_series),
+      };
+
+  const workspacesPage = wsPageRes.error
+    ? emptyPage<PlatformWorkspaceDirectoryItem>()
+    : parseRpcPage(
+        wsPageRes.data,
+        mapWorkspaceItem,
+        1,
+        PLATFORM_DEFAULT_PAGE_SIZE,
+      );
+  const usersPage = usersPageRes.error
+    ? emptyPage<PlatformUserDirectoryItem>()
+    : parseRpcPage(
+        usersPageRes.data,
+        mapUserItem,
+        1,
+        PLATFORM_DEFAULT_PAGE_SIZE,
+      );
+  const auditLogsPage = auditPageRes.error
+    ? emptyPage<PlatformAuditLogRecord>()
+    : parseRpcPage(
+        auditPageRes.data,
+        mapAuditItem,
+        1,
+        PLATFORM_DEFAULT_PAGE_SIZE,
+      );
+
+  const health: PlatformSystemHealthSnapshot =
+    !sectionErrors.auditLogs &&
+    baseHealthRes.health.platformAuditEventsCount === 0 &&
+    auditLogsPage.totalCount > 0
+      ? {
+          ...baseHealthRes.health,
+          platformAuditEventsCount: auditLogsPage.totalCount,
+        }
+      : baseHealthRes.health;
 
   return {
-    schemaPending: false,
+    schemaPending: baseHealthRes.schemaPending,
     data: {
       metrics,
       workspaces: workspacesPage.items,
@@ -596,7 +798,8 @@ export async function getSuperAdminControlPlaneData(): Promise<{
       admins,
       auditLogs: auditLogsPage.items,
       auditLogsPage,
-      health: baseHealthRes.health,
+      health,
+      sectionErrors,
     },
   };
 }

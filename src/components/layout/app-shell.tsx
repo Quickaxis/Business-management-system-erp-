@@ -2,12 +2,15 @@
 
 import * as React from "react";
 import dynamic from "next/dynamic";
+import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
+import { ArrowLeft, Mail, ShieldCheck } from "lucide-react";
 import { DesktopSidebar } from "@/components/layout/desktop-sidebar";
 import { MobileBottomNav } from "@/components/layout/mobile-bottom-nav";
 import { TopBar } from "@/components/layout/top-bar";
 import { TopNavProgress } from "@/components/layout/top-nav-progress";
 import { useWorkspace } from "@/context/workspace-context";
+import { exitPlatformSupportWorkspaceAction } from "@/lib/actions/super-admin-actions";
 import { preloadModuleData } from "@/lib/cache/module-data-cache";
 import { DESKTOP_PRIMARY_NAV } from "@/lib/navigation";
 
@@ -27,7 +30,13 @@ const CommandSearchDialog = dynamic(
   { ssr: false },
 );
 
-export function AppShell({ children }: { children: React.ReactNode }) {
+export function AppShell({
+  children,
+  pendingInvitationsCount = 0,
+}: {
+  children: React.ReactNode;
+  pendingInvitationsCount?: number;
+}) {
   const router = useRouter();
   const pathname = usePathname();
   const {
@@ -36,7 +45,33 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     scopedWorkspaceIds,
     isQuickCaptureOpen,
     isSearchOpen,
+    isPlatformSuperAdmin,
+    isSupportMode,
+    supportModeReadOnly,
   } = useWorkspace();
+  const [exitingSupport, setExitingSupport] = React.useState(false);
+  const [exitSupportError, setExitSupportError] = React.useState<string | null>(null);
+
+  async function handleBackToPlatformControl() {
+    if (exitingSupport) return;
+    setExitingSupport(true);
+    setExitSupportError(null);
+    try {
+      const res = await exitPlatformSupportWorkspaceAction();
+      if (res.status !== "success") {
+        setExitSupportError(
+          res.message ?? "Unable to end support session. Please try again.",
+        );
+        return;
+      }
+      router.push("/super-admin?tab=workspaces");
+      router.refresh();
+    } catch {
+      setExitSupportError("Unable to end support session. Please try again.");
+    } finally {
+      setExitingSupport(false);
+    }
+  }
 
   const scopeIdsKey = scopedWorkspaceIds.join(",");
 
@@ -101,7 +136,62 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <DesktopSidebar />
 
       <div className="flex min-w-0 flex-1 flex-col">
+        {isPlatformSuperAdmin && isSupportMode && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-violet-200 bg-violet-50 px-4 py-2 text-xs text-violet-950 sm:px-6">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-violet-600 px-2.5 py-0.5 text-[11px] font-semibold text-white">
+                <ShieldCheck className="h-3.5 w-3.5" />
+                {supportModeReadOnly
+                  ? "Platform Support Context"
+                  : "FULL ADMIN ACCESS"}
+              </span>
+              <span className="font-semibold truncate">
+                {activeWorkspace.name}
+              </span>
+              <span className="text-[11px] text-violet-700 truncate">
+                · Admin: {user.fullName} ({user.email})
+              </span>
+              {supportModeReadOnly && (
+                <span className="rounded-md border border-violet-200 bg-white px-2 py-0.5 text-[11px] font-medium text-violet-700">
+                  Read-only fallback
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              disabled={exitingSupport}
+              onClick={() => void handleBackToPlatformControl()}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-violet-300 bg-white px-3 py-1 text-xs font-semibold text-violet-800 shadow-xs transition-colors hover:bg-violet-100 disabled:opacity-60"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              {exitingSupport ? "Returning..." : "Back to Platform Control"}
+            </button>
+            {exitSupportError && (
+              <p role="alert" className="w-full text-xs font-medium text-rose-700">
+                {exitSupportError}
+              </p>
+            )}
+          </div>
+        )}
         <TopBar />
+
+        {pendingInvitationsCount > 0 && pathname !== "/invitations" && (
+          <div className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-950 sm:px-6">
+            <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2">
+              <span className="flex items-center gap-2 font-medium">
+                <Mail className="h-3.5 w-3.5 text-amber-700" />
+                You have {pendingInvitationsCount} pending workspace{" "}
+                {pendingInvitationsCount === 1 ? "invitation" : "invitations"}.
+              </span>
+              <Link
+                href="/invitations"
+                className="font-semibold text-amber-900 underline hover:text-amber-700"
+              >
+                Review &amp; Accept Invitations
+              </Link>
+            </div>
+          </div>
+        )}
 
         <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 pt-5 pb-24 sm:px-6 md:pb-10">
           {children}
