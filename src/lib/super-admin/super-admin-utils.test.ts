@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import {
+  applyFailClosedAuthBan,
   createEmptySuperAdminSectionErrors,
   createLatestRequestGuard,
   createRedactedPlatformSystemHealthSnapshot,
@@ -1501,7 +1502,6 @@ describe("P2 Server-Side Pagination, Storage Usage, Workspace Members & Error Bo
     assert.match(actionsSrc, /adminSvc\.client\.auth\.admin\.createUser/);
     assert.match(actionsSrc, /password:\s*parsed\.data\.password/);
     assert.match(actionsSrc, /email_confirm:\s*true/);
-    assert.match(actionsSrc, /ban_duration:\s*"876000h"/);
     const createUserSlice = actionsSrc.slice(
       actionsSrc.indexOf("export async function createPlatformUserAction"),
       actionsSrc.indexOf("const updateUserProfileSchema"),
@@ -1509,6 +1509,9 @@ describe("P2 Server-Side Pagination, Storage Usage, Workspace Members & Error Bo
     assert.doesNotMatch(createUserSlice, /inviteUserByEmail/);
     assert.doesNotMatch(createUserSlice, /signInWithOtp/);
     assert.doesNotMatch(createUserSlice, /emailSent/);
+    assert.doesNotMatch(createUserSlice, /\.catch\(\(\) => undefined\)/);
+    assert.match(createUserSlice, /applyFailClosedAuthBan/);
+    assert.doesNotMatch(createUserSlice, /console\.(log|info|warn|error).*password/i);
     const provisionSqlSlice = crudSql.slice(
       crudSql.indexOf("create or replace function public.platform_provision_user"),
       crudSql.indexOf("-- 2. Update User Profile"),
@@ -1562,5 +1565,79 @@ describe("P2 Server-Side Pagination, Storage Usage, Workspace Members & Error Bo
     assert.match(userDetailSrc, /Save Profile/);
     assert.match(wsDetailSrc, /Add Existing User to/);
     assert.match(wsDetailSrc, /Edit Workspace Details/);
+  });
+
+  it("handles Auth ban failures explicitly in both orphan-ban and initial-suspension paths without swallowing errors", async () => {
+    const actionsSrc = fs.readFileSync(
+      path.resolve("src/lib/actions/super-admin-actions.ts"),
+      "utf8",
+    );
+    const createUserSlice = actionsSrc.slice(
+      actionsSrc.indexOf("export async function createPlatformUserAction"),
+      actionsSrc.indexOf("const updateUserProfileSchema"),
+    );
+
+    // 1. Returned Auth error & thrown exception in applyFailClosedAuthBan are surfaced explicitly
+    const returnedErrResult = await applyFailClosedAuthBan(
+      {
+        updateUserById: async () => ({
+          error: { message: "Auth admin rate limit exceeded" },
+        }),
+      },
+      "33333333-3333-4333-8333-333333333333",
+    );
+    assert.deepEqual(returnedErrResult, {
+      ok: false,
+      errorMessage: "Auth admin rate limit exceeded",
+    });
+
+    const thrownErrResult = await applyFailClosedAuthBan(
+      {
+        updateUserById: async () => {
+          throw new Error("Network timeout calling Auth admin");
+        },
+      },
+      "33333333-3333-4333-8333-333333333333",
+    );
+    assert.deepEqual(thrownErrResult, {
+      ok: false,
+      errorMessage: "Network timeout calling Auth admin",
+    });
+
+    const okResult = await applyFailClosedAuthBan(
+      {
+        updateUserById: async (_uid, attrs) => {
+          assert.equal(attrs.ban_duration, "876000h");
+          return { error: null };
+        },
+      },
+      "33333333-3333-4333-8333-333333333333",
+    );
+    assert.deepEqual(okResult, { ok: true });
+
+    // 2. Case 1: DB provisioning fails + Auth ban fails -> explicit CRITICAL error naming newUserId
+    const rpcErrIdx = createUserSlice.indexOf("if (rpcErr)");
+    const suspendedIdx = createUserSlice.indexOf(
+      'if (parsed.data.accountStatus === "suspended")',
+    );
+    const rpcErrBranch = createUserSlice.slice(rpcErrIdx, suspendedIdx);
+    assert.match(rpcErrBranch, /applyFailClosedAuthBan/);
+    assert.match(rpcErrBranch, /if \(!banRes\.ok\)/);
+    assert.match(rpcErrBranch, /CRITICAL:.*newUserId/);
+    assert.doesNotMatch(rpcErrBranch, /status:\s*"success"/);
+
+    // 3. Case 2: Initial suspended status + Auth ban fails -> explicit CRITICAL error, never reports success
+    const finalRevalidateIdx = createUserSlice.lastIndexOf(
+      'revalidatePath("/super-admin");',
+    );
+    assert.ok(finalRevalidateIdx > suspendedIdx);
+    const suspendedBranch = createUserSlice.slice(
+      suspendedIdx,
+      finalRevalidateIdx,
+    );
+    assert.match(suspendedBranch, /applyFailClosedAuthBan/);
+    assert.match(suspendedBranch, /if \(!banRes\.ok\)/);
+    assert.match(suspendedBranch, /CRITICAL:.*newUserId/);
+    assert.doesNotMatch(suspendedBranch, /status:\s*"success"/);
   });
 });

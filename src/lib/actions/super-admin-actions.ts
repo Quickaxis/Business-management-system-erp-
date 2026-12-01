@@ -10,6 +10,7 @@ import {
   WORKSPACE_COOKIE_NAME,
 } from "@/lib/auth/session";
 import {
+  applyFailClosedAuthBan,
   findWorkspaceMemberByEmail,
   SUPPORT_TOKEN_COOKIE_NAME,
 } from "@/lib/super-admin/super-admin-utils";
@@ -1027,16 +1028,28 @@ export async function createPlatformUserAction(
 
   if (rpcErr) {
     // Fail-closed: ban the unprovisioned Auth user non-destructively if DB provisioning fails
-    await adminSvc.client.auth.admin
-      .updateUserById(newUserId, { ban_duration: "876000h" })
-      .catch(() => undefined);
-    return { status: "error", message: formatPlatformDbError(rpcErr) };
+    const banRes = await applyFailClosedAuthBan(adminSvc.client.auth.admin, newUserId);
+    if (!banRes.ok) {
+      return {
+        status: "error",
+        message: `CRITICAL: Database provisioning failed (${formatPlatformDbError(rpcErr)}) AND fail-closed Auth suspension failed for user ${newUserId} (${banRes.errorMessage}). Suspend or ban Auth user ${newUserId} immediately.`,
+      };
+    }
+    return {
+      status: "error",
+      message: `${formatPlatformDbError(rpcErr)} (Orphan Auth user ${newUserId} was suspended fail-closed.)`,
+    };
   }
 
   if (parsed.data.accountStatus === "suspended") {
-    await adminSvc.client.auth.admin
-      .updateUserById(newUserId, { ban_duration: "876000h" })
-      .catch(() => undefined);
+    const banRes = await applyFailClosedAuthBan(adminSvc.client.auth.admin, newUserId);
+    if (!banRes.ok) {
+      revalidatePath("/super-admin");
+      return {
+        status: "error",
+        message: `CRITICAL: Account ${normalizedEmail} (${newUserId}) was provisioned as suspended in PostgreSQL, but Supabase Auth ban failed (${banRes.errorMessage}). Suspend Auth user ${newUserId} immediately before allowing sign-in.`,
+      };
+    }
   }
 
   revalidatePath("/super-admin");

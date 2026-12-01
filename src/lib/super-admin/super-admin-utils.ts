@@ -697,3 +697,40 @@ export function evaluateServiceRoleKeyStatus(rawKey: string | undefined): {
     status: looksValidFormat ? "healthy" : "warning",
   };
 }
+
+export interface AuthAdminBanClient {
+  updateUserById: (
+    userId: string,
+    attributes: { ban_duration: string },
+  ) => Promise<{ error: { message?: string } | null }>;
+}
+
+/**
+ * Applies a fail-closed Supabase Auth ban (876000h) and explicitly surfaces
+ * both returned Auth errors and thrown exceptions without deleting the Auth user.
+ */
+export async function applyFailClosedAuthBan(
+  authAdmin: AuthAdminBanClient,
+  userId: string,
+): Promise<{ ok: true } | { ok: false; errorMessage: string }> {
+  try {
+    const res = await authAdmin.updateUserById(userId, {
+      ban_duration: "876000h",
+    });
+    if (res.error) {
+      return {
+        ok: false,
+        errorMessage: res.error.message?.trim() || "Unknown Supabase Auth ban error",
+      };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      errorMessage:
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : "Supabase Auth ban request threw an unexpected error",
+    };
+  }
+}
