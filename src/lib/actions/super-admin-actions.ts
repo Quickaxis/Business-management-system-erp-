@@ -934,21 +934,12 @@ const createPlatformUserSchema = z
     email: z.string().trim().email("Valid email address is required."),
     password: z
       .string()
-      .min(12, "Initial password must be at least 12 characters.")
+      .min(12, "Password needs at least 12 characters.")
       .max(256, "Password must be 256 characters or fewer."),
     confirmPassword: z
       .string()
-      .min(12, "Confirm password must be at least 12 characters.")
+      .min(12, "Password needs at least 12 characters.")
       .max(256),
-    accountStatus: z.enum(["active", "suspended"]).default("active"),
-    memberships: z
-      .array(
-        z.object({
-          workspaceId: z.string().uuid("Invalid workspace identifier."),
-          role: z.enum(["owner", "admin", "member", "viewer"]),
-        }),
-      )
-      .default([]),
     reason: z
       .string()
       .trim()
@@ -957,7 +948,7 @@ const createPlatformUserSchema = z
       .optional(),
   })
   .refine((data) => data.password === data.confirmPassword, {
-    message: "Password and confirmation must match.",
+    message: "Passwords do not match.",
     path: ["confirmPassword"],
   });
 
@@ -967,7 +958,6 @@ export async function createPlatformUserAction(
   ActionResult<{
     userId: string;
     email: string;
-    assignedWorkspaces: number;
   }>
 > {
   const parsed = createPlatformUserSchema.safeParse(input);
@@ -997,7 +987,7 @@ export async function createPlatformUserAction(
     return {
       status: "error",
       message:
-        "An account with this email already exists. Open the existing user to manage their profile or workspace memberships.",
+        "An account with this email already exists. Open the existing user to manage their profile or account status.",
     };
   }
 
@@ -1018,11 +1008,12 @@ export async function createPlatformUserAction(
   const newUserId = createRes.data.user.id;
   const reason = parsed.data.reason ?? "Provisioned user directly via Platform Super Admin";
 
+  // Customers always start active with zero company memberships and create their own company on first login
   const { error: rpcErr } = await auth.supabase.rpc("platform_provision_user", {
     p_user_id: newUserId,
     p_full_name: parsed.data.fullName,
-    p_account_status: parsed.data.accountStatus,
-    p_memberships: parsed.data.memberships,
+    p_account_status: "active",
+    p_memberships: [],
     p_reason: reason,
   });
 
@@ -1041,28 +1032,13 @@ export async function createPlatformUserAction(
     };
   }
 
-  if (parsed.data.accountStatus === "suspended") {
-    const banRes = await applyFailClosedAuthBan(adminSvc.client.auth.admin, newUserId);
-    if (!banRes.ok) {
-      revalidatePath("/super-admin");
-      return {
-        status: "error",
-        message: `CRITICAL: Account ${normalizedEmail} (${newUserId}) was provisioned as suspended in PostgreSQL, but Supabase Auth ban failed (${banRes.errorMessage}). Suspend Auth user ${newUserId} immediately before allowing sign-in.`,
-      };
-    }
-  }
-
   revalidatePath("/super-admin");
   return {
     status: "success",
-    message:
-      parsed.data.accountStatus === "suspended"
-        ? `Created suspended login account ${normalizedEmail} with ${parsed.data.memberships.length} workspace assignment(s).`
-        : `Created active login account ${normalizedEmail} (email confirmed, ready for immediate sign-in) with ${parsed.data.memberships.length} workspace assignment(s).`,
+    message: `Created active login account for ${normalizedEmail}. The user can sign in immediately and set up their company.`,
     data: {
       userId: newUserId,
       email: normalizedEmail,
-      assignedWorkspaces: parsed.data.memberships.length,
     },
   };
 }

@@ -22,7 +22,6 @@ import {
   Server,
   ShieldAlert,
   ShieldCheck,
-  Trash2,
   UserCheck,
   UserPlus,
   UserX,
@@ -266,11 +265,8 @@ export function SuperAdminDashboard({
   const [newUserConfirmPassword, setNewUserConfirmPassword] = React.useState("");
   const [showNewUserPassword, setShowNewUserPassword] = React.useState(false);
   const [showNewUserConfirmPassword, setShowNewUserConfirmPassword] = React.useState(false);
-  const [newUserStatus, setNewUserStatus] = React.useState<"active" | "suspended">("active");
-  const [newUserMemberships, setNewUserMemberships] = React.useState<
-    Array<{ workspaceId: string; role: "owner" | "admin" | "member" | "viewer" }>
-  >([]);
   const [newUserReason, setNewUserReason] = React.useState("");
+  const [newUserFormError, setNewUserFormError] = React.useState<string | null>(null);
   const [newUserBusy, setNewUserBusy] = React.useState(false);
 
   function resetAddUserForm() {
@@ -280,9 +276,8 @@ export function SuperAdminDashboard({
     setNewUserConfirmPassword("");
     setShowNewUserPassword(false);
     setShowNewUserConfirmPassword(false);
-    setNewUserStatus("active");
-    setNewUserMemberships([]);
     setNewUserReason("");
+    setNewUserFormError(null);
   }
 
   // Create Workspace modal state
@@ -756,36 +751,68 @@ export function SuperAdminDashboard({
   async function handleCreateUserSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (newUserBusy) return;
-    setNewUserBusy(true);
-    setBanner(null);
 
-    const res = await createPlatformUserAction({
-      fullName: newUserFullName,
-      email: newUserEmail,
-      password: newUserPassword,
-      confirmPassword: newUserConfirmPassword,
-      accountStatus: newUserStatus,
-      memberships: newUserMemberships,
-      reason: newUserReason.trim() || undefined,
-    });
-
-    setNewUserBusy(false);
-    if (res.status === "error") {
-      setBanner({
-        type: "error",
-        text: res.message ?? "Unable to create user.",
-      });
+    const trimmedName = newUserFullName.trim();
+    const trimmedEmail = newUserEmail.trim();
+    if (!trimmedName) {
+      setNewUserFormError("Full name is required.");
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setNewUserFormError("Enter a valid email address.");
+      return;
+    }
+    if (newUserPassword.length < 12) {
+      setNewUserFormError("Password needs at least 12 characters.");
+      return;
+    }
+    if (newUserPassword.length > 256) {
+      setNewUserFormError("Password must be 256 characters or fewer.");
+      return;
+    }
+    if (newUserPassword !== newUserConfirmPassword) {
+      setNewUserFormError("Passwords do not match.");
       return;
     }
 
-    setAddUserOpen(false);
-    resetAddUserForm();
-    setBanner({
-      type: "success",
-      text: res.message ?? "Account created.",
-    });
-    void fetchUsersPage(1, userSearch, userFilter);
-    router.refresh();
+    setNewUserBusy(true);
+    setNewUserFormError(null);
+    setBanner(null);
+
+    try {
+      const res = await createPlatformUserAction({
+        fullName: trimmedName,
+        email: trimmedEmail,
+        password: newUserPassword,
+        confirmPassword: newUserConfirmPassword,
+        reason: newUserReason.trim() || undefined,
+      });
+
+      if (res.status === "error") {
+        const msg = res.message || "Unable to create login account.";
+        setNewUserFormError(msg);
+        setBanner({ type: "error", text: msg });
+        return;
+      }
+
+      setAddUserOpen(false);
+      resetAddUserForm();
+      setBanner({
+        type: "success",
+        text: res.message ?? `Created active login account for ${trimmedEmail}.`,
+      });
+      await fetchUsersPage(1, userSearch, userFilter);
+      router.refresh();
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : "Unexpected error while creating login account.";
+      setNewUserFormError(msg);
+      setBanner({ type: "error", text: msg });
+    } finally {
+      setNewUserBusy(false);
+    }
   }
 
   async function handleCreateWorkspaceSubmit(e: React.FormEvent) {
@@ -1516,7 +1543,10 @@ export function SuperAdminDashboard({
               <Button
                 type="button"
                 size="sm"
-                onClick={() => setAddUserOpen(true)}
+                onClick={() => {
+                  resetAddUserForm();
+                  setAddUserOpen(true);
+                }}
                 className="bg-violet-600 text-white hover:bg-violet-700"
               >
                 <UserPlus className="h-3.5 w-3.5" />
@@ -2768,7 +2798,15 @@ export function SuperAdminDashboard({
               Create a login account directly. Set the user&apos;s login ID and password yourself. No invitation email is required.
             </DialogDescription>
           </DialogHeader>
-          <form onSubmit={handleCreateUserSubmit} className="space-y-3">
+          <form onSubmit={handleCreateUserSubmit} autoComplete="off" className="space-y-3">
+            {newUserFormError && (
+              <div
+                role="alert"
+                className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800"
+              >
+                {newUserFormError}
+              </div>
+            )}
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
                 <label
@@ -2780,9 +2818,13 @@ export function SuperAdminDashboard({
                 <Input
                   id="add-user-name"
                   required
+                  autoComplete="name"
                   value={newUserFullName}
-                  onChange={(e) => setNewUserFullName(e.target.value)}
-                  placeholder="Aarav Mehta"
+                  onChange={(e) => {
+                    setNewUserFullName(e.target.value);
+                    if (newUserFormError) setNewUserFormError(null);
+                  }}
+                  placeholder="Enter full name"
                   className="border-slate-200 bg-white text-slate-900"
                 />
               </div>
@@ -2797,9 +2839,13 @@ export function SuperAdminDashboard({
                   id="add-user-email"
                   type="email"
                   required
+                  autoComplete="email"
                   value={newUserEmail}
-                  onChange={(e) => setNewUserEmail(e.target.value)}
-                  placeholder="aarav@company.com"
+                  onChange={(e) => {
+                    setNewUserEmail(e.target.value);
+                    if (newUserFormError) setNewUserFormError(null);
+                  }}
+                  placeholder="Enter email address"
                   className="border-slate-200 bg-white text-slate-900"
                 />
               </div>
@@ -2818,9 +2864,13 @@ export function SuperAdminDashboard({
                     type={showNewUserPassword ? "text" : "password"}
                     required
                     minLength={12}
+                    maxLength={256}
                     autoComplete="new-password"
                     value={newUserPassword}
-                    onChange={(e) => setNewUserPassword(e.target.value)}
+                    onChange={(e) => {
+                      setNewUserPassword(e.target.value);
+                      if (newUserFormError) setNewUserFormError(null);
+                    }}
                     placeholder="Minimum 12 characters"
                     className="border-slate-200 bg-white pr-9 text-slate-900"
                   />
@@ -2837,6 +2887,11 @@ export function SuperAdminDashboard({
                     )}
                   </button>
                 </div>
+                {newUserPassword.length > 0 && newUserPassword.length < 12 && (
+                  <p className="mt-1 text-xs text-rose-600">
+                    Password needs at least 12 characters.
+                  </p>
+                )}
               </div>
               <div>
                 <label
@@ -2851,9 +2906,13 @@ export function SuperAdminDashboard({
                     type={showNewUserConfirmPassword ? "text" : "password"}
                     required
                     minLength={12}
+                    maxLength={256}
                     autoComplete="new-password"
                     value={newUserConfirmPassword}
-                    onChange={(e) => setNewUserConfirmPassword(e.target.value)}
+                    onChange={(e) => {
+                      setNewUserConfirmPassword(e.target.value);
+                      if (newUserFormError) setNewUserFormError(null);
+                    }}
                     placeholder="Re-enter initial password"
                     className="border-slate-200 bg-white pr-9 text-slate-900"
                   />
@@ -2874,132 +2933,17 @@ export function SuperAdminDashboard({
                     )}
                   </button>
                 </div>
+                {newUserConfirmPassword.length > 0 &&
+                  newUserPassword !== newUserConfirmPassword && (
+                    <p className="mt-1 text-xs text-rose-600">
+                      Passwords do not match.
+                    </p>
+                  )}
               </div>
             </div>
-            {newUserPassword &&
-              newUserConfirmPassword &&
-              newUserPassword !== newUserConfirmPassword && (
-                <p className="text-xs text-rose-600">
-                  Initial password and confirmation do not match.
-                </p>
-              )}
-            <div>
-              <label
-                htmlFor="add-user-status"
-                className="mb-1 block text-xs font-medium text-slate-700"
-              >
-                Initial Account Status
-              </label>
-              <select
-                id="add-user-status"
-                value={newUserStatus}
-                onChange={(e) =>
-                  setNewUserStatus(e.target.value as "active" | "suspended")
-                }
-                className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900"
-              >
-                <option value="active">
-                  Active (Email confirmed by Super Admin — immediate login enabled)
-                </option>
-                <option value="suspended">Suspended (Blocked until reactivated)</option>
-              </select>
-              <p className="mt-1 text-[11px] text-slate-500">
-                Email confirmation is performed directly by Platform Super Admin; no invitation or setup email is sent.
-              </p>
-            </div>
-            <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-slate-700">
-                  Workspace Assignments (Optional, Multi-Workspace)
-                </span>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={wsPageData.items.length === 0}
-                  onClick={() => {
-                    const available = wsPageData.items.find(
-                      (ws) =>
-                        !newUserMemberships.some((m) => m.workspaceId === ws.id),
-                    );
-                    if (available) {
-                      setNewUserMemberships((prev) => [
-                        ...prev,
-                        { workspaceId: available.id, role: "member" },
-                      ]);
-                    }
-                  }}
-                  className="h-7 border-slate-200 bg-white px-2 text-xs text-slate-700"
-                >
-                  <Plus className="h-3 w-3" />
-                  Assign Workspace
-                </Button>
-              </div>
-              {newUserMemberships.length === 0 ? (
-                <p className="text-xs text-slate-500">
-                  No workspaces selected. You can assign workspaces now or later from the user profile.
-                </p>
-              ) : (
-                <div className="space-y-2">
-                  {newUserMemberships.map((entry, idx) => (
-                    <div key={`${entry.workspaceId}-${idx}`} className="flex items-center gap-2">
-                      <select
-                        value={entry.workspaceId}
-                        onChange={(e) => {
-                          const nextId = e.target.value;
-                          setNewUserMemberships((prev) =>
-                            prev.map((m, i) =>
-                              i === idx ? { ...m, workspaceId: nextId } : m,
-                            ),
-                          );
-                        }}
-                        className="h-8 flex-1 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-900"
-                      >
-                        {wsPageData.items.map((ws) => (
-                          <option key={ws.id} value={ws.id}>
-                            {ws.name} ({ws.type})
-                          </option>
-                        ))}
-                      </select>
-                      <select
-                        value={entry.role}
-                        onChange={(e) => {
-                          const nextRole = e.target.value as
-                            | "owner"
-                            | "admin"
-                            | "member"
-                            | "viewer";
-                          setNewUserMemberships((prev) =>
-                            prev.map((m, i) =>
-                              i === idx ? { ...m, role: nextRole } : m,
-                            ),
-                          );
-                        }}
-                        className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-900"
-                      >
-                        <option value="owner">Owner</option>
-                        <option value="admin">Admin</option>
-                        <option value="member">Member</option>
-                        <option value="viewer">Viewer</option>
-                      </select>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        onClick={() =>
-                          setNewUserMemberships((prev) =>
-                            prev.filter((_, i) => i !== idx),
-                          )
-                        }
-                        className="h-8 px-2 text-rose-600 hover:bg-rose-50"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </Button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
+            <p className="text-[11px] text-slate-500">
+              Accounts are created as active with email confirmed directly by Platform Super Admin (no invitation email sent). Customers create their own company on first sign-in.
+            </p>
             <div>
               <label
                 htmlFor="add-user-reason"
@@ -3009,9 +2953,10 @@ export function SuperAdminDashboard({
               </label>
               <Input
                 id="add-user-reason"
+                autoComplete="off"
                 value={newUserReason}
                 onChange={(e) => setNewUserReason(e.target.value)}
-                placeholder="Onboarding new tenant administrator or team member..."
+                placeholder="Reason for provisioning this account"
                 className="border-slate-200 bg-white text-slate-900"
               />
             </div>
@@ -3029,17 +2974,11 @@ export function SuperAdminDashboard({
               </Button>
               <Button
                 type="submit"
-                disabled={
-                  newUserBusy ||
-                  !newUserFullName.trim() ||
-                  !newUserEmail.trim() ||
-                  newUserPassword.length < 12 ||
-                  newUserPassword !== newUserConfirmPassword
-                }
+                disabled={newUserBusy}
                 className="bg-violet-600 text-white hover:bg-violet-700"
               >
                 {newUserBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                Create Account
+                {newUserBusy ? "Creating Account..." : "Create Account"}
               </Button>
             </div>
           </form>

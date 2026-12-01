@@ -1497,11 +1497,12 @@ describe("P2 Server-Side Pagination, Storage Usage, Workspace Members & Error Bo
 
     // 1. Direct user creation: Auth admin provisioning with password + email_confirm: true, NO invitation emails, fail-closed ban on DB failure
     assert.match(actionsSrc, /export async function createPlatformUserAction/);
-    assert.match(actionsSrc, /Initial password must be at least 12 characters/);
-    assert.match(actionsSrc, /Password and confirmation must match/);
+    assert.match(actionsSrc, /Password needs at least 12 characters\./);
+    assert.match(actionsSrc, /Passwords do not match\./);
     assert.match(actionsSrc, /adminSvc\.client\.auth\.admin\.createUser/);
     assert.match(actionsSrc, /password:\s*parsed\.data\.password/);
     assert.match(actionsSrc, /email_confirm:\s*true/);
+    assert.match(actionsSrc, /p_account_status:\s*"active"/);
     const createUserSlice = actionsSrc.slice(
       actionsSrc.indexOf("export async function createPlatformUserAction"),
       actionsSrc.indexOf("const updateUserProfileSchema"),
@@ -1615,29 +1616,67 @@ describe("P2 Server-Side Pagination, Storage Usage, Workspace Members & Error Bo
     );
     assert.deepEqual(okResult, { ok: true });
 
-    // 2. Case 1: DB provisioning fails + Auth ban fails -> explicit CRITICAL error naming newUserId
+    // 2. DB provisioning fails + Auth ban fails -> explicit CRITICAL error naming newUserId
     const rpcErrIdx = createUserSlice.indexOf("if (rpcErr)");
-    const suspendedIdx = createUserSlice.indexOf(
-      'if (parsed.data.accountStatus === "suspended")',
+    const finalRevalidateIdx = createUserSlice.lastIndexOf(
+      'revalidatePath("/super-admin");',
     );
-    const rpcErrBranch = createUserSlice.slice(rpcErrIdx, suspendedIdx);
+    assert.ok(rpcErrIdx > 0 && finalRevalidateIdx > rpcErrIdx);
+    const rpcErrBranch = createUserSlice.slice(rpcErrIdx, finalRevalidateIdx);
     assert.match(rpcErrBranch, /applyFailClosedAuthBan/);
     assert.match(rpcErrBranch, /if \(!banRes\.ok\)/);
     assert.match(rpcErrBranch, /CRITICAL:.*newUserId/);
     assert.doesNotMatch(rpcErrBranch, /status:\s*"success"/);
+  });
 
-    // 3. Case 2: Initial suspended status + Auth ban fails -> explicit CRITICAL error, never reports success
-    const finalRevalidateIdx = createUserSlice.lastIndexOf(
-      'revalidatePath("/super-admin");',
+  it("enforces empty Add User defaults, always-active provisioning, inline validation, and directory refresh", () => {
+    const actionsSrc = fs.readFileSync(
+      path.resolve("src/lib/actions/super-admin-actions.ts"),
+      "utf8",
     );
-    assert.ok(finalRevalidateIdx > suspendedIdx);
-    const suspendedBranch = createUserSlice.slice(
-      suspendedIdx,
-      finalRevalidateIdx,
+    const dashboardSrc = fs.readFileSync(
+      path.resolve("src/components/super-admin/super-admin-dashboard.tsx"),
+      "utf8",
     );
-    assert.match(suspendedBranch, /applyFailClosedAuthBan/);
-    assert.match(suspendedBranch, /if \(!banRes\.ok\)/);
-    assert.match(suspendedBranch, /CRITICAL:.*newUserId/);
-    assert.doesNotMatch(suspendedBranch, /status:\s*"success"/);
+    const appLayoutSrc = fs.readFileSync(
+      path.resolve("src/app/(app)/layout.tsx"),
+      "utf8",
+    );
+    const onboardingPageSrc = fs.readFileSync(
+      path.resolve("src/app/onboarding/company/page.tsx"),
+      "utf8",
+    );
+    const onboardingFormSrc = fs.readFileSync(
+      path.resolve("src/components/onboarding/company-onboarding-form.tsx"),
+      "utf8",
+    );
+
+    const createUserSection = actionsSrc.slice(
+      actionsSrc.indexOf("const createPlatformUserSchema"),
+      actionsSrc.indexOf("const updateUserProfileSchema"),
+    );
+    assert.match(createUserSection, /p_memberships:\s*\[\]/);
+    assert.match(createUserSection, /p_account_status:\s*"active"/);
+    assert.doesNotMatch(createUserSection, /parsed\.data\.memberships/);
+    assert.doesNotMatch(createUserSection, /accountStatus/);
+    assert.match(createUserSection, /createRes\.error\?\.message/);
+    assert.match(createUserSection, /formatPlatformDbError\(rpcErr\)/);
+
+    assert.doesNotMatch(dashboardSrc, /newUserMemberships/);
+    assert.doesNotMatch(dashboardSrc, /Assign Workspace/);
+    assert.doesNotMatch(dashboardSrc, /newUserStatus/);
+    assert.doesNotMatch(dashboardSrc, /add-user-status/);
+    assert.doesNotMatch(dashboardSrc, /Aarav Mehta|aarav@company\.com/);
+    assert.match(dashboardSrc, /Password needs at least 12 characters\./);
+    assert.match(dashboardSrc, /Passwords do not match\./);
+    assert.match(dashboardSrc, /await fetchUsersPage\(1, userSearch, userFilter\)/);
+    assert.match(dashboardSrc, /autoComplete="name"/);
+    assert.match(dashboardSrc, /autoComplete="email"/);
+    assert.match(dashboardSrc, /autoComplete="new-password"/);
+
+    assert.match(appLayoutSrc, /hasActiveCompanyWorkspace/);
+    assert.match(appLayoutSrc, /redirect\("\/onboarding\/company"\)/);
+    assert.match(onboardingPageSrc, /CompanyOnboardingForm/);
+    assert.match(onboardingFormSrc, /createCompanyWorkspaceAction/);
   });
 });

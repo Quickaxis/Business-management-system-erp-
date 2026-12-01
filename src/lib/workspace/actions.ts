@@ -1,7 +1,11 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { checkWritableSupportContext } from "@/lib/auth/session";
+import { cookies } from "next/headers";
+import {
+  checkWritableSupportContext,
+  WORKSPACE_COOKIE_NAME,
+} from "@/lib/auth/session";
 import { createSupabaseActionClient } from "@/lib/supabase/action";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import type { WorkspaceRow } from "@/lib/supabase/types";
@@ -84,6 +88,13 @@ export async function createCompanyWorkspaceAction(
       message: error?.message ?? "Failed to create company workspace.",
     };
   }
+
+  const cookieStore = await cookies();
+  cookieStore.set(WORKSPACE_COOKIE_NAME, data.id, {
+    sameSite: "lax",
+    path: "/",
+    maxAge: 60 * 60 * 24 * 30,
+  });
 
   revalidatePath("/", "layout");
   revalidatePath("/companies");

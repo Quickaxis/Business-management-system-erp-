@@ -1,6 +1,7 @@
 import * as React from "react";
 import { Suspense } from "react";
 import { connection } from "next/server";
+import { redirect } from "next/navigation";
 import { InlineRoutePendingState } from "@/components/feedback/status-states";
 import { AppShell } from "@/components/layout/app-shell";
 import { WorkspaceProvider } from "@/context/workspace-context";
@@ -63,6 +64,18 @@ async function AuthenticatedAppShell({
     isSupportMode && !workspaces.some((w) => w.id === activeWorkspace.id)
       ? [...workspaces, activeWorkspace]
       : workspaces;
+
+  const hasActiveCompanyWorkspace = effectiveWorkspaces.some(
+    (w) => w.kind === "company" && w.status !== "suspended",
+  );
+  if (
+    !isSuperAdmin &&
+    !isSupportMode &&
+    !hasActiveCompanyWorkspace &&
+    pendingInvitationsRes.invitations.length === 0
+  ) {
+    redirect("/onboarding/company");
+  }
 
   return (
     <WorkspaceProvider
