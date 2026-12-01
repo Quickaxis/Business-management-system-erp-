@@ -519,3 +519,141 @@ export function reconcileActivePlatformAdminCount(params: {
   return params.metricsCount;
 }
 
+export const SUPPORT_WORKSPACE_COOKIE_NAME = "business_os_support_workspace";
+export const SUPPORT_TOKEN_COOKIE_NAME = "business_os_support_token";
+export const SUPPORT_TOKEN_HEADER_NAME = "x-platform-support-token";
+
+/**
+ * Evaluates whether a requested support workspace cookie may be activated.
+ * Only an authenticated, active Platform Super Admin may enter support mode;
+ * regular customers always fall back to their own RLS-scoped workspaces.
+ */
+export function resolvePlatformSupportContext(params: {
+  isPlatformSuperAdmin: boolean;
+  supportWorkspaceId: string | null | undefined;
+  userWorkspaceIds: readonly string[];
+}): {
+  isSupportMode: boolean;
+  supportWorkspaceId: string | null;
+  supportModeReadOnly: boolean;
+} {
+  const target = params.supportWorkspaceId?.trim() || null;
+  if (!params.isPlatformSuperAdmin || !target) {
+    return {
+      isSupportMode: false,
+      supportWorkspaceId: null,
+      supportModeReadOnly: false,
+    };
+  }
+  const isMember = params.userWorkspaceIds.includes(target);
+  return {
+    isSupportMode: true,
+    supportWorkspaceId: target,
+    supportModeReadOnly: !isMember,
+  };
+}
+
+/**
+ * Blocks any tenant-data write operation while read-only Platform Support Mode
+ * is active, returning an explicit denial reason for Server Actions & APIs.
+ */
+export function evaluateSupportModeMutationAllowed(params: {
+  isSupportMode: boolean;
+  supportModeReadOnly: boolean;
+}): { allowed: boolean; reason?: string } {
+  if (params.isSupportMode && params.supportModeReadOnly) {
+    return {
+      allowed: false,
+      reason:
+        "Read-only Platform Support Mode is active. Exit support mode or return to Platform Control before modifying tenant data.",
+    };
+  }
+  return { allowed: true };
+}
+
+
+export interface WorkspaceMemberRpcItem {
+  id: string;
+  userId: string;
+  email: string;
+  role: string;
+  memberStatus: string;
+}
+
+/**
+ * Parses the JSONB payload returned by `platform_list_workspace_members`
+ * (`{ items, total_count, page, page_size, has_more }`) where each item
+ * carries `member_status` rather than `status`.
+ */
+export function parseWorkspaceMembersRpcPayload(payload: unknown): {
+  items: WorkspaceMemberRpcItem[];
+  totalCount: number;
+  page: number;
+  pageSize: number;
+  hasMore: boolean;
+} {
+  const obj =
+    payload && typeof payload === "object" && !Array.isArray(payload)
+      ? (payload as Record<string, unknown>)
+      : {};
+  const rawItems = Array.isArray(obj.items)
+    ? (obj.items as Record<string, unknown>[])
+    : [];
+
+  const items: WorkspaceMemberRpcItem[] = rawItems.map((m) => ({
+    id: String(m.id ?? ""),
+    userId: String(m.user_id ?? ""),
+    email: String(m.email ?? ""),
+    role: String(m.role ?? "member"),
+    memberStatus: String(m.member_status ?? ""),
+  }));
+
+  const page = typeof obj.page === "number" ? obj.page : 1;
+  const pageSize = typeof obj.page_size === "number" ? obj.page_size : 25;
+  const totalCount =
+    typeof obj.total_count === "number" ? obj.total_count : items.length;
+  const hasMore =
+    typeof obj.has_more === "boolean"
+      ? obj.has_more
+      : page * pageSize < totalCount;
+
+  return { items, totalCount, page, pageSize, hasMore };
+}
+
+/**
+ * Paginates `platform_list_workspace_members` across all pages until a matching
+ * email is found or no more pages remain.
+ */
+export async function findWorkspaceMemberByEmail(
+  fetchPage: (
+    page: number,
+    pageSize: number,
+  ) => Promise<{ data: unknown; error: { code?: string; message?: string } | null }>,
+  normalizedEmail: string,
+): Promise<{
+  member: WorkspaceMemberRpcItem | null;
+  error: { code?: string; message?: string } | null;
+}> {
+  const pageSize = 100;
+  let page = 1;
+
+  while (true) {
+    const { data, error } = await fetchPage(page, pageSize);
+    if (error) {
+      return { member: null, error };
+    }
+
+    const parsed = parseWorkspaceMembersRpcPayload(data);
+    const matched = parsed.items.find(
+      (m) => m.email.toLowerCase() === normalizedEmail,
+    );
+    if (matched) {
+      return { member: matched, error: null };
+    }
+
+    if (!parsed.hasMore || parsed.items.length === 0) {
+      return { member: null, error: null };
+    }
+    page += 1;
+  }
+}

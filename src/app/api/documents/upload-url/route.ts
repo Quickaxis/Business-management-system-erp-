@@ -12,6 +12,7 @@ import {
   signStorageUploadIntentToken,
   verifyActiveUserAndWorkspaceForStorage,
 } from "@/lib/storage/service";
+import { checkWritableSupportContext } from "@/lib/auth/session";
 import { createSupabaseActionClient } from "@/lib/supabase/action";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { documentUploadRequestSchema } from "@/lib/validation/business-schemas";
@@ -49,6 +50,14 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(
       { error: "Unauthorized" },
       { status: 401, headers: PRIVATE_NO_STORE },
+    );
+  }
+
+  const supportCheck = await checkWritableSupportContext(supabase, user.id);
+  if (!supportCheck.allowed) {
+    return NextResponse.json(
+      { error: supportCheck.reason },
+      { status: 403, headers: PRIVATE_NO_STORE },
     );
   }
 

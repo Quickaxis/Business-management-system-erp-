@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import {
   Activity,
   AlertTriangle,
+  ArrowRight,
   Building2,
   CheckCircle2,
   Database,
@@ -40,7 +41,11 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import {
+  enterPlatformSupportWorkspaceAction,
   grantPlatformAdminAction,
+  listWorkspaceInvitationDeliveriesAction,
+  resendWorkspaceInvitationInSupportAction,
+  type InvitationDeliverySummary,
   revokePlatformAdminAction,
   setUserPlatformAccountStatusAction,
   setWorkspacePlatformStatusAction,
@@ -172,6 +177,14 @@ export function SuperAdminDashboard({
   >({ items: [], totalCount: 0, page: 1, pageSize: 10, hasMore: false });
   const [wsMembersLoading, setWsMembersLoading] = React.useState(false);
   const [wsMembersError, setWsMembersError] = React.useState<string | null>(null);
+  const [resendingInviteEmail, setResendingInviteEmail] = React.useState<string | null>(null);
+  const [wsResendFeedback, setWsResendFeedback] = React.useState<{
+    type: "success" | "error";
+    message: string;
+  } | null>(null);
+  const [wsInviteDeliveries, setWsInviteDeliveries] = React.useState<
+    Record<string, InvitationDeliverySummary>
+  >({});
 
   // Workspace suspend/reactivate confirmation dialog
   const [wsActionTarget, setWsActionTarget] =
@@ -181,6 +194,28 @@ export function SuperAdminDashboard({
   const [wsReason, setWsReason] = React.useState("");
   const [wsConfirmed, setWsConfirmed] = React.useState(false);
   const [wsBusy, setWsBusy] = React.useState(false);
+  const [managingWorkspaceId, setManagingWorkspaceId] = React.useState<string | null>(
+    null,
+  );
+
+  async function handleManageWorkspace(ws: PlatformWorkspaceDirectoryItem) {
+    if (managingWorkspaceId) return;
+    setManagingWorkspaceId(ws.id);
+    setBanner(null);
+    const res = await enterPlatformSupportWorkspaceAction({
+      workspaceId: ws.id,
+    });
+    setManagingWorkspaceId(null);
+    if (res.status === "error") {
+      setBanner({
+        type: "error",
+        text: res.message ?? `Unable to open ${ws.name}.`,
+      });
+      return;
+    }
+    router.push("/");
+    router.refresh();
+  }
 
   // User suspend/reactivate dialog
   const [userActionTarget, setUserActionTarget] =
@@ -320,7 +355,49 @@ export function SuperAdminDashboard({
     wsMembersGuardRef.current.invalidate();
     wsMembersAbortRef.current?.abort();
     wsMembersAbortRef.current = null;
+    setWsResendFeedback(null);
+    setWsInviteDeliveries({});
   }, []);
+
+  const refreshWorkspaceDeliveries = React.useCallback(async (workspaceId: string) => {
+    const deliveryRes = await listWorkspaceInvitationDeliveriesAction(workspaceId);
+    if (deliveryRes.status === "success" && deliveryRes.data) {
+      const latestByEmail: Record<string, InvitationDeliverySummary> = {};
+      for (const item of deliveryRes.data) {
+        if (!latestByEmail[item.normalizedEmail]) {
+          latestByEmail[item.normalizedEmail] = item;
+        }
+      }
+      setWsInviteDeliveries(latestByEmail);
+    }
+  }, []);
+
+  async function handleResendInvitation(workspaceId: string, email: string) {
+    setResendingInviteEmail(email);
+    setWsResendFeedback(null);
+    try {
+      const res = await resendWorkspaceInvitationInSupportAction({
+        workspaceId,
+        email,
+      });
+      setWsResendFeedback({
+        type: res.status === "success" ? "success" : "error",
+        message:
+          res.message ??
+          (res.status === "success"
+            ? "Invitation resent."
+            : "Unable to resend workspace invitation."),
+      });
+      await refreshWorkspaceDeliveries(workspaceId);
+    } catch {
+      setWsResendFeedback({
+        type: "error",
+        message: "Unable to resend workspace invitation. Please try again.",
+      });
+    } finally {
+      setResendingInviteEmail(null);
+    }
+  }
 
   React.useEffect(() => {
     return () => {
@@ -369,6 +446,7 @@ export function SuperAdminDashboard({
           return;
         }
         setWsMembersPage(payload);
+        void refreshWorkspaceDeliveries(workspaceId);
       } catch (err) {
         if (
           (err as { name?: string } | null)?.name === "AbortError" ||
@@ -383,7 +461,7 @@ export function SuperAdminDashboard({
         }
       }
     },
-    [],
+    [refreshWorkspaceDeliveries],
   );
 
   const filteredWorkspaces = wsPageData.items;
@@ -584,23 +662,23 @@ export function SuperAdminDashboard({
     <div className="space-y-5">
       {/* Section Header (Left Sidebar is the single primary navigation) */}
       <div>
-        <h1 className="text-xl font-bold tracking-tight text-slate-100">
+        <h1 className="text-xl font-bold tracking-tight text-slate-900">
           SaaS Platform Administration
         </h1>
-        <p className="text-xs text-slate-400">
+        <p className="text-xs text-slate-500">
           Global tenancy, user governance, privilege controls &amp; verifiable telemetry — customer financial ledgers excluded.
         </p>
       </div>
 
       {schemaPending && (
-        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200">
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-violet-700">
           Platform Super Admin schema awaits migration{" "}
           <code>20261128000016_platform_super_admin.sql</code>.
         </div>
       )}
 
       {errorMessage && (
-        <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
+        <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-700">
           {errorMessage}
         </div>
       )}
@@ -610,8 +688,8 @@ export function SuperAdminDashboard({
           className={cn(
             "flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs",
             banner.type === "success"
-              ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-200"
-              : "border-rose-500/40 bg-rose-500/10 text-rose-200",
+              ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700"
+              : "border-rose-500/40 bg-rose-500/10 text-rose-700",
           )}
         >
           {banner.type === "success" ? (
@@ -644,7 +722,7 @@ export function SuperAdminDashboard({
               }
             />
             <PlatformStatCard
-              icon={<Building2 className="h-4 w-4 text-amber-300" />}
+              icon={<Building2 className="h-4 w-4 text-violet-700" />}
               label="Total Workspaces"
               value={sectionErrors?.metrics ? null : metrics.totalWorkspaces}
               sub={
@@ -654,7 +732,7 @@ export function SuperAdminDashboard({
               }
             />
             <PlatformStatCard
-              icon={<UserCheck className="h-4 w-4 text-emerald-300" />}
+              icon={<UserCheck className="h-4 w-4 text-emerald-700" />}
               label="Active Memberships"
               value={sectionErrors?.metrics ? null : metrics.totalMemberships}
               sub={
@@ -691,19 +769,19 @@ export function SuperAdminDashboard({
           </div>
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <Card className="border-slate-800 bg-[#141923] text-slate-100">
-              <CardHeader className="flex flex-row items-center justify-between border-b border-slate-800 pb-3">
+            <Card className="border-slate-200 bg-white text-slate-900 shadow-xs">
+              <CardHeader className="flex flex-row items-center justify-between border-b border-slate-200 pb-3">
                 <div>
-                  <CardTitle className="text-sm text-slate-100">
+                  <CardTitle className="text-sm text-slate-900">
                     Recent Platform Audit Activity
                   </CardTitle>
-                  <CardDescription className="text-slate-400">
+                  <CardDescription className="text-slate-500">
                     Latest privileged operator actions across tenants &amp; admins
                   </CardDescription>
                 </div>
                 <Link
                   href="/super-admin?tab=audit"
-                  className="text-xs font-medium text-amber-300 hover:underline"
+                  className="text-xs font-medium text-violet-700 hover:underline"
                 >
                   View All
                 </Link>
@@ -718,26 +796,26 @@ export function SuperAdminDashboard({
                     }
                   />
                 ) : initialData.auditLogs.length === 0 ? (
-                  <p className="py-6 text-center text-xs text-slate-400">
+                  <p className="py-6 text-center text-xs text-slate-500">
                     No platform admin events recorded yet.
                   </p>
                 ) : (
                   initialData.auditLogs.slice(0, 6).map((log) => (
                     <div
                       key={log.id}
-                      className="flex items-start justify-between gap-2 rounded-xl border border-slate-800/80 bg-slate-900/60 p-2.5 text-xs"
+                      className="flex items-start justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 text-xs"
                     >
                       <div className="min-w-0">
-                        <div className="font-semibold text-slate-200 truncate">
+                        <div className="font-semibold text-slate-700 truncate">
                           {PLATFORM_AUDIT_ACTION_LABELS[log.action] ?? log.action}{" "}
-                          · <span className="text-amber-300">{log.targetLabel}</span>
+                          · <span className="text-violet-700">{log.targetLabel}</span>
                         </div>
-                        <div className="mt-0.5 text-[11px] text-slate-400 truncate">
+                        <div className="mt-0.5 text-[11px] text-slate-500 truncate">
                           By {log.actorName}
                           {log.reason ? ` — "${log.reason}"` : ""}
                         </div>
                       </div>
-                      <span className="shrink-0 text-[10px] text-slate-400">
+                      <span className="shrink-0 text-[10px] text-slate-500">
                         {formatIstDateTime(log.createdAt)}
                       </span>
                     </div>
@@ -746,19 +824,19 @@ export function SuperAdminDashboard({
               </CardContent>
             </Card>
 
-            <Card className="border-slate-800 bg-[#141923] text-slate-100">
-              <CardHeader className="flex flex-row items-center justify-between border-b border-slate-800 pb-3">
+            <Card className="border-slate-200 bg-white text-slate-900 shadow-xs">
+              <CardHeader className="flex flex-row items-center justify-between border-b border-slate-200 pb-3">
                 <div>
-                  <CardTitle className="text-sm text-slate-100">
+                  <CardTitle className="text-sm text-slate-900">
                     System Health Summary
                   </CardTitle>
-                  <CardDescription className="text-slate-400">
+                  <CardDescription className="text-slate-500">
                     Real infrastructure &amp; background worker telemetry
                   </CardDescription>
                 </div>
                 <Link
                   href="/super-admin?tab=health"
-                  className="text-xs font-medium text-amber-300 hover:underline"
+                  className="text-xs font-medium text-violet-700 hover:underline"
                 >
                   Inspect Diagnostics
                 </Link>
@@ -807,17 +885,92 @@ export function SuperAdminDashboard({
               </CardContent>
             </Card>
           </div>
+
+          {/* Recent Workspace Registrations */}
+          <Card className="border-slate-200 bg-white text-slate-900 shadow-xs">
+            <CardHeader className="flex flex-row items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <CardTitle className="text-sm text-slate-900">
+                  Recent Workspace Registrations
+                </CardTitle>
+                <CardDescription className="text-slate-500">
+                  Latest customer tenants — click Manage to open a workspace in Business OS
+                </CardDescription>
+              </div>
+              <Link
+                href="/super-admin?tab=workspaces"
+                className="text-xs font-semibold text-violet-700 hover:underline"
+              >
+                View All
+              </Link>
+            </CardHeader>
+            <CardContent className="pt-3">
+              {wsLoadError ? (
+                <SectionErrorBanner
+                  message={`Recent workspaces unavailable: ${wsLoadError}`}
+                  retrying={wsLoading}
+                  onRetry={() =>
+                    void fetchWorkspacesPage(1, wsSearch, wsStatusFilter, wsTypeFilter)
+                  }
+                />
+              ) : initialData.workspacesPage.items.length === 0 ? (
+                <p className="py-6 text-center text-xs text-slate-500">
+                  No customer workspaces registered yet.
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 lg:grid-cols-3">
+                  {initialData.workspacesPage.items.slice(0, 6).map((ws) => (
+                    <div
+                      key={`recent-ws-${ws.id}`}
+                      className="flex items-center justify-between gap-2.5 rounded-xl border border-slate-200 bg-slate-50/60 p-3"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-violet-100 text-xs font-bold text-violet-700">
+                          {ws.name.trim().slice(0, 2).toUpperCase()}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-semibold text-slate-900">
+                            {ws.name}
+                          </div>
+                          <div className="truncate text-[11px] text-slate-500">
+                            {ws.ownerName} · {ws.memberCount} member
+                            {ws.memberCount === 1 ? "" : "s"}
+                          </div>
+                        </div>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={managingWorkspaceId === ws.id}
+                        onClick={() => void handleManageWorkspace(ws)}
+                        className="h-7 shrink-0 bg-violet-600 px-2.5 text-[11px] text-white hover:bg-violet-700"
+                      >
+                        {managingWorkspaceId === ws.id ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <>
+                            Manage
+                            <ArrowRight className="h-3 w-3" />
+                          </>
+                        )}
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
         </div>
       )}
 
       {/* ================= WORKSPACES ================= */}
       {activeTab === "workspaces" && (
-        <Card className="border-slate-800 bg-[#141923] text-slate-100">
-          <CardHeader className="border-b border-slate-800">
-            <CardTitle className="text-base text-slate-100">
+        <Card className="border-slate-200 bg-white text-slate-900 shadow-xs">
+          <CardHeader className="border-b border-slate-200">
+            <CardTitle className="text-base text-slate-900">
               Platform Workspace Directory ({wsPageData.totalCount})
             </CardTitle>
-            <CardDescription className="text-slate-400">
+            <CardDescription className="text-slate-500">
               Workspace metadata, active document storage usage &amp; operational suspension controls. Financial records remain private to tenants.
             </CardDescription>
           </CardHeader>
@@ -830,12 +983,12 @@ export function SuperAdminDashboard({
               className="flex flex-col gap-2 sm:flex-row sm:items-center"
             >
               <div className="relative flex-1">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
                 <Input
                   value={wsSearch}
                   onChange={(e) => setWsSearch(e.target.value)}
                   placeholder="Search workspace name, owner email, or UUID..."
-                  className="border-slate-700 bg-slate-900 pl-8 text-slate-100 placeholder:text-slate-500"
+                  className="border-slate-200 bg-white pl-8 text-slate-900 placeholder:text-slate-500"
                 />
               </div>
               <select
@@ -845,7 +998,7 @@ export function SuperAdminDashboard({
                   setWsStatusFilter(next);
                   void fetchWorkspacesPage(1, wsSearch, next, wsTypeFilter);
                 }}
-                className="h-9 rounded-lg border border-slate-700 bg-slate-900 px-3 text-xs text-slate-100"
+                className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900"
               >
                 <option value="all">All Statuses</option>
                 <option value="active">Active</option>
@@ -858,7 +1011,7 @@ export function SuperAdminDashboard({
                   setWsTypeFilter(next);
                   void fetchWorkspacesPage(1, wsSearch, wsStatusFilter, next);
                 }}
-                className="h-9 rounded-lg border border-slate-700 bg-slate-900 px-3 text-xs text-slate-100"
+                className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900"
               >
                 <option value="all">All Types</option>
                 <option value="company">Company</option>
@@ -869,7 +1022,7 @@ export function SuperAdminDashboard({
                 size="sm"
                 variant="outline"
                 disabled={wsLoading}
-                className="border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
+                className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
               >
                 {wsLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Search"}
               </Button>
@@ -891,11 +1044,11 @@ export function SuperAdminDashboard({
             )}
 
             {wsLoading && filteredWorkspaces.length === 0 ? (
-              <p className="py-10 text-center text-xs text-slate-400">
+              <p className="py-10 text-center text-xs text-slate-500">
                 Loading workspaces...
               </p>
             ) : !wsLoadError && filteredWorkspaces.length === 0 ? (
-              <p className="py-10 text-center text-xs text-slate-400">
+              <p className="py-10 text-center text-xs text-slate-500">
                 No workspaces match current filters.
               </p>
             ) : (
@@ -903,16 +1056,16 @@ export function SuperAdminDashboard({
                 {filteredWorkspaces.map((ws) => (
                   <div
                     key={ws.id}
-                    className="flex flex-col gap-3 rounded-xl border border-slate-800 bg-slate-900/70 p-3.5 sm:flex-row sm:items-center sm:justify-between"
+                    className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 sm:flex-row sm:items-center sm:justify-between"
                   >
                     <div className="space-y-1 min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-semibold text-slate-100">
+                        <span className="text-sm font-semibold text-slate-900">
                           {ws.name}
                         </span>
                         <Badge
                           variant={ws.type === "personal" ? "info" : "outline"}
-                          className="border-slate-700 text-slate-200"
+                          className="border-slate-200 text-slate-700"
                         >
                           {ws.type}
                         </Badge>
@@ -924,11 +1077,11 @@ export function SuperAdminDashboard({
                           {ws.status}
                         </Badge>
                       </div>
-                      <div className="text-xs text-slate-400">
-                        Owner: <span className="text-slate-200">{ws.ownerName}</span>{" "}
+                      <div className="text-xs text-slate-500">
+                        Owner: <span className="text-slate-700">{ws.ownerName}</span>{" "}
                         ({ws.ownerEmail}) · {ws.memberCount} active member
                         {ws.memberCount === 1 ? "" : "s"} · Storage:{" "}
-                        <span className="text-slate-200">
+                        <span className="text-slate-700">
                           {ws.storageBytes !== null
                             ? `${formatPlatformStorageBytes(ws.storageBytes)} (${ws.documentCount ?? 0} docs)`
                             : "Unavailable"}
@@ -936,7 +1089,7 @@ export function SuperAdminDashboard({
                         · Created {formatIstDateTime(ws.createdAt)}
                       </div>
                       {ws.status === "suspended" && ws.suspendedReason && (
-                        <div className="text-[11px] text-rose-300">
+                        <div className="text-[11px] text-rose-700">
                           Suspension reason: {ws.suspendedReason}
                         </div>
                       )}
@@ -946,12 +1099,28 @@ export function SuperAdminDashboard({
                       <Button
                         type="button"
                         size="sm"
+                        disabled={managingWorkspaceId === ws.id}
+                        onClick={() => void handleManageWorkspace(ws)}
+                        className="bg-violet-600 text-white hover:bg-violet-700"
+                      >
+                        {managingWorkspaceId === ws.id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <>
+                            Manage
+                            <ArrowRight className="h-3.5 w-3.5" />
+                          </>
+                        )}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
                         variant="outline"
                         onClick={() => {
                           setWsDetailTarget(ws);
                           void fetchWorkspaceMembers(ws.id, 1);
                         }}
-                        className="border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
+                        className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
                       >
                         Metadata &amp; Members
                       </Button>
@@ -966,8 +1135,8 @@ export function SuperAdminDashboard({
                         }}
                         className={
                           ws.status === "suspended"
-                            ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
-                            : "border-rose-500/40 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20"
+                            ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20"
+                            : "border-rose-500/40 bg-rose-500/10 text-rose-700 hover:bg-rose-500/20"
                         }
                       >
                         {ws.status === "suspended"
@@ -996,12 +1165,12 @@ export function SuperAdminDashboard({
 
       {/* ================= USERS ================= */}
       {activeTab === "users" && (
-        <Card className="border-slate-800 bg-[#141923] text-slate-100">
-          <CardHeader className="border-b border-slate-800">
-            <CardTitle className="text-base text-slate-100">
+        <Card className="border-slate-200 bg-white text-slate-900 shadow-xs">
+          <CardHeader className="border-b border-slate-200">
+            <CardTitle className="text-base text-slate-900">
               Platform User Directory ({userPageData.totalCount})
             </CardTitle>
-            <CardDescription className="text-slate-400">
+            <CardDescription className="text-slate-500">
               Registered accounts, workspace memberships &amp; operational account status. Passwords and tokens are never exposed.
             </CardDescription>
           </CardHeader>
@@ -1014,12 +1183,12 @@ export function SuperAdminDashboard({
               className="flex flex-col gap-2 sm:flex-row sm:items-center"
             >
               <div className="relative flex-1">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
                 <Input
                   value={userSearch}
                   onChange={(e) => setUserSearch(e.target.value)}
                   placeholder="Search by user name, email, or UUID..."
-                  className="border-slate-700 bg-slate-900 pl-8 text-slate-100 placeholder:text-slate-500"
+                  className="border-slate-200 bg-white pl-8 text-slate-900 placeholder:text-slate-500"
                 />
               </div>
               <select
@@ -1033,7 +1202,7 @@ export function SuperAdminDashboard({
                   setUserFilter(next);
                   void fetchUsersPage(1, userSearch, next);
                 }}
-                className="h-9 rounded-lg border border-slate-700 bg-slate-900 px-3 text-xs text-slate-100"
+                className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900"
               >
                 <option value="all">All Users</option>
                 <option value="active">Active Only</option>
@@ -1045,7 +1214,7 @@ export function SuperAdminDashboard({
                 size="sm"
                 variant="outline"
                 disabled={userLoading}
-                className="border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
+                className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
               >
                 {userLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Search"}
               </Button>
@@ -1062,11 +1231,11 @@ export function SuperAdminDashboard({
             )}
 
             {userLoading && filteredUsers.length === 0 ? (
-              <p className="py-10 text-center text-xs text-slate-400">
+              <p className="py-10 text-center text-xs text-slate-500">
                 Loading users...
               </p>
             ) : !userLoadError && filteredUsers.length === 0 ? (
-              <p className="py-10 text-center text-xs text-slate-400">
+              <p className="py-10 text-center text-xs text-slate-500">
                 No users match your search.
               </p>
             ) : (
@@ -1076,15 +1245,15 @@ export function SuperAdminDashboard({
                   return (
                     <div
                       key={u.userId}
-                      className="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5 space-y-2"
+                      className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-2"
                     >
                       <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
                         <div className="space-y-1 min-w-0">
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-sm font-semibold text-slate-100">
+                            <span className="text-sm font-semibold text-slate-900">
                               {u.fullName}
                             </span>
-                            <span className="text-xs text-slate-400">
+                            <span className="text-xs text-slate-500">
                               {u.email}
                             </span>
                             <Badge
@@ -1106,18 +1275,18 @@ export function SuperAdminDashboard({
                             {isSelf && (
                               <Badge
                                 variant="outline"
-                                className="border-slate-700 text-slate-300"
+                                className="border-slate-200 text-slate-700"
                               >
                                 Current Session
                               </Badge>
                             )}
                           </div>
-                          <div className="text-[11px] text-slate-400">
+                          <div className="text-[11px] text-slate-500">
                             Joined {formatIstDateTime(u.createdAt)} · Last sign in:{" "}
                             {formatIstDateTime(u.lastSignInAt)}
                           </div>
                           {u.statusReason && (
-                            <div className="text-[11px] text-rose-300">
+                            <div className="text-[11px] text-rose-700">
                               Status note: {u.statusReason}
                             </div>
                           )}
@@ -1129,7 +1298,7 @@ export function SuperAdminDashboard({
                               Self-action protected
                             </span>
                           ) : u.isPlatformAdmin ? (
-                            <span className="text-[11px] text-amber-300/80">
+                            <span className="text-[11px] text-violet-700/80">
                               Revoke admin before suspending
                             </span>
                           ) : (
@@ -1144,8 +1313,8 @@ export function SuperAdminDashboard({
                               }}
                               className={
                                 u.accountStatus === "suspended"
-                                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
-                                  : "border-rose-500/40 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20"
+                                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20"
+                                  : "border-rose-500/40 bg-rose-500/10 text-rose-700 hover:bg-rose-500/20"
                               }
                             >
                               {u.accountStatus === "suspended" ? (
@@ -1165,14 +1334,14 @@ export function SuperAdminDashboard({
                       </div>
 
                       {u.memberships.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5 pt-1 border-t border-slate-800/70">
+                        <div className="flex flex-wrap gap-1.5 pt-1 border-t border-slate-200">
                           {u.memberships.map((m) => (
                             <span
                               key={`${u.userId}-${m.workspaceId}`}
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-950/70 px-2 py-0.5 text-[11px] text-slate-300"
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[11px] text-slate-600"
                             >
                               <span>{m.workspaceName}</span>
-                              <span className="text-amber-300">{m.role}</span>
+                              <span className="text-violet-700">{m.role}</span>
                               {m.workspaceStatus === "suspended" && (
                                 <span className="text-rose-400">
                                   (ws suspended)
@@ -1205,17 +1374,17 @@ export function SuperAdminDashboard({
       {/* ================= ADMINISTRATORS ================= */}
       {activeTab === "admins" && (
         <div className="space-y-4">
-          <Card className="border-slate-800 bg-[#141923] text-slate-100">
-            <CardHeader className="flex flex-col gap-3 border-b border-slate-800 sm:flex-row sm:items-center sm:justify-between">
+          <Card className="border-slate-200 bg-white text-slate-900 shadow-xs">
+            <CardHeader className="flex flex-col gap-3 border-b border-slate-200 sm:flex-row sm:items-center sm:justify-between">
               <div>
-                <CardTitle className="text-base text-slate-100">
+                <CardTitle className="text-base text-slate-900">
                   Platform Super Administrators (
                   {sectionErrors?.admins
                     ? "Unavailable"
                     : `${activeAdminIds.length} Active`}
                   )
                 </CardTitle>
-                <CardDescription className="text-slate-400">
+                <CardDescription className="text-slate-500">
                   Isolated from customer workspace roles. Database triggers prevent self-promotion and block revoking the last active Super Admin.
                 </CardDescription>
               </div>
@@ -1223,7 +1392,7 @@ export function SuperAdminDashboard({
                 type="button"
                 size="sm"
                 onClick={() => setGrantOpen(true)}
-                className="bg-amber-400 text-slate-950 hover:bg-amber-300"
+                className="bg-violet-600 text-white hover:bg-violet-700"
               >
                 <ShieldCheck className="h-3.5 w-3.5" />
                 Grant Super Admin
@@ -1242,14 +1411,14 @@ export function SuperAdminDashboard({
                 return (
                   <div
                     key={adm.userId}
-                    className="flex flex-col gap-2 rounded-xl border border-slate-800 bg-slate-900/70 p-3.5 sm:flex-row sm:items-center sm:justify-between"
+                    className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 sm:flex-row sm:items-center sm:justify-between"
                   >
                     <div className="space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-semibold text-slate-100">
+                        <span className="text-sm font-semibold text-slate-900">
                           {adm.fullName}
                         </span>
-                        <span className="text-xs text-slate-400">
+                        <span className="text-xs text-slate-500">
                           {adm.email}
                         </span>
                         <Badge
@@ -1262,19 +1431,19 @@ export function SuperAdminDashboard({
                         {adm.userId === currentAdminId && (
                           <Badge
                             variant="outline"
-                            className="border-slate-700 text-slate-300"
+                            className="border-slate-200 text-slate-700"
                           >
                             You
                           </Badge>
                         )}
                       </div>
-                      <div className="text-[11px] text-slate-400">
+                      <div className="text-[11px] text-slate-500">
                         Granted by {adm.grantedByName} on{" "}
                         {formatIstDateTime(adm.createdAt)}
                         {adm.grantReason ? ` · "${adm.grantReason}"` : ""}
                       </div>
                       {adm.status === "revoked" && adm.revokedAt && (
-                        <div className="text-[11px] text-rose-300">
+                        <div className="text-[11px] text-rose-700">
                           Revoked {formatIstDateTime(adm.revokedAt)}
                           {adm.revokeReason ? `: "${adm.revokeReason}"` : ""}
                         </div>
@@ -1297,7 +1466,7 @@ export function SuperAdminDashboard({
                           setRevokeReason("");
                           setRevokeConfirmed(false);
                         }}
-                        className="border-rose-500/40 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20 disabled:opacity-40"
+                        className="border-rose-500/40 bg-rose-500/10 text-rose-700 hover:bg-rose-500/20 disabled:opacity-40"
                       >
                         {isLastActive ? "Last Active Protected" : "Revoke Role"}
                       </Button>
@@ -1308,17 +1477,17 @@ export function SuperAdminDashboard({
             </CardContent>
           </Card>
 
-          <Card className="border-slate-800 bg-[#141923] text-slate-100">
-            <CardHeader className="border-b border-slate-800">
-              <CardTitle className="text-sm text-slate-100">
+          <Card className="border-slate-200 bg-white text-slate-900 shadow-xs">
+            <CardHeader className="border-b border-slate-200">
+              <CardTitle className="text-sm text-slate-900">
                 Out-of-Band First-Admin Bootstrap Reference
               </CardTitle>
-              <CardDescription className="text-slate-400">
+              <CardDescription className="text-slate-500">
                 No email or secret is ever hardcoded. The initial Super Admin is provisioned once via Postgres SQL / Service Role RPC when <code>platform_admins</code> is empty:
               </CardDescription>
             </CardHeader>
             <CardContent className="pt-3 text-xs">
-              <pre className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-950 p-3 text-slate-300">
+              <pre className="overflow-x-auto rounded-xl border border-slate-200 bg-slate-950 p-3 text-slate-600">
 {`SELECT public.bootstrap_first_platform_admin(
   '<REGISTERED_AUTH_USER_UUID>'::uuid,
   'Initial platform operator bootstrap'
@@ -1331,13 +1500,13 @@ export function SuperAdminDashboard({
 
       {/* ================= AUDIT TRAIL ================= */}
       {activeTab === "audit" && (
-        <Card className="border-slate-800 bg-[#141923] text-slate-100">
-          <CardHeader className="border-b border-slate-800">
-            <CardTitle className="flex items-center gap-2 text-base text-slate-100">
-              <FileClock className="h-4 w-4 text-amber-300" />
+        <Card className="border-slate-200 bg-white text-slate-900 shadow-xs">
+          <CardHeader className="border-b border-slate-200">
+            <CardTitle className="flex items-center gap-2 text-base text-slate-900">
+              <FileClock className="h-4 w-4 text-violet-700" />
               <span>Immutable Platform Audit Logs ({auditPageData.totalCount})</span>
             </CardTitle>
-            <CardDescription className="text-slate-400">
+            <CardDescription className="text-slate-500">
               Append-only log of workspace suspensions, user actions, and platform privilege updates. Customer financial payloads are omitted.
             </CardDescription>
           </CardHeader>
@@ -1350,12 +1519,12 @@ export function SuperAdminDashboard({
               className="flex flex-col gap-2 sm:flex-row sm:items-center"
             >
               <div className="relative flex-1">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
                 <Input
                   value={auditSearch}
                   onChange={(e) => setAuditSearch(e.target.value)}
                   placeholder="Search actor, action, target, or reason..."
-                  className="border-slate-700 bg-slate-900 pl-8 text-slate-100 placeholder:text-slate-500"
+                  className="border-slate-200 bg-white pl-8 text-slate-900 placeholder:text-slate-500"
                 />
               </div>
               <select
@@ -1365,7 +1534,7 @@ export function SuperAdminDashboard({
                   setAuditTargetFilter(next);
                   void fetchAuditPage(1, auditSearch, next);
                 }}
-                className="h-9 rounded-lg border border-slate-700 bg-slate-900 px-3 text-xs text-slate-100"
+                className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-900"
               >
                 <option value="all">All Targets</option>
                 <option value="workspace">Workspaces</option>
@@ -1377,7 +1546,7 @@ export function SuperAdminDashboard({
                 size="sm"
                 variant="outline"
                 disabled={auditLoading}
-                className="border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
+                className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
               >
                 {auditLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Search"}
               </Button>
@@ -1399,37 +1568,37 @@ export function SuperAdminDashboard({
 
             <div className="space-y-2">
               {auditLoading && filteredAuditLogs.length === 0 ? (
-                <p className="py-10 text-center text-xs text-slate-400">
+                <p className="py-10 text-center text-xs text-slate-500">
                   Loading audit logs...
                 </p>
               ) : !auditLoadError && filteredAuditLogs.length === 0 ? (
-                <p className="py-10 text-center text-xs text-slate-400">
+                <p className="py-10 text-center text-xs text-slate-500">
                   No platform audit events match your filter.
                 </p>
               ) : (
                 filteredAuditLogs.map((log) => (
                   <div
                     key={log.id}
-                    className="rounded-xl border border-slate-800 bg-slate-900/70 p-3 text-xs space-y-1"
+                    className="rounded-xl border border-slate-200 bg-slate-50/60 p-3 text-xs space-y-1"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
                         <Badge
                           variant="outline"
-                          className="border-amber-400/30 bg-amber-400/10 text-amber-200"
+                          className="border-violet-200 bg-violet-50 text-violet-700"
                         >
                           {PLATFORM_AUDIT_ACTION_LABELS[log.action] ?? log.action}
                         </Badge>
-                        <span className="font-semibold text-slate-100">
+                        <span className="font-semibold text-slate-900">
                           {log.targetLabel}
                         </span>
                       </div>
-                      <span className="text-[11px] text-slate-400">
+                      <span className="text-[11px] text-slate-500">
                         {formatIstDateTime(log.createdAt)} IST
                       </span>
                     </div>
-                    <div className="text-[11px] text-slate-400">
-                      Actor: <span className="text-slate-200">{log.actorName}</span> ·
+                    <div className="text-[11px] text-slate-500">
+                      Actor: <span className="text-slate-700">{log.actorName}</span> ·
                       Target type: {log.targetType}
                       {log.reason ? ` · Reason: "${log.reason}"` : ""}
                     </div>
@@ -1462,14 +1631,14 @@ export function SuperAdminDashboard({
               onRetry={() => void refreshHealthNow()}
             />
           )}
-          <Card className="border-slate-800 bg-[#141923] text-slate-100">
-            <CardHeader className="flex flex-row items-center justify-between border-b border-slate-800">
+          <Card className="border-slate-200 bg-white text-slate-900 shadow-xs">
+            <CardHeader className="flex flex-row items-center justify-between border-b border-slate-200">
               <div>
-                <CardTitle className="flex items-center gap-2 text-base text-slate-100">
-                  <Activity className="h-4 w-4 text-emerald-300" />
+                <CardTitle className="flex items-center gap-2 text-base text-slate-900">
+                  <Activity className="h-4 w-4 text-emerald-700" />
                   <span>Verifiable System Health &amp; Telemetry</span>
                 </CardTitle>
-                <CardDescription className="text-slate-400">
+                <CardDescription className="text-slate-500">
                   Last checked: {formatIstDateTime(health.checkedAt)} IST · Unavailable telemetry is reported explicitly rather than estimated.
                 </CardDescription>
               </div>
@@ -1479,7 +1648,7 @@ export function SuperAdminDashboard({
                 variant="outline"
                 disabled={refreshingHealth}
                 onClick={() => void refreshHealthNow()}
-                className="border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
+                className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
               >
                 {refreshingHealth ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1522,7 +1691,7 @@ export function SuperAdminDashboard({
               />
 
               <HealthTile
-                icon={<Server className="h-4 w-4 text-emerald-300" />}
+                icon={<Server className="h-4 w-4 text-emerald-700" />}
                 title="Application & Cron Runtime"
                 status="Online"
                 ok={true}
@@ -1629,7 +1798,7 @@ export function SuperAdminDashboard({
               />
 
               <HealthTile
-                icon={<ShieldAlert className="h-4 w-4 text-amber-300" />}
+                icon={<ShieldAlert className="h-4 w-4 text-violet-700" />}
                 title="Background Queues & Telemetry"
                 status={
                   health.recurringDueBacklog !== null ? "Tracked" : "Unavailable"
@@ -1682,12 +1851,12 @@ export function SuperAdminDashboard({
           }
         }}
       >
-        <DialogContent className="max-w-lg border-slate-800 bg-[#141923] text-slate-100 max-h-[85vh] overflow-y-auto">
+        <DialogContent className="max-w-lg border-slate-200 bg-white text-slate-900 shadow-xs max-h-[85vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle className="text-slate-100">
+            <DialogTitle className="text-slate-900">
               Workspace Metadata &amp; Members
             </DialogTitle>
-            <DialogDescription className="text-slate-400">
+            <DialogDescription className="text-slate-500">
               Structural tenancy record, active document storage &amp; member directory — private customer documents and transactions are excluded.
             </DialogDescription>
           </DialogHeader>
@@ -1736,50 +1905,72 @@ export function SuperAdminDashboard({
                 )}
               </div>
 
-              <div className="border-t border-slate-800 pt-3 space-y-2">
+              <div className="border-t border-slate-200 pt-3 space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="font-semibold text-slate-200">
+                  <span className="font-semibold text-slate-700">
                     Workspace Members ({wsMembersPage.totalCount})
                   </span>
                   {wsMembersLoading && (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-400" />
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-500" />
                   )}
                 </div>
 
+                {wsResendFeedback && (
+                  <div
+                    role="status"
+                    className={`rounded-lg border px-3 py-2 text-xs ${
+                      wsResendFeedback.type === "success"
+                        ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+                        : "border-rose-200 bg-rose-50 text-rose-900"
+                    }`}
+                  >
+                    {wsResendFeedback.message}
+                  </div>
+                )}
+
                 {wsMembersError ? (
-                  <p className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-2.5 text-rose-200">
+                  <p className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-2.5 text-rose-700">
                     {wsMembersError}
                   </p>
                 ) : wsMembersLoading && wsMembersPage.items.length === 0 ? (
-                  <p className="py-4 text-center text-slate-400">
+                  <p className="py-4 text-center text-slate-500">
                     Loading workspace members...
                   </p>
                 ) : wsMembersPage.items.length === 0 ? (
-                  <p className="py-4 text-center text-slate-400">
+                  <p className="py-4 text-center text-slate-500">
                     No members found in this workspace.
                   </p>
                 ) : (
                   <div className="space-y-1.5">
-                    {wsMembersPage.items.map((m) => (
+                    {wsMembersPage.items.map((m) => {
+                      const latestDelivery = m.email
+                        ? wsInviteDeliveries[m.email.toLowerCase()]
+                        : undefined;
+                      return (
                       <div
                         key={m.id}
-                        className="flex flex-col gap-1 rounded-lg border border-slate-800 bg-slate-900/70 p-2.5 sm:flex-row sm:items-center sm:justify-between"
+                        className="flex flex-col gap-1 rounded-lg border border-slate-200 bg-slate-50/60 p-2.5 sm:flex-row sm:items-center sm:justify-between"
                       >
                         <div className="min-w-0">
-                          <div className="font-medium text-slate-100 truncate">
+                          <div className="font-medium text-slate-900 truncate">
                             {m.fullName}{" "}
-                            <span className="text-slate-400 font-normal">
+                            <span className="text-slate-500 font-normal">
                               ({m.email || "No email"})
                             </span>
                           </div>
-                          <div className="text-[11px] text-slate-400">
+                          <div className="text-[11px] text-slate-500">
                             Joined {formatIstDateTime(m.joinedAt)}
                           </div>
+                          {m.memberStatus === "invited" && latestDelivery?.deliveryStatus === "unknown" && (
+                            <div className="text-[11px] font-medium text-amber-700">
+                              Previous provider outcome could not be determined. Retry explicitly.
+                            </div>
+                          )}
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                           <Badge
                             variant="outline"
-                            className="border-amber-400/30 bg-amber-400/10 text-amber-200"
+                            className="border-violet-200 bg-violet-50 text-violet-700"
                           >
                             {m.role}
                           </Badge>
@@ -1792,6 +1983,37 @@ export function SuperAdminDashboard({
                           >
                             {m.memberStatus}
                           </Badge>
+                          {m.memberStatus === "invited" && latestDelivery && (
+                            <Badge
+                              variant={
+                                latestDelivery.deliveryStatus === "sent"
+                                  ? "positive"
+                                  : latestDelivery.deliveryStatus === "failed"
+                                    ? "negative"
+                                    : "warning"
+                              }
+                            >
+                              delivery: {latestDelivery.deliveryStatus}
+                            </Badge>
+                          )}
+                          {m.memberStatus === "invited" && m.email && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={resendingInviteEmail === m.email}
+                              onClick={() =>
+                                void handleResendInvitation(
+                                  wsDetailTarget.id,
+                                  m.email,
+                                )
+                              }
+                            >
+                              {resendingInviteEmail === m.email
+                                ? "Resending..."
+                                : "Resend Invitation"}
+                            </Button>
+                          )}
                           {m.accountStatus === "suspended" && (
                             <Badge variant="negative">account suspended</Badge>
                           )}
@@ -1800,7 +2022,8 @@ export function SuperAdminDashboard({
                           )}
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
 
@@ -1825,14 +2048,14 @@ export function SuperAdminDashboard({
         open={Boolean(wsActionTarget)}
         onOpenChange={(o) => !o && setWsActionTarget(null)}
       >
-        <DialogContent className="max-w-md border-slate-800 bg-[#141923] text-slate-100">
+        <DialogContent className="max-w-md border-slate-200 bg-white text-slate-900 shadow-xs">
           <DialogHeader>
-            <DialogTitle className="text-slate-100">
+            <DialogTitle className="text-slate-900">
               {wsActionTarget?.status === "suspended"
                 ? `Reactivate "${wsActionTarget?.name}"`
                 : `Suspend "${wsActionTarget?.name}"`}
             </DialogTitle>
-            <DialogDescription className="text-slate-400">
+            <DialogDescription className="text-slate-500">
               {wsActionTarget?.status === "suspended"
                 ? "Restore workspace access and mutations for existing members."
                 : "Suspending preserves 100% of workspace records safely while blocking tenant access/mutations."}
@@ -1842,7 +2065,7 @@ export function SuperAdminDashboard({
             <div>
               <label
                 htmlFor="ws-status-reason"
-                className="mb-1 block text-xs font-medium text-slate-200"
+                className="mb-1 block text-xs font-medium text-slate-700"
               >
                 Mandatory Administrative Reason
               </label>
@@ -1853,10 +2076,10 @@ export function SuperAdminDashboard({
                 value={wsReason}
                 onChange={(e) => setWsReason(e.target.value)}
                 placeholder="Billing hold, abuse check, or tenant request..."
-                className="border-slate-700 bg-slate-900 text-slate-100"
+                className="border-slate-200 bg-white text-slate-900"
               />
             </div>
-            <label className="flex items-start gap-2 text-xs text-slate-300 cursor-pointer">
+            <label className="flex items-start gap-2 text-xs text-slate-600 cursor-pointer">
               <input
                 type="checkbox"
                 checked={wsConfirmed}
@@ -1872,14 +2095,14 @@ export function SuperAdminDashboard({
                 type="button"
                 variant="outline"
                 onClick={() => setWsActionTarget(null)}
-                className="border-slate-700 bg-slate-800 text-slate-200"
+                className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
               >
                 Cancel
               </Button>
               <Button
                 type="submit"
                 disabled={!wsConfirmed || wsReason.trim().length < 3 || wsBusy}
-                className="bg-amber-400 text-slate-950 hover:bg-amber-300"
+                className="bg-violet-600 text-white hover:bg-violet-700"
               >
                 {wsBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 Confirm
@@ -1894,14 +2117,14 @@ export function SuperAdminDashboard({
         open={Boolean(userActionTarget)}
         onOpenChange={(o) => !o && setUserActionTarget(null)}
       >
-        <DialogContent className="max-w-md border-slate-800 bg-[#141923] text-slate-100">
+        <DialogContent className="max-w-md border-slate-200 bg-white text-slate-900 shadow-xs">
           <DialogHeader>
-            <DialogTitle className="text-slate-100">
+            <DialogTitle className="text-slate-900">
               {userActionTarget?.accountStatus === "suspended"
                 ? `Reactivate ${userActionTarget?.email}`
                 : `Suspend ${userActionTarget?.email}`}
             </DialogTitle>
-            <DialogDescription className="text-slate-400">
+            <DialogDescription className="text-slate-500">
               {userActionTarget?.accountStatus === "suspended"
                 ? "Re-enable sign-in and workspace session access for this account."
                 : "Blocks app session access without deleting user or workspace history."}
@@ -1911,7 +2134,7 @@ export function SuperAdminDashboard({
             <div>
               <label
                 htmlFor="user-status-reason"
-                className="mb-1 block text-xs font-medium text-slate-200"
+                className="mb-1 block text-xs font-medium text-slate-700"
               >
                 Mandatory Reason
               </label>
@@ -1922,10 +2145,10 @@ export function SuperAdminDashboard({
                 value={userReason}
                 onChange={(e) => setUserReason(e.target.value)}
                 placeholder="Account compromise, offboarding, or verification hold..."
-                className="border-slate-700 bg-slate-900 text-slate-100"
+                className="border-slate-200 bg-white text-slate-900"
               />
             </div>
-            <label className="flex items-start gap-2 text-xs text-slate-300 cursor-pointer">
+            <label className="flex items-start gap-2 text-xs text-slate-600 cursor-pointer">
               <input
                 type="checkbox"
                 checked={userConfirmed}
@@ -1941,7 +2164,7 @@ export function SuperAdminDashboard({
                 type="button"
                 variant="outline"
                 onClick={() => setUserActionTarget(null)}
-                className="border-slate-700 bg-slate-800 text-slate-200"
+                className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
               >
                 Cancel
               </Button>
@@ -1950,7 +2173,7 @@ export function SuperAdminDashboard({
                 disabled={
                   !userConfirmed || userReason.trim().length < 3 || userBusy
                 }
-                className="bg-amber-400 text-slate-950 hover:bg-amber-300"
+                className="bg-violet-600 text-white hover:bg-violet-700"
               >
                 {userBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 Confirm
@@ -1962,12 +2185,12 @@ export function SuperAdminDashboard({
 
       {/* Grant Super Admin Dialog */}
       <Dialog open={grantOpen} onOpenChange={setGrantOpen}>
-        <DialogContent className="max-w-md border-slate-800 bg-[#141923] text-slate-100">
+        <DialogContent className="max-w-md border-slate-200 bg-white text-slate-900 shadow-xs">
           <DialogHeader>
-            <DialogTitle className="text-slate-100">
+            <DialogTitle className="text-slate-900">
               Grant Platform Super Admin
             </DialogTitle>
-            <DialogDescription className="text-slate-400">
+            <DialogDescription className="text-slate-500">
               User must already hold an active registered account in Auth.
             </DialogDescription>
           </DialogHeader>
@@ -1975,7 +2198,7 @@ export function SuperAdminDashboard({
             <div>
               <label
                 htmlFor="grant-admin-email"
-                className="mb-1 block text-xs font-medium text-slate-200"
+                className="mb-1 block text-xs font-medium text-slate-700"
               >
                 Registered User Email
               </label>
@@ -1986,13 +2209,13 @@ export function SuperAdminDashboard({
                 value={grantEmail}
                 onChange={(e) => setGrantEmail(e.target.value)}
                 placeholder="operator@company.com"
-                className="border-slate-700 bg-slate-900 text-slate-100"
+                className="border-slate-200 bg-white text-slate-900"
               />
             </div>
             <div>
               <label
                 htmlFor="grant-admin-reason"
-                className="mb-1 block text-xs font-medium text-slate-200"
+                className="mb-1 block text-xs font-medium text-slate-700"
               >
                 Justification Reason
               </label>
@@ -2003,7 +2226,7 @@ export function SuperAdminDashboard({
                 value={grantReason}
                 onChange={(e) => setGrantReason(e.target.value)}
                 placeholder="Primary backup SaaS operator..."
-                className="border-slate-700 bg-slate-900 text-slate-100"
+                className="border-slate-200 bg-white text-slate-900"
               />
             </div>
             <div className="flex justify-end gap-2 pt-2">
@@ -2011,14 +2234,14 @@ export function SuperAdminDashboard({
                 type="button"
                 variant="outline"
                 onClick={() => setGrantOpen(false)}
-                className="border-slate-700 bg-slate-800 text-slate-200"
+                className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
               >
                 Cancel
               </Button>
               <Button
                 type="submit"
                 disabled={grantBusy || grantReason.trim().length < 3}
-                className="bg-amber-400 text-slate-950 hover:bg-amber-300"
+                className="bg-violet-600 text-white hover:bg-violet-700"
               >
                 {grantBusy && (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -2035,12 +2258,12 @@ export function SuperAdminDashboard({
         open={Boolean(revokeTarget)}
         onOpenChange={(o) => !o && setRevokeTarget(null)}
       >
-        <DialogContent className="max-w-md border-slate-800 bg-[#141923] text-slate-100">
+        <DialogContent className="max-w-md border-slate-200 bg-white text-slate-900 shadow-xs">
           <DialogHeader>
-            <DialogTitle className="text-slate-100">
+            <DialogTitle className="text-slate-900">
               Revoke Platform Admin: {revokeTarget?.email}
             </DialogTitle>
-            <DialogDescription className="text-slate-400">
+            <DialogDescription className="text-slate-500">
               Removes platform-wide SaaS access while keeping workspace ownership intact.
             </DialogDescription>
           </DialogHeader>
@@ -2048,7 +2271,7 @@ export function SuperAdminDashboard({
             <div>
               <label
                 htmlFor="revoke-admin-reason"
-                className="mb-1 block text-xs font-medium text-slate-200"
+                className="mb-1 block text-xs font-medium text-slate-700"
               >
                 Revocation Reason
               </label>
@@ -2059,10 +2282,10 @@ export function SuperAdminDashboard({
                 value={revokeReason}
                 onChange={(e) => setRevokeReason(e.target.value)}
                 placeholder="Role rotation / offboarding..."
-                className="border-slate-700 bg-slate-900 text-slate-100"
+                className="border-slate-200 bg-white text-slate-900"
               />
             </div>
-            <label className="flex items-start gap-2 text-xs text-slate-300 cursor-pointer">
+            <label className="flex items-start gap-2 text-xs text-slate-600 cursor-pointer">
               <input
                 type="checkbox"
                 checked={revokeConfirmed}
@@ -2076,7 +2299,7 @@ export function SuperAdminDashboard({
                 type="button"
                 variant="outline"
                 onClick={() => setRevokeTarget(null)}
-                className="border-slate-700 bg-slate-800 text-slate-200"
+                className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
               >
                 Cancel
               </Button>
@@ -2110,9 +2333,9 @@ function SectionErrorBanner({
   onRetry: () => void;
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-700">
       <div className="flex items-center gap-2 min-w-0">
-        <AlertTriangle className="h-4 w-4 shrink-0 text-rose-300" />
+        <AlertTriangle className="h-4 w-4 shrink-0 text-rose-700" />
         <span className="break-words">{message}</span>
       </div>
       <Button
@@ -2121,7 +2344,7 @@ function SectionErrorBanner({
         variant="outline"
         disabled={retrying}
         onClick={onRetry}
-        className="h-7 shrink-0 border-rose-400/40 bg-rose-500/15 px-2.5 text-[11px] text-rose-100 hover:bg-rose-500/25"
+        className="h-7 shrink-0 border-rose-400/40 bg-rose-500/15 px-2.5 text-[11px] text-rose-800 hover:bg-rose-500/25"
       >
         {retrying ? <Loader2 className="h-3 w-3 animate-spin" /> : "Retry"}
       </Button>
@@ -2141,22 +2364,22 @@ function PlatformStatCard({
   sub: string;
 }) {
   return (
-    <Card className="border-slate-800 bg-[#141923] text-slate-100">
+    <Card className="border-slate-200 bg-white text-slate-900 shadow-xs">
       <CardContent className="p-4 space-y-1.5">
-        <div className="flex items-center justify-between text-xs text-slate-400">
+        <div className="flex items-center justify-between text-xs text-slate-500">
           <span>{label}</span>
           {icon}
         </div>
-        <div className="text-2xl font-bold tabular-nums text-slate-100">
+        <div className="text-2xl font-bold tabular-nums text-slate-900">
           {value === null ? (
-            <span className="text-base font-semibold text-rose-300">
+            <span className="text-base font-semibold text-rose-700">
               Unavailable
             </span>
           ) : (
             value.toLocaleString("en-IN")
           )}
         </div>
-        <div className="text-[11px] text-slate-400 truncate">{sub}</div>
+        <div className="text-[11px] text-slate-500 truncate">{sub}</div>
       </CardContent>
     </Card>
   );
@@ -2174,11 +2397,11 @@ function TrendBarCard({
   const maxVal = Math.max(1, ...points.map((p) => p.count));
   const total = points.reduce((acc, p) => acc + p.count, 0);
   return (
-    <Card className="border-slate-800 bg-[#141923] text-slate-100">
+    <Card className="border-slate-200 bg-white text-slate-900 shadow-xs">
       <CardHeader className="pb-2">
         <div className="flex items-center justify-between">
-          <CardTitle className="text-sm text-slate-100">{title}</CardTitle>
-          <span className="text-xs font-semibold tabular-nums text-slate-300">
+          <CardTitle className="text-sm text-slate-900">{title}</CardTitle>
+          <span className="text-xs font-semibold tabular-nums text-slate-600">
             {total} total
           </span>
         </div>
@@ -2198,7 +2421,7 @@ function TrendBarCard({
                   className="flex flex-1 flex-col items-center gap-1"
                   title={`${pt.day}: ${pt.count}`}
                 >
-                  <span className="text-[10px] tabular-nums text-slate-400">
+                  <span className="text-[10px] tabular-nums text-slate-500">
                     {pt.count > 0 ? pt.count : ""}
                   </span>
                   <div className="w-full flex items-end h-16">
@@ -2233,12 +2456,12 @@ function HealthSummaryLine({
   detail: string;
 }) {
   return (
-    <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/60 px-3 py-2">
-      <span className="text-slate-300 font-medium">{label}</span>
+    <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/60 px-3 py-2">
+      <span className="text-slate-600 font-medium">{label}</span>
       <span
         className={cn(
           "text-right text-[11px]",
-          ok ? "text-emerald-300" : "text-amber-300",
+          ok ? "text-emerald-700" : "text-violet-700",
         )}
       >
         {detail}
@@ -2261,9 +2484,9 @@ function HealthTile({
   rows: { label: string; value: string }[];
 }) {
   return (
-    <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5 space-y-2.5">
+    <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-2.5">
       <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+        <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
           {icon}
           <span>{title}</span>
         </div>
@@ -2273,10 +2496,10 @@ function HealthTile({
         {rows.map((r) => (
           <div
             key={r.label}
-            className="flex items-center justify-between gap-2 border-b border-slate-800/60 pb-1 last:border-b-0 last:pb-0"
+            className="flex items-center justify-between gap-2 border-b border-slate-100 pb-1 last:border-b-0 last:pb-0"
           >
-            <span className="text-slate-400">{r.label}</span>
-            <span className="font-mono text-[11px] text-slate-200 text-right">
+            <span className="text-slate-500">{r.label}</span>
+            <span className="font-mono text-[11px] text-slate-700 text-right">
               {r.value}
             </span>
           </div>
@@ -2296,11 +2519,11 @@ function MetaRow({
   mono?: boolean;
 }) {
   return (
-    <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-1.5 last:border-b-0">
-      <span className="text-slate-400 shrink-0">{label}</span>
+    <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-1.5 last:border-b-0">
+      <span className="text-slate-500 shrink-0">{label}</span>
       <span
         className={cn(
-          "text-right text-slate-200 break-all",
+          "text-right text-slate-700 break-all",
           mono && "font-mono text-[11px]",
         )}
       >
@@ -2331,7 +2554,7 @@ function PaginationBar({
   }
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-3 text-xs text-slate-400">
+    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3 text-xs text-slate-500">
       <span>
         Page {page} of {totalPages} ({totalCount} total)
       </span>
@@ -2342,7 +2565,7 @@ function PaginationBar({
           variant="outline"
           disabled={loading || page <= 1}
           onClick={() => onPageChange(page - 1)}
-          className="border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
+          className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
         >
           Previous
         </Button>
@@ -2352,7 +2575,7 @@ function PaginationBar({
           variant="outline"
           disabled={loading || !hasMore}
           onClick={() => onPageChange(page + 1)}
-          className="border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
+          className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
         >
           Next
         </Button>

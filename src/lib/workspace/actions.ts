@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { checkWritableSupportContext } from "@/lib/auth/session";
 import { createSupabaseActionClient } from "@/lib/supabase/action";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import type { WorkspaceRow } from "@/lib/supabase/types";
@@ -57,6 +58,11 @@ export async function createCompanyWorkspaceAction(
       status: "error",
       message: "You must be signed in to create a company workspace.",
     };
+  }
+
+  const supportCheck = await checkWritableSupportContext(supabase, user.id);
+  if (!supportCheck.allowed) {
+    return { status: "error", message: supportCheck.reason };
   }
 
   // Trigger on_workspace_created automatically creates owner membership,
@@ -130,6 +136,11 @@ export async function updateCompanyWorkspaceAction(
       status: "error",
       message: "Authentication required.",
     };
+  }
+
+  const supportCheck = await checkWritableSupportContext(supabase, user.id);
+  if (!supportCheck.allowed) {
+    return { status: "error", message: supportCheck.reason };
   }
 
   // Server-side ownership verification in addition to PostgreSQL RLS
@@ -214,6 +225,11 @@ export async function updateProfileAction(
       status: "error",
       message: "Authentication required.",
     };
+  }
+
+  const supportCheck = await checkWritableSupportContext(supabase, user.id);
+  if (!supportCheck.allowed) {
+    return { status: "error", message: supportCheck.reason };
   }
 
   const { error } = await supabase

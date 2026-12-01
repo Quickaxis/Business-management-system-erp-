@@ -4,9 +4,12 @@ import { connection } from "next/server";
 import { InlineRoutePendingState } from "@/components/feedback/status-states";
 import { AppShell } from "@/components/layout/app-shell";
 import { WorkspaceProvider } from "@/context/workspace-context";
+import { listMyPendingInvitations } from "@/lib/actions/invitation-actions";
 import { requireAuthenticatedAppContext } from "@/lib/auth/session";
 import { isCurrentUserPlatformSuperAdmin } from "@/lib/auth/super-admin";
+import { queryPlatformWorkspacesPage } from "@/lib/data/super-admin-queries";
 import { isStorageConfigured } from "@/lib/storage/service";
+import type { Workspace } from "@/types/workspace";
 
 async function AuthenticatedAppShell({
   children,
@@ -15,21 +18,66 @@ async function AuthenticatedAppShell({
 }) {
   // Defer request-time auth & Supabase SDK calls out of Next.js 16 static prerendering
   await connection();
-  const [{ user, workspaces, activeWorkspaceId }, isSuperAdmin] =
-    await Promise.all([
-      requireAuthenticatedAppContext(),
-      isCurrentUserPlatformSuperAdmin(),
-    ]);
+  const [
+    {
+      user,
+      workspaces,
+      activeWorkspaceId,
+      activeWorkspace,
+      isSupportMode,
+      supportModeReadOnly,
+    },
+    isSuperAdmin,
+    pendingInvitationsRes,
+  ] = await Promise.all([
+    requireAuthenticatedAppContext(),
+    isCurrentUserPlatformSuperAdmin(),
+    listMyPendingInvitations(),
+  ]);
+
+  let platformWorkspaces: Workspace[] = [];
+  if (isSuperAdmin) {
+    const wsRes = await queryPlatformWorkspacesPage({
+      page: 1,
+      pageSize: 100,
+      status: "all",
+      type: "all",
+    });
+    platformWorkspaces = wsRes.pageData.items.map((w) => ({
+      id: w.id,
+      name: w.name,
+      shortLabel: w.name,
+      kind: w.type === "personal" ? "personal" : "company",
+      businessType: w.businessType,
+      industryOrSubtitle: w.ownerEmail || w.ownerName,
+      accentHex: w.type === "personal" ? "#1d4ed8" : "#6d28d9",
+      currency: "INR",
+      status: w.status,
+      ownerUserId: w.ownerUserId,
+      createdAt: w.createdAt,
+      updatedAt: w.updatedAt,
+    }));
+  }
+
+  const effectiveWorkspaces =
+    isSupportMode && !workspaces.some((w) => w.id === activeWorkspace.id)
+      ? [...workspaces, activeWorkspace]
+      : workspaces;
 
   return (
     <WorkspaceProvider
       initialUser={user}
-      initialWorkspaces={workspaces}
+      initialWorkspaces={effectiveWorkspaces}
+      initialPlatformWorkspaces={platformWorkspaces}
       initialActiveWorkspaceId={activeWorkspaceId}
       r2Configured={isStorageConfigured()}
       isPlatformSuperAdmin={isSuperAdmin}
+      isSupportMode={isSupportMode}
+      supportModeReadOnly={supportModeReadOnly}
     >
-      <AppShell>{children}</AppShell>
+      <AppShell pendingInvitationsCount={pendingInvitationsRes.invitations.length}>
+        {children}
+      </AppShell>
     </WorkspaceProvider>
   );
 }
