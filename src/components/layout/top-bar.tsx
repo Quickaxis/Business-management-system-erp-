@@ -222,38 +222,60 @@ export function TopBar() {
           <span>Quick Capture</span>
         </Button>
 
-        {/* Notifications Popover */}
-        <DropdownMenu
-          open={menuOpen}
-          onOpenChange={(open) => {
-            setMenuOpen(open);
-            if (open) {
-              void loadNotificationsSummary(true);
-            }
-          }}
+        {/* Mobile Notifications Shortcut (navigates directly to /notifications) */}
+        <Link
+          href="/notifications"
+          aria-label={
+            unreadCount > 0
+              ? `Notifications (${unreadCount} unread)`
+              : "Notifications"
+          }
+          className="relative inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface)] text-[var(--foreground)] transition-colors hover:bg-[var(--surface-subtle)] lg:hidden"
         >
-          <DropdownMenuTrigger asChild>
-            <Button
-              variant="outline"
-              size="icon-sm"
-              className="relative h-9 w-9"
-              aria-label={
-                unreadCount > 0
-                  ? `Notifications (${unreadCount} unread)`
-                  : "Notifications"
+          <Bell
+            className="h-4 w-4 text-[var(--foreground)]"
+            strokeWidth={1.75}
+          />
+          {unreadCount > 0 && (
+            <span className="absolute -top-1 -right-1 flex min-w-[18px] h-[18px] items-center justify-center rounded-full bg-[var(--money-out-accent)] px-1 text-[10px] font-bold text-white shadow-xs">
+              {unreadCount > 99 ? "99+" : unreadCount}
+            </span>
+          )}
+        </Link>
+
+        {/* Desktop Notifications Popover */}
+        <div className="hidden lg:block">
+          <DropdownMenu
+            open={menuOpen}
+            onOpenChange={(open) => {
+              setMenuOpen(open);
+              if (open) {
+                void loadNotificationsSummary(true);
               }
-            >
-              <Bell
-                className="h-4 w-4 text-[var(--foreground)]"
-                strokeWidth={1.75}
-              />
-              {unreadCount > 0 && (
-                <span className="absolute -top-1 -right-1 flex min-w-[18px] h-[18px] items-center justify-center rounded-full bg-[var(--money-out-accent)] px-1 text-[10px] font-bold text-white shadow-xs">
-                  {unreadCount > 99 ? "99+" : unreadCount}
-                </span>
-              )}
-            </Button>
-          </DropdownMenuTrigger>
+            }}
+          >
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="outline"
+                size="icon-sm"
+                className="relative h-9 w-9"
+                aria-label={
+                  unreadCount > 0
+                    ? `Notifications (${unreadCount} unread)`
+                    : "Notifications"
+                }
+              >
+                <Bell
+                  className="h-4 w-4 text-[var(--foreground)]"
+                  strokeWidth={1.75}
+                />
+                {unreadCount > 0 && (
+                  <span className="absolute -top-1 -right-1 flex min-w-[18px] h-[18px] items-center justify-center rounded-full bg-[var(--money-out-accent)] px-1 text-[10px] font-bold text-white shadow-xs">
+                    {unreadCount > 99 ? "99+" : unreadCount}
+                  </span>
+                )}
+              </Button>
+            </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-[330px] max-w-[92vw]">
             <div className="flex items-center justify-between px-2.5 py-2">
               <div className="flex items-center gap-2">
@@ -350,6 +372,7 @@ export function TopBar() {
             </div>
           </DropdownMenuContent>
         </DropdownMenu>
+        </div>
 
         {/* Authenticated Owner Menu */}
         <DropdownMenu>

@@ -52,15 +52,12 @@ export const MOBILE_PRIMARY_NAV: NavItem[] = [
 ];
 
 export const MOBILE_MORE_NAV: NavItem[] = [
-  { id: "companies", label: "Companies", href: "/companies", icon: Building2 },
   { id: "personal", label: "Personal", href: "/personal", icon: User },
   { id: "leads", label: "Leads", href: "/leads", icon: Target },
   { id: "recurring", label: "Recurring", href: "/recurring", icon: Repeat },
   { id: "tasks", label: "Tasks", href: "/tasks", icon: CheckSquare },
   { id: "documents", label: "Documents", href: "/documents", icon: FileText },
   { id: "reports", label: "Reports", href: "/reports", icon: PieChart },
-  { id: "notifications", label: "Notifications", href: "/notifications", icon: Bell },
   { id: "activity", label: "Activity", href: "/activity", icon: History },
   { id: "recycle-bin", label: "Recycle Bin", href: "/recycle-bin", icon: Trash2 },
-  { id: "settings", label: "Settings", href: "/settings", icon: Settings },
 ];

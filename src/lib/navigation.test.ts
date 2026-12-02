@@ -61,17 +61,14 @@ describe("Customer Navigation & Super Admin Separation", () => {
     assert.deepEqual(
       MOBILE_MORE_NAV.map((i) => i.id),
       [
-        "companies",
         "personal",
         "leads",
         "recurring",
         "tasks",
         "documents",
         "reports",
-        "notifications",
         "activity",
         "recycle-bin",
-        "settings",
       ],
     );
   });
