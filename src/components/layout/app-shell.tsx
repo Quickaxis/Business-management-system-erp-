@@ -39,12 +39,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   } = useWorkspace();
 
   const scopeIdsKey = scopedWorkspaceIds.join(",");
+  const prefetchedRef = React.useRef(false);
+  const preloadedScopeRef = React.useRef<string>("");
 
-  // Intelligent idle route preloading: prefetch route JS/shells cleanly without DB spikes,
-  // then politely warm top 2 frequent modules (People, Money) sequentially.
+  // Intelligent idle route preloading: prefetch route JS/shells once per session,
+  // then politely warm top 2 frequent modules (People, Money) once per scope.
   React.useEffect(() => {
     let cancelled = false;
     const ids = scopeIdsKey ? scopeIdsKey.split(",") : [];
+    const warmKey = `${user.id}|${activeWorkspace.id}|${scopeIdsKey}`;
 
     const scheduleIdle = (cb: () => void, timeoutMs: number): (() => void) => {
       if (typeof window !== "undefined" && "requestIdleCallback" in window) {
@@ -62,36 +65,43 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       return () => clearTimeout(id);
     };
 
-    const cancelPrefetch = scheduleIdle(() => {
-      if (cancelled) return;
-      for (const item of DESKTOP_PRIMARY_NAV) {
-        if (item.href !== pathname) {
-          router.prefetch(item.href);
-        }
-      }
-      router.prefetch("/settings");
-    }, 1200);
+    const cancelPrefetch = prefetchedRef.current
+      ? () => {}
+      : scheduleIdle(() => {
+          if (cancelled || prefetchedRef.current) return;
+          prefetchedRef.current = true;
+          for (const item of DESKTOP_PRIMARY_NAV) {
+            if (item.href !== pathname) {
+              router.prefetch(item.href);
+            }
+          }
+          router.prefetch("/settings");
+        }, 1200);
 
-    const warmTimer = setTimeout(async () => {
-      if (cancelled) return;
-      const priorityModules = ["people", "money"] as const;
-      for (const mod of priorityModules) {
-        if (cancelled) break;
-        const modHref = mod === "people" ? "/people" : "/money";
-        if (pathname === modHref) continue;
-        await preloadModuleData({
-          userId: user.id,
-          activeWorkspaceId: activeWorkspace.id,
-          scopedWorkspaceIds: ids,
-          moduleKey: mod,
-        });
-      }
-    }, 1800);
+    const warmTimer =
+      preloadedScopeRef.current === warmKey
+        ? null
+        : setTimeout(async () => {
+            if (cancelled || preloadedScopeRef.current === warmKey) return;
+            preloadedScopeRef.current = warmKey;
+            const priorityModules = ["people", "money"] as const;
+            for (const mod of priorityModules) {
+              if (cancelled) break;
+              const modHref = mod === "people" ? "/people" : "/money";
+              if (pathname === modHref) continue;
+              await preloadModuleData({
+                userId: user.id,
+                activeWorkspaceId: activeWorkspace.id,
+                scopedWorkspaceIds: ids,
+                moduleKey: mod,
+              });
+            }
+          }, 1800);
 
     return () => {
       cancelled = true;
       cancelPrefetch();
-      clearTimeout(warmTimer);
+      if (warmTimer) clearTimeout(warmTimer);
     };
   }, [user.id, activeWorkspace.id, scopeIdsKey, pathname, router]);
 

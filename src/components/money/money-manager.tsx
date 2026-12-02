@@ -21,6 +21,7 @@ import {
   ModuleCacheSync,
   useCachedModuleSnapshot,
 } from "@/components/cache/module-cache-bridge";
+import { MoneyReportingPanel } from "@/components/money/money-reporting-panel";
 import { SchemaPendingNotice } from "@/components/feedback/schema-pending-notice";
 import {
   EmptyState,
@@ -28,7 +29,7 @@ import {
 } from "@/components/feedback/status-states";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import {
   Dialog,
   DialogContent,
@@ -41,7 +42,10 @@ import { TablePagination } from "@/components/ui/table-pagination";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { useWorkspace } from "@/context/workspace-context";
-import { WorkspaceDestinationField } from "@/components/workspace/workspace-destination-field";
+import {
+  resolveDefaultDestinationWorkspaceId,
+  WorkspaceDestinationField,
+} from "@/components/workspace/workspace-destination-field";
 import { createObligationAction } from "@/lib/actions/business-actions";
 import { invalidateModulesForDomain } from "@/lib/cache/module-data-cache";
 import type { MoneyLedgerSummary } from "@/lib/data/business-queries";
@@ -75,6 +79,7 @@ const PaymentVoucherDialog = dynamic(
 
 const MONEY_PAGE_SIZE = 25;
 import type {
+  MoneyReportingSummary,
   ObligationRecord,
   PersonUpiRecord,
   TransactionRecord,
@@ -99,6 +104,7 @@ export function MoneyManager({
   projects,
   customCategoriesByWorkspace = {},
   summary,
+  reporting,
   schemaPending,
   errorMessage,
   initialTab = "overview",
@@ -117,6 +123,7 @@ export function MoneyManager({
   upiAccounts?: PersonUpiRecord[];
   customCategoriesByWorkspace?: Record<string, WorkspaceCustomCategory[]>;
   summary: MoneyLedgerSummary;
+  reporting?: MoneyReportingSummary;
   schemaPending: boolean;
   errorMessage?: string;
   initialTab?: string;
@@ -224,7 +231,7 @@ export function MoneyManager({
   function openObModal(dir: "receivable" | "payable") {
     setObDirection(dir);
     setObWorkspaceId(
-      activeWorkspace.kind === "consolidated" ? "" : activeWorkspace.id,
+      resolveDefaultDestinationWorkspaceId(workspaces, activeWorkspace),
     );
     setObPersonId("");
     setObTitle("");
@@ -461,12 +468,12 @@ export function MoneyManager({
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-xl sm:text-2xl font-semibold tracking-[-0.02em] text-[var(--foreground)]">
-              Money
+              {tab === "overview" ? "Financial Overview" : "Money"}
             </h1>
             <Badge variant="neutral">{activeWorkspace.name}</Badge>
           </div>
           <p className="mt-1 text-xs sm:text-sm text-[var(--muted-foreground)]">
-            Track money received, money paid, receivables, and payables.
+            Track your business cash flow and financial performance.
           </p>
         </div>
 
@@ -538,59 +545,63 @@ export function MoneyManager({
         </div>
       )}
 
-      {/* Summary Strip (database-aggregated settled payments only) */}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <Card tone="sage" className="p-4">
-          <div className="text-xs font-medium text-[var(--money-in-text)]/80">
-            Actual Money In
+      {/* Summary Strip for ledger tabs only (Overview has the 4-card financial KPI row) */}
+      {tab !== "overview" && (
+        <>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <Card tone="sage" className="p-4">
+              <div className="text-xs font-medium text-[var(--money-in-text)]/80">
+                Actual Money In
+              </div>
+              <div className="mt-1.5 text-xl font-semibold tabular-nums text-[var(--money-in-text)]">
+                {formatCurrency(totalIn)}
+              </div>
+              <div className="mt-0.5 text-[11px] text-[var(--money-in-text)]/75">
+                Recorded, proof attached &amp; reconciled
+              </div>
+            </Card>
+            <Card tone="coral" className="p-4">
+              <div className="text-xs font-medium text-[var(--money-out-text)]/80">
+                Actual Money Out
+              </div>
+              <div className="mt-1.5 text-xl font-semibold tabular-nums text-[var(--money-out-text)]">
+                {formatCurrency(totalOut)}
+              </div>
+              <div className="mt-0.5 text-[11px] text-[var(--money-out-text)]/75">
+                Completed outgoing payments only
+              </div>
+            </Card>
+            <Card tone="blue" className="p-4">
+              <div className="text-xs font-medium text-[var(--net-text)]/80">
+                Actual Net Cash Flow
+              </div>
+              <div className="mt-1.5 text-xl font-semibold tabular-nums text-[var(--net-text)]">
+                {formatCurrency(netCashFlow)}
+              </div>
+              <div className="mt-0.5 text-[11px] text-[var(--net-text)]/75">
+                Excludes pending &amp; cancelled entries
+              </div>
+            </Card>
           </div>
-          <div className="mt-1.5 text-xl font-semibold tabular-nums text-[var(--money-in-text)]">
-            {formatCurrency(totalIn)}
-          </div>
-          <div className="mt-0.5 text-[11px] text-[var(--money-in-text)]/75">
-            Recorded, proof attached & reconciled
-          </div>
-        </Card>
-        <Card tone="coral" className="p-4">
-          <div className="text-xs font-medium text-[var(--money-out-text)]/80">
-            Actual Money Out
-          </div>
-          <div className="mt-1.5 text-xl font-semibold tabular-nums text-[var(--money-out-text)]">
-            {formatCurrency(totalOut)}
-          </div>
-          <div className="mt-0.5 text-[11px] text-[var(--money-out-text)]/75">
-            Completed outgoing payments only
-          </div>
-        </Card>
-        <Card tone="blue" className="p-4">
-          <div className="text-xs font-medium text-[var(--net-text)]/80">
-            Actual Net Cash Flow
-          </div>
-          <div className="mt-1.5 text-xl font-semibold tabular-nums text-[var(--net-text)]">
-            {formatCurrency(netCashFlow)}
-          </div>
-          <div className="mt-0.5 text-[11px] text-[var(--net-text)]/75">
-            Excludes pending & cancelled entries
-          </div>
-        </Card>
-      </div>
 
-      {(summary.pendingCount > 0 ||
-        summary.pendingIn > 0 ||
-        summary.pendingOut > 0) && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--pending-border)] bg-[var(--pending-bg)] px-4 py-2.5 text-xs text-[var(--pending-text)]">
-          <span>
-            <strong className="font-semibold">
-              Pending Payments ({summary.pendingCount})
-            </strong>{" "}
-            — Initiated or pending entries shown separately; not included in
-            actual cash flow or settled obligations.
-          </span>
-          <span className="tabular-nums font-medium">
-            Pending In: {formatCurrency(summary.pendingIn)} · Pending Out:{" "}
-            {formatCurrency(summary.pendingOut)}
-          </span>
-        </div>
+          {(summary.pendingCount > 0 ||
+            summary.pendingIn > 0 ||
+            summary.pendingOut > 0) && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--pending-border)] bg-[var(--pending-bg)] px-4 py-2.5 text-xs text-[var(--pending-text)]">
+              <span>
+                <strong className="font-semibold">
+                  Pending Payments ({summary.pendingCount})
+                </strong>{" "}
+                — Initiated or pending entries shown separately; not included in
+                actual cash flow or settled obligations.
+              </span>
+              <span className="tabular-nums font-medium">
+                Pending In: {formatCurrency(summary.pendingIn)} · Pending Out:{" "}
+                {formatCurrency(summary.pendingOut)}
+              </span>
+            </div>
+          )}
+        </>
       )}
 
       {/* Tabs */}
@@ -609,107 +620,15 @@ export function MoneyManager({
         </TabsList>
 
         <TabsContent value="overview" className="space-y-4">
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <Card>
-              <CardHeader className="flex flex-row items-center justify-between border-b border-[var(--border)] bg-[var(--money-in-bg)]/45 pb-3">
-                <div>
-                  <CardTitle className="text-[var(--money-in-text)]">
-                    Recent Money In
-                  </CardTitle>
-                  <CardDescription>
-                    Incoming receipts & customer payments
-                  </CardDescription>
-                </div>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => openTxModal("in")}
-                >
-                  <ArrowDownLeft className="h-3.5 w-3.5 text-[var(--money-in-accent)]" />
-                  Money In
-                </Button>
-              </CardHeader>
-              <CardContent className="pt-3 divide-y divide-[var(--border)] text-xs">
-                {transactions.filter((t) => t.direction === "in").length === 0 ? (
-                  <p className="py-6 text-center text-[var(--muted-foreground)]">
-                    No incoming receipts recorded yet.
-                  </p>
-                ) : (
-                  transactions
-                    .filter((t) => t.direction === "in")
-                    .slice(0, 5)
-                    .map((tx) => (
-                      <Link
-                        key={tx.id}
-                        href={`/money/${tx.id}`}
-                        className="flex items-center justify-between gap-2 rounded-[10px] px-1.5 -mx-1.5 py-2.5 transition-colors hover:bg-[var(--surface-subtle)]"
-                      >
-                        <div className="min-w-0">
-                          <div className="truncate font-semibold text-[var(--foreground)]">
-                            {tx.purpose}
-                          </div>
-                          <div className="text-[11px] text-[var(--muted-foreground)]">
-                            {tx.personName ?? tx.workspaceName} ·{" "}
-                            {formatShortDate(tx.transactionDate)}
-                          </div>
-                        </div>
-                        <span className="shrink-0 font-semibold tabular-nums text-[var(--money-in-text)]">
-                          +{formatCurrency(tx.amount)}
-                        </span>
-                      </Link>
-                    ))
-                )}
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader className="flex flex-row items-center justify-between border-b border-[var(--border)] bg-[var(--money-out-bg)]/45 pb-3">
-                <div>
-                  <CardTitle className="text-[var(--money-out-text)]">
-                    Recent Money Out
-                  </CardTitle>
-                  <CardDescription>
-                    Contractor, vendor & supplier payouts
-                  </CardDescription>
-                </div>
-                <Button size="sm" onClick={() => openTxModal("out")}>
-                  <ArrowUpRight className="h-3.5 w-3.5" />
-                  Money Out
-                </Button>
-              </CardHeader>
-              <CardContent className="pt-3 divide-y divide-[var(--border)] text-xs">
-                {transactions.filter((t) => t.direction === "out").length === 0 ? (
-                  <p className="py-6 text-center text-[var(--muted-foreground)]">
-                    No outgoing payments recorded yet.
-                  </p>
-                ) : (
-                  transactions
-                    .filter((t) => t.direction === "out")
-                    .slice(0, 5)
-                    .map((tx) => (
-                      <Link
-                        key={tx.id}
-                        href={`/money/${tx.id}`}
-                        className="flex items-center justify-between gap-2 rounded-[10px] px-1.5 -mx-1.5 py-2.5 transition-colors hover:bg-[var(--surface-subtle)]"
-                      >
-                        <div className="min-w-0">
-                          <div className="truncate font-semibold text-[var(--foreground)]">
-                            {tx.purpose}
-                          </div>
-                          <div className="text-[11px] text-[var(--muted-foreground)]">
-                            {tx.personName ?? tx.workspaceName} ·{" "}
-                            {formatShortDate(tx.transactionDate)}
-                          </div>
-                        </div>
-                        <span className="shrink-0 font-semibold tabular-nums text-[var(--money-out-text)]">
-                          -{formatCurrency(tx.amount)}
-                        </span>
-                      </Link>
-                    ))
-                )}
-              </CardContent>
-            </Card>
-          </div>
+          {reporting && (
+            <MoneyReportingPanel
+              initialReporting={reporting}
+              workspaces={workspaces}
+              transactions={localTransactions}
+              obligations={localObligations}
+              onNavigateTab={(nextTab) => setTab(nextTab)}
+            />
+          )}
         </TabsContent>
 
         {(tab === "transactions" ||
@@ -742,7 +661,14 @@ export function MoneyManager({
                       onChange={(e) => setWorkspaceFilter(e.target.value)}
                       className={SELECT_CONTROL_CLASS}
                     >
-                      <option value="all">All companies</option>
+                      <option value="all">All Sources</option>
+                      {workspaces
+                        .filter((w) => w.kind === "personal")
+                        .map((w) => (
+                          <option key={w.id} value={w.id}>
+                            General
+                          </option>
+                        ))}
                       {workspaces
                         .filter((w) => w.kind === "company")
                         .map((w) => (
@@ -811,7 +737,6 @@ export function MoneyManager({
                           <th className="px-4 py-3">Date</th>
                           <th className="px-4 py-3">Person</th>
                           <th className="px-4 py-3">Purpose & Category</th>
-                          <th className="px-4 py-3">Workspace</th>
                           <th className="px-4 py-3">Method</th>
                           <th className="px-4 py-3">Status</th>
                           <th className="px-4 py-3 text-right">Amount</th>
@@ -851,9 +776,9 @@ export function MoneyManager({
                                   ? ` · Ref: ${tx.referenceNumber}`
                                   : ""}
                               </div>
-                            </td>
-                            <td className="px-4 py-3 text-[var(--muted-foreground)]">
-                              {tx.workspaceName}
+                              <div className="mt-0.5 text-[10px] text-[var(--muted-foreground)]/80">
+                                {tx.workspaceName}
+                              </div>
                             </td>
                             <td className="px-4 py-3 uppercase text-[var(--muted-foreground)]">
                               {tx.paymentMethod.replace("_", " ")}
@@ -1269,6 +1194,7 @@ export interface CachedMoneyPayload {
   projects: { id: string; workspaceId: string; name: string }[];
   customCategoriesByWorkspace: Record<string, WorkspaceCustomCategory[]>;
   summary: MoneyLedgerSummary;
+  reporting?: MoneyReportingSummary;
 }
 
 export function MoneyCacheSync({
@@ -1315,6 +1241,7 @@ export function MoneyCachedFallback({
         projects={cached.data.projects}
         customCategoriesByWorkspace={cached.data.customCategoriesByWorkspace}
         summary={cached.data.summary}
+        reporting={cached.data.reporting}
         schemaPending={cached.schemaPending}
         initialTab={initialTab}
       />

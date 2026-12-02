@@ -8,7 +8,10 @@ import {
   validateUploadFileMetadata,
 } from "@/lib/r2/client";
 import {
+  assignDocumentContentHashInSettings,
+  assignDocumentCustomCategoryInSettings,
   deleteStorageObject,
+  findActiveDocumentByContentHashInWorkspace,
   getStorageObjectHeaderBytes,
   headStorageObject,
   insertDocumentMetadataWithStorageRollback,
@@ -159,6 +162,27 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  const existingDuplicate = await findActiveDocumentByContentHashInWorkspace(
+    supabase,
+    intent.workspaceId,
+    intent.contentHash,
+  );
+  if (existingDuplicate) {
+    await deleteStorageObject(supabase, intent.provider, intent.objectKey);
+    return NextResponse.json(
+      {
+        ok: true,
+        duplicateOfExisting: true,
+        documentId: existingDuplicate.id,
+        objectKey: existingDuplicate.objectKey,
+        fileName: existingDuplicate.fileName,
+        mimeType: existingDuplicate.mimeType,
+        fileSizeBytes: existingDuplicate.fileSizeBytes,
+      },
+      { status: 200, headers: PRIVATE_NO_STORE },
+    );
+  }
+
   const dbRes = await insertDocumentMetadataWithStorageRollback(supabase, {
     userId: user.id,
     workspaceId: intent.workspaceId,
@@ -181,6 +205,21 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  if (intent.customCategoryId) {
+    await assignDocumentCustomCategoryInSettings(
+      supabase,
+      intent.workspaceId,
+      dbRes.id,
+      intent.customCategoryId,
+    );
+  }
+  await assignDocumentContentHashInSettings(
+    supabase,
+    intent.workspaceId,
+    dbRes.id,
+    intent.contentHash,
+  );
+
   revalidatePath("/");
   revalidatePath("/documents");
   revalidatePath("/money");
@@ -196,6 +235,7 @@ export async function POST(request: NextRequest) {
     {
       ok: true,
       documentId: dbRes.id,
+      objectKey: intent.objectKey,
       storageProvider: intent.provider,
       fileName: metaValidation.sanitizedFileName,
       mimeType: metaValidation.normalizedMimeType,

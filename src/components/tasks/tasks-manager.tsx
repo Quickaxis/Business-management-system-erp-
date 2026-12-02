@@ -38,7 +38,10 @@ import {
 import { Input } from "@/components/ui/input";
 import { TablePagination } from "@/components/ui/table-pagination";
 import { Textarea } from "@/components/ui/textarea";
-import { WorkspaceDestinationField } from "@/components/workspace/workspace-destination-field";
+import {
+  resolveDefaultDestinationWorkspaceId,
+  WorkspaceDestinationField,
+} from "@/components/workspace/workspace-destination-field";
 import { useWorkspace } from "@/context/workspace-context";
 import {
   createTaskAction,
@@ -191,7 +194,9 @@ export function TasksManager({
 
   function openAdd() {
     void ensureEntityOptionsLoaded();
-    setTargetWorkspaceId(isConsolidated ? "" : activeWorkspace.id);
+    setTargetWorkspaceId(
+      resolveDefaultDestinationWorkspaceId(workspaces, activeWorkspace),
+    );
     setPersonId("");
     setLeadId("");
     setProjectId("");

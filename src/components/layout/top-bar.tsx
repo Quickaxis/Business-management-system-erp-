@@ -8,16 +8,12 @@ import {
   Building2,
   CheckCheck,
   Command,
-  Layers,
-  Lock,
   LogOut,
   Plus,
   Search,
   Settings,
   ShieldCheck,
-  User,
 } from "lucide-react";
-import { WorkspaceSwitcher } from "@/components/layout/workspace-switcher";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -66,16 +62,12 @@ export function TopBar() {
   const router = useRouter();
   const {
     user,
-    workspaces,
     scopedWorkspaceIds,
     openQuickCapture,
     setIsSearchOpen,
-    setActiveWorkspaceId,
-    activeWorkspace,
     isPlatformSuperAdmin,
   } = useWorkspace();
 
-  const personalWorkspace = workspaces.find((w) => w.kind === "personal");
   const initials = getInitials(user.fullName);
   const scopeKey = scopedWorkspaceIds.join(",");
 
@@ -108,26 +100,29 @@ export function TopBar() {
   React.useEffect(() => {
     if (!scopeKey) return;
     let cancelled = false;
-    fetch(`/api/notifications?limit=6&sync=1`, { cache: "no-store" })
-      .then((res) => (res.ok ? res.json() : null))
-      .then(
-        (
-          json: {
-            unreadCount?: number;
-            notifications?: NotificationRecord[];
-          } | null,
-        ) => {
-          if (!cancelled && json) {
-            setUnreadCount(Number(json.unreadCount ?? 0));
-            setRecentNotifs(json.notifications ?? []);
-          }
-        },
-      )
-      .catch(() => {
-        // Ignore transient header polling errors
-      });
+    const timer = setTimeout(() => {
+      fetch(`/api/notifications?limit=6`, { cache: "no-store" })
+        .then((res) => (res.ok ? res.json() : null))
+        .then(
+          (
+            json: {
+              unreadCount?: number;
+              notifications?: NotificationRecord[];
+            } | null,
+          ) => {
+            if (!cancelled && json) {
+              setUnreadCount(Number(json.unreadCount ?? 0));
+              setRecentNotifs(json.notifications ?? []);
+            }
+          },
+        )
+        .catch(() => {
+          // Ignore transient header polling errors
+        });
+    }, 1200);
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
   }, [scopeKey]);
 
@@ -169,7 +164,7 @@ export function TopBar() {
 
   return (
     <header className="sticky top-0 z-30 flex h-[56px] md:h-[60px] items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--surface)] px-3.5 sm:px-5 lg:px-6">
-      {/* Left: Mobile Brand + Workspace Switcher */}
+      {/* Left: Mobile Brand + Unified Title */}
       <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-2.5">
         <Link
           href="/"
@@ -179,34 +174,14 @@ export function TopBar() {
           <Command className="h-4 w-4" strokeWidth={2.1} />
         </Link>
 
-        <div className="hidden sm:block">
-          <WorkspaceSwitcher />
+        <div className="min-w-0">
+          <div className="truncate text-sm font-semibold leading-tight text-[var(--foreground)]">
+            All Activity
+          </div>
+          <div className="hidden truncate text-[11px] text-[var(--muted-foreground)] sm:block">
+            General and all accessible companies
+          </div>
         </div>
-        <div className="min-w-0 flex-1 sm:hidden">
-          <WorkspaceSwitcher compact />
-        </div>
-
-        {activeWorkspace.kind === "personal" && (
-          <Badge variant="info" className="hidden lg:inline-flex gap-1">
-            <Lock className="h-3 w-3" />
-            Personal · Isolated
-          </Badge>
-        )}
-        {activeWorkspace.kind === "consolidated" && (
-          <Badge variant="yellow" className="hidden lg:inline-flex gap-1">
-            <Layers className="h-3 w-3" />
-            Read-Only Consolidated
-          </Badge>
-        )}
-        {activeWorkspace.kind === "company" && (
-          <Badge variant="neutral" className="hidden xl:inline-flex gap-1.5">
-            <span
-              className="h-2 w-2 rounded-full"
-              style={{ backgroundColor: activeWorkspace.accentHex }}
-            />
-            Active Company
-          </Badge>
-        )}
       </div>
 
       {/* Center/Right: Search + Quick Capture + Notifications + Profile */}
@@ -402,14 +377,6 @@ export function TopBar() {
               </div>
             </DropdownMenuLabel>
             <DropdownMenuSeparator />
-            {personalWorkspace && (
-              <DropdownMenuItem
-                onSelect={() => setActiveWorkspaceId(personalWorkspace.id)}
-              >
-                <User className="h-4 w-4 text-[var(--muted-foreground)]" />
-                Switch to Personal
-              </DropdownMenuItem>
-            )}
             <DropdownMenuItem asChild>
               <Link href="/companies">
                 <Building2 className="h-4 w-4 text-[var(--muted-foreground)]" />

@@ -25,7 +25,10 @@ import {
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useWorkspace } from "@/context/workspace-context";
-import { WorkspaceDestinationField } from "@/components/workspace/workspace-destination-field";
+import {
+  resolveDefaultDestinationWorkspaceId,
+  WorkspaceDestinationField,
+} from "@/components/workspace/workspace-destination-field";
 import {
   createLeadAction,
   createNoteAction,
@@ -144,6 +147,7 @@ const RECORD_TYPES: {
 export function QuickCaptureDialog() {
   const router = useRouter();
   const {
+    workspaces,
     activeWorkspace,
     r2Configured,
     isQuickCaptureOpen,
@@ -152,8 +156,10 @@ export function QuickCaptureDialog() {
     setQuickCaptureType,
   } = useWorkspace();
 
-  const defaultWorkspaceId =
-    activeWorkspace.kind === "consolidated" ? "" : activeWorkspace.id;
+  const defaultWorkspaceId = resolveDefaultDestinationWorkspaceId(
+    workspaces,
+    activeWorkspace,
+  );
 
   const [workspaceOverride, setWorkspaceOverride] = React.useState<
     string | null

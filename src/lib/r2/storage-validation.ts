@@ -1,10 +1,11 @@
-export const R2_MAX_FILE_BYTES = 15 * 1024 * 1024; // 15 MB
+export const R2_MAX_FILE_BYTES = 50 * 1024 * 1024; // 50 MB (Supabase Storage standard bucket limit)
+export const R2_MAX_FILE_MB = 50;
 
 /**
  * Files up to 4 MB are uploaded directly through the Next.js server (/api/documents/upload)
- * so uploads work with zero R2 CORS requirements and full-buffer magic-byte inspection.
- * Larger files (4 MB – 15 MB) stay within Vercel's serverless payload cap by using
- * server-issued presigned PUT + /api/documents/complete server verification.
+ * so uploads work with zero CORS requirements and full-buffer magic-byte inspection.
+ * Larger files (4 MB – 50 MB) stay within serverless payload limits by using
+ * direct-to-storage signed upload URLs + /api/documents/complete server verification.
  */
 export const R2_DIRECT_SERVER_UPLOAD_MAX_BYTES = 4 * 1024 * 1024; // 4 MB
 
@@ -372,7 +373,7 @@ export function validateUploadFileMetadata({
   }
 
   if (fileSizeBytes > R2_MAX_FILE_BYTES) {
-    return { ok: false, error: "File exceeds maximum 15 MB limit." };
+    return { ok: false, error: `File exceeds maximum ${R2_MAX_FILE_MB} MB limit.` };
   }
 
   const ext = trimmedName.split(".").pop()?.trim().toLowerCase() ?? "";

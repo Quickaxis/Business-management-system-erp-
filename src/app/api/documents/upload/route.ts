@@ -9,7 +9,11 @@ import {
   validateUploadFileMetadata,
 } from "@/lib/r2/client";
 import {
+  assignDocumentContentHashInSettings,
+  assignDocumentCustomCategoryInSettings,
+  computeSha256Hex,
   evaluateStorageConfiguration,
+  findActiveDocumentByContentHashInWorkspace,
   insertDocumentMetadataWithStorageRollback,
   isStorageConfigured,
   putStorageObject,
@@ -83,6 +87,8 @@ export async function POST(request: NextRequest) {
   const parsed = documentUploadRequestSchema.safeParse({
     workspaceId: parseOptionalField(formData.get("workspaceId")) ?? "",
     category: parseOptionalField(formData.get("category")) ?? "",
+    customCategoryId: parseOptionalField(formData.get("customCategoryId")),
+    sourceDocumentId: parseOptionalField(formData.get("sourceDocumentId")),
     title: rawTitle,
     fileName: fileEntry.name,
     mimeType: fileEntry.type || "application/octet-stream",
@@ -101,7 +107,7 @@ export async function POST(request: NextRequest) {
 
   if (fileEntry.size > R2_MAX_FILE_BYTES) {
     return NextResponse.json(
-      { error: "File exceeds maximum 15 MB limit." },
+      { error: "File exceeds maximum 50 MB limit." },
       { status: 400, headers: PRIVATE_NO_STORE },
     );
   }
@@ -167,6 +173,27 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  const contentHash = computeSha256Hex(bytes);
+  const existingDuplicate = await findActiveDocumentByContentHashInWorkspace(
+    supabase,
+    parsed.data.workspaceId,
+    contentHash,
+  );
+  if (existingDuplicate) {
+    return NextResponse.json(
+      {
+        ok: true,
+        duplicateOfExisting: true,
+        documentId: existingDuplicate.id,
+        objectKey: existingDuplicate.objectKey,
+        fileName: existingDuplicate.fileName,
+        mimeType: existingDuplicate.mimeType,
+        fileSizeBytes: existingDuplicate.fileSizeBytes,
+      },
+      { status: 200, headers: PRIVATE_NO_STORE },
+    );
+  }
+
   const objectKey = buildWorkspaceObjectKey({
     workspaceId: parsed.data.workspaceId,
     category: parsed.data.category,
@@ -210,6 +237,21 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  if (parsed.data.customCategoryId) {
+    await assignDocumentCustomCategoryInSettings(
+      supabase,
+      parsed.data.workspaceId,
+      dbRes.id,
+      parsed.data.customCategoryId,
+    );
+  }
+  await assignDocumentContentHashInSettings(
+    supabase,
+    parsed.data.workspaceId,
+    dbRes.id,
+    contentHash,
+  );
+
   revalidatePath("/");
   revalidatePath("/documents");
   revalidatePath("/money");
@@ -225,6 +267,7 @@ export async function POST(request: NextRequest) {
     {
       ok: true,
       documentId: dbRes.id,
+      objectKey,
       storageProvider: putRes.provider,
       fileName: fileValidation.sanitizedFileName,
       mimeType: fileValidation.normalizedMimeType,

@@ -124,6 +124,47 @@ export interface MonthlyCashFlowPoint {
   paid: number;
 }
 
+export interface MoneySourceBreakdownItem {
+  workspaceId: string;
+  workspaceName: string;
+  workspaceKind: "company" | "personal";
+  received: number;
+  paid: number;
+  net: number;
+  count: number;
+}
+
+export interface MoneyMethodBreakdownItem {
+  method: PaymentMethod;
+  received: number;
+  paid: number;
+  net: number;
+  count: number;
+}
+
+export interface MoneyReportingSummary {
+  preset: DateRangePreset;
+  periodLabel: string;
+  totalCashPosition: number;
+  receivedInPeriod: number;
+  paidInPeriod: number;
+  netCashFlow: number;
+  prevReceivedInPeriod: number;
+  prevPaidInPeriod: number;
+  pendingInPeriod: number;
+  pendingOutPeriod: number;
+  pendingInTotal: number;
+  pendingOutTotal: number;
+  pendingCount: number;
+  totalReceivables: number;
+  receivablesCount: number;
+  totalPayables: number;
+  payablesCount: number;
+  monthlyCashFlow: MonthlyCashFlowPoint[];
+  sourceBreakdown: MoneySourceBreakdownItem[];
+  methodBreakdown: MoneyMethodBreakdownItem[];
+}
+
 export interface PersonWorkspaceAssociation {
   id?: string;
   personId: string;
@@ -347,11 +388,24 @@ export interface NoteRecord {
   createdAt: string;
 }
 
+export interface WorkspaceDocumentCategory {
+  id: string;
+  workspaceId: string;
+  name: string;
+  description: string | null;
+  icon: string | null;
+  color: string | null;
+  archived: boolean;
+  createdAt: string;
+}
+
 export interface DocumentMetadataRecord {
   id: string;
   workspaceId: string;
   workspaceName: string;
   category: DocumentCategory;
+  customCategoryId?: string | null;
+  customCategoryName?: string | null;
   title: string;
   fileName: string;
   mimeType: string;
@@ -362,7 +416,10 @@ export interface DocumentMetadataRecord {
   personId: string | null;
   personName: string | null;
   transactionId: string | null;
+  transactionPurpose?: string | null;
   projectId: string | null;
+  projectName?: string | null;
+  sourceDocumentId?: string | null;
   createdAt: string;
 }
 

@@ -11,6 +11,7 @@ import {
   UserPlus,
   X,
 } from "lucide-react";
+import { resolveDefaultDestinationWorkspaceId } from "@/components/workspace/workspace-destination-field";
 import {
   createPersonAction,
   linkPersonToWorkspaceAction,
@@ -86,9 +87,15 @@ export function AddPersonModal({
   const [city, setCity] = React.useState("");
   const [address, setAddress] = React.useState("");
 
-  // Section B: Roles & Company/Personal Associations (NO default Customer role)
+  // Section B: Roles & Company/General Associations (NO default Customer role)
   const [selectedWorkspaceIds, setSelectedWorkspaceIds] = React.useState<string[]>(
-    activeWorkspace.kind === "consolidated" ? [] : [activeWorkspace.id],
+    () => {
+      const def = resolveDefaultDestinationWorkspaceId(
+        workspaces,
+        activeWorkspace,
+      );
+      return def ? [def] : [];
+    },
   );
   const [roles, setRoles] = React.useState<PersonRole[]>([]);
 

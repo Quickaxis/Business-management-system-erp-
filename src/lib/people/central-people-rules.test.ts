@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { describe, it } from "node:test";
 import {
   filterCentralPeopleForScope,
   resolveScopedPersonView,
+  validatePersonInsertContext,
 } from "./central-people-rules.ts";
 import type {
   PersonRecord,
@@ -365,6 +368,97 @@ describe("Central People & Workspace Isolation Scenarios (A-J)", () => {
     assert.equal(viewA.transactions.length, 1);
     assert.equal(viewA.transactions[0]?.amount, 5000);
     assert.deepEqual(viewA.roles, []);
+  });
+
+  it("I: validates authenticated insert, rejects incorrect created_by and wrong workspace context, and supports multi-workspace associations", () => {
+    const AUTH_UID = "11111111-1111-4111-8111-111111111111";
+    const OTHER_UID = "22222222-2222-4222-8222-222222222222";
+    const UNAUTHORIZED_WS = "ffff9999-9999-4999-8999-999999999999";
+
+    // 1. Authenticated single-workspace insert succeeds
+    const single = validatePersonInsertContext({
+      authUserId: AUTH_UID,
+      createdBy: AUTH_UID,
+      primaryWorkspaceId: WS_A,
+      associations: [{ workspaceId: WS_A, roles: ["customer"] }],
+      activeMemberWorkspaceIds: [WS_A, WS_B, WS_PERSONAL],
+    });
+    assert.equal(single.workspaceId, WS_A);
+    assert.equal(single.createdBy, AUTH_UID);
+    assert.equal(single.associations.length, 1);
+
+    // 2. Incorrect created_by is rejected
+    assert.throws(
+      () =>
+        validatePersonInsertContext({
+          authUserId: AUTH_UID,
+          createdBy: OTHER_UID,
+          primaryWorkspaceId: WS_A,
+          associations: [{ workspaceId: WS_A, roles: ["customer"] }],
+          activeMemberWorkspaceIds: [WS_A],
+        }),
+      /Authenticated user mismatch/i,
+    );
+
+    // 3. Wrong primary or secondary workspace context is rejected
+    assert.throws(
+      () =>
+        validatePersonInsertContext({
+          authUserId: AUTH_UID,
+          createdBy: AUTH_UID,
+          primaryWorkspaceId: UNAUTHORIZED_WS,
+          associations: [{ workspaceId: UNAUTHORIZED_WS, roles: [] }],
+          activeMemberWorkspaceIds: [WS_A, WS_B, WS_PERSONAL],
+        }),
+      /active membership in the selected primary workspace/i,
+    );
+
+    assert.throws(
+      () =>
+        validatePersonInsertContext({
+          authUserId: AUTH_UID,
+          createdBy: AUTH_UID,
+          primaryWorkspaceId: WS_A,
+          associations: [
+            { workspaceId: WS_A, roles: ["vendor"] },
+            { workspaceId: UNAUTHORIZED_WS, roles: ["vendor"] },
+          ],
+          activeMemberWorkspaceIds: [WS_A, WS_B, WS_PERSONAL],
+        }),
+      /outside your active workspace memberships/i,
+    );
+
+    // 4. Multi-workspace association across Company A, Company B, and Personal deduplicates cleanly
+    const multi = validatePersonInsertContext({
+      authUserId: AUTH_UID,
+      createdBy: AUTH_UID,
+      primaryWorkspaceId: WS_A,
+      associations: [
+        { workspaceId: WS_A, roles: ["vendor"] },
+        { workspaceId: WS_B, roles: ["contractor"] },
+        { workspaceId: WS_PERSONAL, roles: ["friend"] },
+        { workspaceId: WS_B, roles: ["contractor"] },
+      ],
+      activeMemberWorkspaceIds: [WS_A, WS_B, WS_PERSONAL],
+    });
+    assert.equal(multi.workspaceId, WS_A);
+    assert.deepEqual(
+      multi.associations.map((a) => a.workspaceId),
+      [WS_A, WS_B, WS_PERSONAL],
+    );
+
+    // 5. Verify people.insert() calls in business-actions.ts omit .select() RETURNING
+    //    and formatDbError masks raw 42501 RLS errors.
+    const actionsSrc = fs.readFileSync(
+      path.resolve("src/lib/actions/business-actions.ts"),
+      "utf8",
+    );
+    assert.doesNotMatch(
+      actionsSrc,
+      /\.from\("people"\)\s*\.insert\([\s\S]{0,600}?\)\s*\.select\(/,
+    );
+    assert.match(actionsSrc, /error\.code === "42501"/);
+    assert.match(actionsSrc, /row-level security/i);
   });
 });
 

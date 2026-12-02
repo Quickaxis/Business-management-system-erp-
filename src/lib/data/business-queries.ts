@@ -6,6 +6,7 @@ import {
 } from "@/lib/data/query-error-utils";
 import {
   fromPaise,
+  isSettledPaymentStatus,
   resolveDateBounds,
   summarizeTransactions,
   toPaise,
@@ -26,6 +27,8 @@ import {
 import {
   decodeRolesAndTags,
   parseCustomCategoriesFromSettings,
+  parseDocumentCategoriesFromSettings,
+  parseDocumentCategoryAssignmentsFromSettings,
   parseVoucherBrandingFromSettings,
 } from "@/lib/validation/business-schemas";
 import type {
@@ -40,10 +43,14 @@ import type {
   DocumentMetadataRecord,
   LeadActivityRecord,
   LeadRecord,
+  MoneyMethodBreakdownItem,
+  MoneyReportingSummary,
+  MoneySourceBreakdownItem,
   MonthlyCashFlowPoint,
   NoteRecord,
   NotificationRecord,
   ObligationRecord,
+  PaymentMethod,
   PersonRecord,
   PersonRole,
   PersonUpiRecord,
@@ -57,6 +64,7 @@ import type {
   TransactionRecord,
   Workspace,
   WorkspaceCustomCategory,
+  WorkspaceDocumentCategory,
   WorkspaceVoucherBranding,
 } from "@/types/workspace";
 import {
@@ -884,6 +892,344 @@ export async function getWorkspaceVoucherBrandingMap(
   return result;
 }
 
+export async function getMonthlyCashFlowOnly(
+  scopedWorkspaceIds: string[],
+  months: 6 | 12 = 6,
+): Promise<QueryResult<MonthlyCashFlowPoint[]>> {
+  if (scopedWorkspaceIds.length === 0) {
+    return { data: [], schemaPending: false };
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const now = new Date();
+  const since = new Date(
+    now.getFullYear(),
+    now.getMonth() - (months - 1),
+    1,
+    0,
+    0,
+    0,
+    0,
+  );
+  const until = new Date(
+    now.getFullYear(),
+    now.getMonth() + 1,
+    0,
+    23,
+    59,
+    59,
+    999,
+  );
+
+  const monthlyRes = await supabase.rpc("get_monthly_cashflow_series", {
+    p_workspace_ids: scopedWorkspaceIds,
+    p_since: since.toISOString(),
+    p_until: until.toISOString(),
+    p_tz: "Asia/Kolkata",
+  });
+
+  const diag = classifyQueryErrors([monthlyRes.error]);
+  if (diag.schemaPending || diag.errorMessage) {
+    return {
+      data: [],
+      schemaPending: diag.schemaPending,
+      errorMessage:
+        diag.errorMessage ?? "Unable to load monthly cash flow series.",
+    };
+  }
+
+  const monthBuckets = new Map<
+    string,
+    { label: string; received: number; paid: number }
+  >();
+  for (let i = months - 1; i >= 0; i -= 1) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+    const label = d.toLocaleDateString("en-IN", { month: "short" });
+    monthBuckets.set(key, { label, received: 0, paid: 0 });
+  }
+  for (const mRow of (monthlyRes.data ?? []) as {
+    month_key: string;
+    received: number | string;
+    paid: number | string;
+  }[]) {
+    const bucket = monthBuckets.get(mRow.month_key);
+    if (bucket) {
+      bucket.received = toExactRupees(mRow.received);
+      bucket.paid = toExactRupees(mRow.paid);
+    }
+  }
+
+  return {
+    schemaPending: false,
+    data: Array.from(monthBuckets.values()).map((b) => ({
+      month: b.label,
+      received: b.received,
+      paid: b.paid,
+    })),
+  };
+}
+
+export async function getMoneyReportingData(
+  scopedWorkspaceIds: string[],
+  workspaces: Workspace[],
+  preset: DateRangePreset = "month",
+  customFrom?: string,
+  customTo?: string,
+): Promise<QueryResult<MoneyReportingSummary>> {
+  const bounds = resolveDateBounds(preset, customFrom, customTo);
+  const emptyReporting: MoneyReportingSummary = {
+    preset,
+    periodLabel: bounds.label,
+    totalCashPosition: 0,
+    receivedInPeriod: 0,
+    paidInPeriod: 0,
+    netCashFlow: 0,
+    prevReceivedInPeriod: 0,
+    prevPaidInPeriod: 0,
+    pendingInPeriod: 0,
+    pendingOutPeriod: 0,
+    pendingInTotal: 0,
+    pendingOutTotal: 0,
+    pendingCount: 0,
+    totalReceivables: 0,
+    receivablesCount: 0,
+    totalPayables: 0,
+    payablesCount: 0,
+    monthlyCashFlow: [],
+    sourceBreakdown: [],
+    methodBreakdown: [],
+  };
+
+  if (scopedWorkspaceIds.length === 0) {
+    return { data: emptyReporting, schemaPending: false };
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const wsMap = workspaceLookup(workspaces);
+  const now = new Date();
+  const twelveMonthsAgo = new Date(
+    now.getFullYear(),
+    now.getMonth() - 11,
+    1,
+    0,
+    0,
+    0,
+    0,
+  );
+  const endOfCurrentMonth = new Date(
+    now.getFullYear(),
+    now.getMonth() + 1,
+    0,
+    23,
+    59,
+    59,
+    999,
+  );
+
+  const [aggRes, allTimeAggRes, monthlyRes, periodTxRes] = await Promise.all([
+    supabase.rpc("get_dashboard_financial_summary", {
+      p_workspace_ids: scopedWorkspaceIds,
+      p_from: bounds.fromIso,
+      p_to: bounds.toIso,
+      p_prev_from: bounds.prevFromIso,
+      p_prev_to: bounds.prevToIso,
+    }),
+    supabase.rpc("get_dashboard_financial_summary", {
+      p_workspace_ids: scopedWorkspaceIds,
+      p_from: null,
+      p_to: null,
+      p_prev_from: null,
+      p_prev_to: null,
+    }),
+    supabase.rpc("get_monthly_cashflow_series", {
+      p_workspace_ids: scopedWorkspaceIds,
+      p_since: twelveMonthsAgo.toISOString(),
+      p_until: endOfCurrentMonth.toISOString(),
+      p_tz: "Asia/Kolkata",
+    }),
+    runExcludingRecycled((activeOnly) => {
+      let q = supabase
+        .from("transactions")
+        .select("workspace_id, direction, amount, payment_method, status")
+        .in("workspace_id", scopedWorkspaceIds)
+        .gte("transaction_date", bounds.fromIso.slice(0, 10))
+        .lte("transaction_date", bounds.toIso.slice(0, 10));
+      if (activeOnly) q = q.is("deleted_at", null);
+      return q.limit(2000);
+    }),
+  ]);
+
+  const diag = classifyQueryErrors([
+    aggRes.error,
+    allTimeAggRes.error,
+    monthlyRes.error,
+    periodTxRes.error,
+  ]);
+  if (diag.schemaPending || diag.errorMessage) {
+    return {
+      data: emptyReporting,
+      schemaPending: diag.schemaPending,
+      errorMessage: diag.errorMessage ?? "Unable to load Money reporting data.",
+    };
+  }
+
+  const aggRow = Array.isArray(aggRes.data) ? aggRes.data[0] : aggRes.data;
+  const allTimeAggRow = Array.isArray(allTimeAggRes.data)
+    ? allTimeAggRes.data[0]
+    : allTimeAggRes.data;
+
+  // Build 12-month bucket map fed by SQL numeric aggregation (supports 6M & 12M views)
+  const monthBuckets = new Map<
+    string,
+    { label: string; received: number; paid: number }
+  >();
+  for (let i = 11; i >= 0; i -= 1) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+    const label = d.toLocaleDateString("en-IN", { month: "short" });
+    monthBuckets.set(key, { label, received: 0, paid: 0 });
+  }
+  for (const mRow of (monthlyRes.data ?? []) as {
+    month_key: string;
+    received: number | string;
+    paid: number | string;
+  }[]) {
+    const bucket = monthBuckets.get(mRow.month_key);
+    if (bucket) {
+      bucket.received = toExactRupees(mRow.received);
+      bucket.paid = toExactRupees(mRow.paid);
+    }
+  }
+
+  const sourceAcc = new Map<
+    string,
+    {
+      workspaceId: string;
+      workspaceName: string;
+      workspaceKind: "company" | "personal";
+      receivedPaise: number;
+      paidPaise: number;
+      count: number;
+    }
+  >();
+  for (const wsId of scopedWorkspaceIds) {
+    const ws = wsMap.get(wsId);
+    if (ws) {
+      sourceAcc.set(wsId, {
+        workspaceId: ws.id,
+        workspaceName: ws.name,
+        workspaceKind: ws.kind === "personal" ? "personal" : "company",
+        receivedPaise: 0,
+        paidPaise: 0,
+        count: 0,
+      });
+    }
+  }
+
+  const methodAcc = new Map<
+    PaymentMethod,
+    {
+      method: PaymentMethod;
+      receivedPaise: number;
+      paidPaise: number;
+      count: number;
+    }
+  >();
+
+  for (const row of periodTxRes.data ?? []) {
+    if (!isSettledPaymentStatus(row.status)) continue;
+    const paise = toPaise(row.amount);
+
+    const src = sourceAcc.get(row.workspace_id);
+    if (src) {
+      if (row.direction === "in") src.receivedPaise += paise;
+      else src.paidPaise += paise;
+      src.count += 1;
+    }
+
+    const method = (row.payment_method ?? "other") as PaymentMethod;
+    const mEntry = methodAcc.get(method) ?? {
+      method,
+      receivedPaise: 0,
+      paidPaise: 0,
+      count: 0,
+    };
+    if (row.direction === "in") mEntry.receivedPaise += paise;
+    else mEntry.paidPaise += paise;
+    mEntry.count += 1;
+    methodAcc.set(method, mEntry);
+  }
+
+  const sourceBreakdown: MoneySourceBreakdownItem[] = Array.from(
+    sourceAcc.values(),
+  )
+    .map((item) => ({
+      workspaceId: item.workspaceId,
+      workspaceName: item.workspaceName,
+      workspaceKind: item.workspaceKind,
+      received: fromPaise(item.receivedPaise),
+      paid: fromPaise(item.paidPaise),
+      net: fromPaise(item.receivedPaise - item.paidPaise),
+      count: item.count,
+    }))
+    .sort((a, b) => {
+      if (a.workspaceKind === "personal" && b.workspaceKind !== "personal") {
+        return -1;
+      }
+      if (a.workspaceKind !== "personal" && b.workspaceKind === "personal") {
+        return 1;
+      }
+      return b.received + b.paid - (a.received + a.paid);
+    });
+
+  const methodBreakdown: MoneyMethodBreakdownItem[] = Array.from(
+    methodAcc.values(),
+  )
+    .map((item) => ({
+      method: item.method,
+      received: fromPaise(item.receivedPaise),
+      paid: fromPaise(item.paidPaise),
+      net: fromPaise(item.receivedPaise - item.paidPaise),
+      count: item.count,
+    }))
+    .sort((a, b) => b.received + b.paid - (a.received + a.paid));
+
+  return {
+    schemaPending: false,
+    data: {
+      preset,
+      periodLabel: bounds.label,
+      totalCashPosition: allTimeAggRow
+        ? toExactRupees(allTimeAggRow.net_cash_flow)
+        : 0,
+      receivedInPeriod: aggRow ? toExactRupees(aggRow.received_in_period) : 0,
+      paidInPeriod: aggRow ? toExactRupees(aggRow.paid_in_period) : 0,
+      netCashFlow: aggRow ? toExactRupees(aggRow.net_cash_flow) : 0,
+      prevReceivedInPeriod: aggRow
+        ? toExactRupees(aggRow.prev_received_in_period)
+        : 0,
+      prevPaidInPeriod: aggRow ? toExactRupees(aggRow.prev_paid_in_period) : 0,
+      pendingInPeriod: aggRow ? toExactRupees(aggRow.pending_in_period) : 0,
+      pendingOutPeriod: aggRow ? toExactRupees(aggRow.pending_out_period) : 0,
+      pendingInTotal: aggRow ? toExactRupees(aggRow.pending_in_total) : 0,
+      pendingOutTotal: aggRow ? toExactRupees(aggRow.pending_out_total) : 0,
+      pendingCount: aggRow ? Number(aggRow.pending_tx_count ?? 0) : 0,
+      totalReceivables: aggRow ? toExactRupees(aggRow.total_receivables) : 0,
+      receivablesCount: aggRow ? Number(aggRow.receivables_count ?? 0) : 0,
+      totalPayables: aggRow ? toExactRupees(aggRow.total_payables) : 0,
+      payablesCount: aggRow ? Number(aggRow.payables_count ?? 0) : 0,
+      monthlyCashFlow: Array.from(monthBuckets.values()).map((b) => ({
+        month: b.label,
+        received: b.received,
+        paid: b.paid,
+      })),
+      sourceBreakdown,
+      methodBreakdown,
+    },
+  };
+}
+
 export async function getMoneyData(
   scopedWorkspaceIds: string[],
   workspaces: Workspace[],
@@ -903,6 +1249,7 @@ export async function getMoneyData(
     upiAccounts: PersonUpiRecord[];
     customCategoriesByWorkspace: Record<string, WorkspaceCustomCategory[]>;
     summary: MoneyLedgerSummary;
+    reporting: MoneyReportingSummary;
   }>
 > {
   const emptySummary: MoneyLedgerSummary = {
@@ -913,6 +1260,28 @@ export async function getMoneyData(
     pendingOut: 0,
     pendingCount: 0,
   };
+  const emptyReporting: MoneyReportingSummary = {
+    preset: "month",
+    periodLabel: "This Month",
+    totalCashPosition: 0,
+    receivedInPeriod: 0,
+    paidInPeriod: 0,
+    netCashFlow: 0,
+    prevReceivedInPeriod: 0,
+    prevPaidInPeriod: 0,
+    pendingInPeriod: 0,
+    pendingOutPeriod: 0,
+    pendingInTotal: 0,
+    pendingOutTotal: 0,
+    pendingCount: 0,
+    totalReceivables: 0,
+    receivablesCount: 0,
+    totalPayables: 0,
+    payablesCount: 0,
+    monthlyCashFlow: [],
+    sourceBreakdown: [],
+    methodBreakdown: [],
+  };
   const empty = {
     transactions: [],
     totalTransactionsCount: 0,
@@ -922,6 +1291,7 @@ export async function getMoneyData(
     upiAccounts: [],
     customCategoriesByWorkspace: {},
     summary: emptySummary,
+    reporting: emptyReporting,
   };
 
   if (scopedWorkspaceIds.length === 0) {
@@ -931,54 +1301,65 @@ export async function getMoneyData(
   const supabase = await createSupabaseServerClient();
   const wsMap = workspaceLookup(workspaces);
 
-  const [aggRes, txRes, obRes, peopleRes, linksRes, projRes, settingsRes] =
-    await Promise.all([
-      supabase.rpc("get_dashboard_financial_summary", {
-        p_workspace_ids: scopedWorkspaceIds,
-        p_from: null,
-        p_to: null,
-        p_prev_from: null,
-        p_prev_to: null,
-      }),
-      runExcludingRecycled((activeOnly) => {
-        let q = supabase
-          .from("transactions")
-          .select(
-            "id, workspace_id, person_id, project_id, obligation_id, direction, amount, currency, transaction_date, purpose, category, payment_method, reference_number, status, notes, created_at, people(full_name), projects(name)",
-            { count: "exact" },
-          )
-          .in("workspace_id", scopedWorkspaceIds);
-        if (activeOnly) q = q.is("deleted_at", null);
-        return q
-          .order("transaction_date", { ascending: false })
-          .order("id", { ascending: false })
-          .limit(50);
-      }),
-      supabase
-        .from("payment_obligations")
+  const [
+    aggRes,
+    reportingRes,
+    txRes,
+    obRes,
+    peopleRes,
+    linksRes,
+    projRes,
+    settingsRes,
+  ] = await Promise.all([
+    supabase.rpc("get_dashboard_financial_summary", {
+      p_workspace_ids: scopedWorkspaceIds,
+      p_from: null,
+      p_to: null,
+      p_prev_from: null,
+      p_prev_to: null,
+    }),
+    getMoneyReportingData(scopedWorkspaceIds, workspaces, "month"),
+    runExcludingRecycled((activeOnly) => {
+      let q = supabase
+        .from("transactions")
         .select(
-          "id, workspace_id, person_id, project_id, direction, title, expected_amount, settled_amount, due_date, status, notes, created_at, people(full_name)",
+          "id, workspace_id, person_id, project_id, obligation_id, direction, amount, currency, transaction_date, purpose, category, payment_method, reference_number, status, notes, created_at, people(full_name), projects(name)",
+          { count: "exact" },
         )
-        .in("workspace_id", scopedWorkspaceIds)
-        .order("created_at", { ascending: false }),
-      supabase
-        .from("people")
-        .select("id, workspace_id, full_name, mobile")
-        .order("full_name", { ascending: true }),
-      supabase
-        .from("person_workspace_links")
-        .select("person_id, workspace_id, is_active")
-        .in("workspace_id", scopedWorkspaceIds),
-      supabase
-        .from("projects")
-        .select("id, workspace_id, name")
-        .in("workspace_id", scopedWorkspaceIds)
-        .order("name", { ascending: true }),
-      supabase
-        .from("workspace_settings")
-        .select("workspace_id, settings")
-        .in("workspace_id", scopedWorkspaceIds),
-    ]);
+        .in("workspace_id", scopedWorkspaceIds);
+      if (activeOnly) q = q.is("deleted_at", null);
+      return q
+        .order("transaction_date", { ascending: false })
+        .order("id", { ascending: false })
+        .limit(50);
+    }),
+    supabase
+      .from("payment_obligations")
+      .select(
+        "id, workspace_id, person_id, project_id, direction, title, expected_amount, settled_amount, due_date, status, notes, created_at, people(full_name)",
+      )
+      .in("workspace_id", scopedWorkspaceIds)
+      .order("created_at", { ascending: false })
+      .limit(200),
+    supabase
+      .from("people")
+      .select("id, workspace_id, full_name, mobile")
+      .order("full_name", { ascending: true })
+      .limit(500),
+    supabase
+      .from("person_workspace_links")
+      .select("person_id, workspace_id, is_active")
+      .in("workspace_id", scopedWorkspaceIds),
+    supabase
+      .from("projects")
+      .select("id, workspace_id, name")
+      .in("workspace_id", scopedWorkspaceIds)
+      .order("name", { ascending: true }),
+    supabase
+      .from("workspace_settings")
+      .select("workspace_id, settings")
+      .in("workspace_id", scopedWorkspaceIds),
+  ]);
 
   const linksMissingTable = isMissingRelationOrFunctionError(linksRes.error);
   const moneyDiag = classifyQueryErrors([
@@ -1123,6 +1504,7 @@ export async function getMoneyData(
         ]),
       ),
       summary,
+      reporting: reportingRes.data ?? emptyReporting,
     },
   };
 }
@@ -1615,9 +1997,16 @@ export async function getDocumentsAndNotes(
   QueryResult<{
     documents: DocumentMetadataRecord[];
     notes: NoteRecord[];
+    documentCategoriesByWorkspace: Record<string, WorkspaceDocumentCategory[]>;
+    companyLogosByWorkspace: Record<string, string | null>;
   }>
 > {
-  const empty = { documents: [], notes: [] };
+  const empty = {
+    documents: [],
+    notes: [],
+    documentCategoriesByWorkspace: {},
+    companyLogosByWorkspace: {},
+  };
   if (scopedWorkspaceIds.length === 0) {
     return { data: empty, schemaPending: false };
   }
@@ -1625,11 +2014,11 @@ export async function getDocumentsAndNotes(
   const supabase = await createSupabaseServerClient();
   const wsMap = workspaceLookup(workspaces);
 
-  const [docRes, noteRes] = await Promise.all([
+  const [docRes, noteRes, settingsRes] = await Promise.all([
     runExcludingRecycled((activeOnly) => {
       let q = supabase
         .from("document_metadata")
-        .select("*, people(full_name)")
+        .select("*, people(full_name), transactions(purpose), projects(name)")
         .in("workspace_id", scopedWorkspaceIds);
       if (activeOnly) q = q.is("deleted_at", null);
       return q.order("created_at", { ascending: false });
@@ -1641,6 +2030,10 @@ export async function getDocumentsAndNotes(
       )
       .in("workspace_id", scopedWorkspaceIds)
       .order("created_at", { ascending: false }),
+    supabase
+      .from("workspace_settings")
+      .select("workspace_id, settings")
+      .in("workspace_id", scopedWorkspaceIds),
   ]);
 
   const docDiag = classifyQueryErrors([docRes.error, noteRes.error]);
@@ -1652,16 +2045,49 @@ export async function getDocumentsAndNotes(
     };
   }
 
+  const documentCategoriesByWorkspace: Record<
+    string,
+    WorkspaceDocumentCategory[]
+  > = {};
+  const assignmentsByWorkspace: Record<string, Record<string, string>> = {};
+  const companyLogosByWorkspace: Record<string, string | null> = {};
+
+  for (const row of settingsRes.data ?? []) {
+    documentCategoriesByWorkspace[row.workspace_id] =
+      parseDocumentCategoriesFromSettings(row.workspace_id, row.settings);
+    assignmentsByWorkspace[row.workspace_id] =
+      parseDocumentCategoryAssignmentsFromSettings(row.settings);
+    companyLogosByWorkspace[row.workspace_id] =
+      parseVoucherBrandingFromSettings(row.workspace_id, row.settings)
+        .logoDataUrl ?? null;
+  }
+
   return {
     schemaPending: false,
     data: {
+      documentCategoriesByWorkspace,
+      companyLogosByWorkspace,
       documents: (docRes.data ?? []).map((d) => {
         const person = d.people as { full_name?: string } | null;
+        const tx = d.transactions as { purpose?: string } | null;
+        const proj = d.projects as { name?: string } | null;
+        const wsAssignments = assignmentsByWorkspace[d.workspace_id] ?? {};
+        const customCategoryId =
+          (d as { custom_category_id?: string | null }).custom_category_id ??
+          wsAssignments[d.id] ??
+          null;
+        const customCat = customCategoryId
+          ? (documentCategoriesByWorkspace[d.workspace_id] ?? []).find(
+              (c) => c.id === customCategoryId,
+            )
+          : undefined;
         return {
           id: d.id,
           workspaceId: d.workspace_id,
           workspaceName: wsMap.get(d.workspace_id)?.name ?? "Workspace",
           category: d.category,
+          customCategoryId: customCat ? customCat.id : customCategoryId,
+          customCategoryName: customCat?.name ?? null,
           title: d.title,
           fileName: d.file_name,
           mimeType: d.mime_type,
@@ -1676,7 +2102,12 @@ export async function getDocumentsAndNotes(
           personId: d.person_id,
           personName: person?.full_name ?? null,
           transactionId: d.transaction_id,
+          transactionPurpose: tx?.purpose ?? null,
           projectId: d.project_id,
+          projectName: proj?.name ?? null,
+          sourceDocumentId:
+            (d as { source_document_id?: string | null }).source_document_id ??
+            null,
           createdAt: d.created_at,
         };
       }),
@@ -1792,34 +2223,18 @@ export async function getDashboardSummary(
   const supabase = await createSupabaseServerClient();
   const wsMap = workspaceLookup(workspaces);
   const now = new Date();
-  const sixMonthsAgo = new Date(
-    now.getFullYear(),
-    now.getMonth() - 5,
-    1,
-    0,
-    0,
-    0,
-    0,
-  );
-  const endOfCurrentMonth = new Date(
-    now.getFullYear(),
-    now.getMonth() + 1,
-    0,
-    23,
-    59,
-    59,
-    999,
-  );
 
   const [
     aggRes,
-    monthlyRes,
     recentTxRes,
     obRes,
     leadRes,
     taskRes,
     peopleRes,
     auditRes,
+    notifPair,
+    budgetsSnapshot,
+    approvalsSnapshot,
   ] = await Promise.all([
     supabase.rpc("get_dashboard_financial_summary", {
       p_workspace_ids: scopedWorkspaceIds,
@@ -1827,12 +2242,6 @@ export async function getDashboardSummary(
       p_to: bounds.toIso,
       p_prev_from: bounds.prevFromIso,
       p_prev_to: bounds.prevToIso,
-    }),
-    supabase.rpc("get_monthly_cashflow_series", {
-      p_workspace_ids: scopedWorkspaceIds,
-      p_since: sixMonthsAgo.toISOString(),
-      p_until: endOfCurrentMonth.toISOString(),
-      p_tz: "Asia/Kolkata",
     }),
     runExcludingRecycled((activeOnly) => {
       let q = supabase
@@ -1842,7 +2251,7 @@ export async function getDashboardSummary(
         )
         .in("workspace_id", scopedWorkspaceIds);
       if (activeOnly) q = q.is("deleted_at", null);
-      return q.order("transaction_date", { ascending: false }).limit(6);
+      return q.order("transaction_date", { ascending: false }).limit(16);
     }),
     supabase
       .from("payment_obligations")
@@ -1861,7 +2270,8 @@ export async function getDashboardSummary(
       .in("workspace_id", scopedWorkspaceIds)
       .not("stage", "in", '("converted","lost")')
       .not("next_follow_up_at", "is", null)
-      .order("next_follow_up_at", { ascending: true }),
+      .order("next_follow_up_at", { ascending: true })
+      .limit(12),
     supabase
       .from("tasks")
       .select(
@@ -1883,44 +2293,51 @@ export async function getDashboardSummary(
       .in("workspace_id", scopedWorkspaceIds)
       .order("created_at", { ascending: false })
       .limit(8),
+    viewer?.userId
+      ? Promise.all([
+          supabase
+            .from("notifications")
+            .select(
+              "id, workspace_id, user_id, category, event_type, severity, title, body, entity_type, entity_id, action_href, due_date, is_read, read_at, created_at",
+            )
+            .eq("user_id", viewer.userId)
+            .in("workspace_id", scopedWorkspaceIds)
+            .is("deleted_at", null)
+            .order("is_read", { ascending: true })
+            .order("created_at", { ascending: false })
+            .limit(6),
+          supabase
+            .from("reminders")
+            .select(
+              "id, workspace_id, user_id, title, description, due_date, due_time, due_at, priority, status, entity_type, entity_id, completed_at, dismissed_at, created_at",
+            )
+            .eq("user_id", viewer.userId)
+            .in("workspace_id", scopedWorkspaceIds)
+            .eq("status", "pending")
+            .order("due_at", { ascending: true })
+            .limit(6),
+          supabase
+            .from("notifications")
+            .select("id", { count: "exact", head: true })
+            .eq("user_id", viewer.userId)
+            .in("workspace_id", scopedWorkspaceIds)
+            .is("deleted_at", null)
+            .eq("is_read", false),
+        ])
+      : Promise.resolve([
+          { data: [], error: null },
+          { data: [], error: null },
+          { count: 0, error: null },
+        ] as const),
+    getDashboardBudgetsSnapshot(scopedWorkspaceIds, workspaces),
+    getDashboardApprovalsSnapshot(
+      scopedWorkspaceIds,
+      workspaces,
+      viewer?.userId,
+    ),
   ]);
 
-  const [notifDashRes, reminderDashRes, unreadCountRes] = viewer?.userId
-    ? await Promise.all([
-      supabase
-        .from("notifications")
-        .select(
-          "id, workspace_id, user_id, category, event_type, severity, title, body, entity_type, entity_id, action_href, due_date, is_read, read_at, created_at",
-        )
-        .eq("user_id", viewer.userId)
-        .in("workspace_id", scopedWorkspaceIds)
-        .is("deleted_at", null)
-        .order("is_read", { ascending: true })
-        .order("created_at", { ascending: false })
-        .limit(6),
-      supabase
-        .from("reminders")
-        .select(
-          "id, workspace_id, user_id, title, description, due_date, due_time, due_at, priority, status, entity_type, entity_id, completed_at, dismissed_at, created_at",
-        )
-        .eq("user_id", viewer.userId)
-        .in("workspace_id", scopedWorkspaceIds)
-        .eq("status", "pending")
-        .order("due_at", { ascending: true })
-        .limit(6),
-      supabase
-        .from("notifications")
-        .select("id", { count: "exact", head: true })
-        .eq("user_id", viewer.userId)
-        .in("workspace_id", scopedWorkspaceIds)
-        .is("deleted_at", null)
-        .eq("is_read", false),
-    ])
-    : [
-      { data: [], error: null },
-      { data: [], error: null },
-      { count: 0, error: null },
-    ];
+  const [notifDashRes, reminderDashRes, unreadCountRes] = notifPair;
 
   const notifPending =
     isMissingSchemaError(notifDashRes.error) ||
@@ -1929,7 +2346,6 @@ export async function getDashboardSummary(
 
   const dashDiag = classifyQueryErrors([
     aggRes.error,
-    monthlyRes.error,
     recentTxRes.error,
     obRes.error,
     leadRes.error,
@@ -1964,30 +2380,6 @@ export async function getDashboardSummary(
   const receivablesCount = aggRow ? Number(aggRow.receivables_count ?? 0) : 0;
   const totalPayables = aggRow ? toExactRupees(aggRow.total_payables) : 0;
   const payablesCount = aggRow ? Number(aggRow.payables_count ?? 0) : 0;
-
-  // Build 6-month bucket map fed by SQL numeric aggregation
-  const monthBuckets = new Map<
-    string,
-    { label: string; received: number; paid: number }
-  >();
-  for (let i = 5; i >= 0; i -= 1) {
-    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-    const label = d.toLocaleDateString("en-IN", { month: "short" });
-    monthBuckets.set(key, { label, received: 0, paid: 0 });
-  }
-
-  for (const mRow of (monthlyRes.data ?? []) as {
-    month_key: string;
-    received: number | string;
-    paid: number | string;
-  }[]) {
-    const bucket = monthBuckets.get(mRow.month_key);
-    if (bucket) {
-      bucket.received = toExactRupees(mRow.received);
-      bucket.paid = toExactRupees(mRow.paid);
-    }
-  }
 
   const recentTransactions: TransactionRecord[] = (recentTxRes.data ?? []).map(
     (tx) => {
@@ -2107,11 +2499,7 @@ export async function getDashboardSummary(
       receivablesCount,
       totalPayables,
       payablesCount,
-      monthlyCashFlow: Array.from(monthBuckets.values()).map((b) => ({
-        month: b.label,
-        received: b.received,
-        paid: b.paid,
-      })),
+      monthlyCashFlow: [],
       recentTransactions,
       openObligations,
       followUpsDueToday,
@@ -2195,12 +2583,8 @@ export async function getDashboardSummary(
           return Boolean(o.dueDate && o.dueDate < todayYmd);
         }).length,
       notificationsSchemaPending: notifPending,
-      ...(await getDashboardBudgetsSnapshot(scopedWorkspaceIds, workspaces)),
-      ...(await getDashboardApprovalsSnapshot(
-        scopedWorkspaceIds,
-        workspaces,
-        viewer?.userId,
-      )),
+      ...budgetsSnapshot,
+      ...approvalsSnapshot,
     },
   };
 }

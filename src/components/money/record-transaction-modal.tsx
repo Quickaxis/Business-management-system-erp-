@@ -11,7 +11,10 @@ import {
   UserPlus,
   X,
 } from "lucide-react";
-import { WorkspaceDestinationField } from "@/components/workspace/workspace-destination-field";
+import {
+  resolveDefaultDestinationWorkspaceId,
+  WorkspaceDestinationField,
+} from "@/components/workspace/workspace-destination-field";
 import {
   createWorkspaceCategoryAction,
   recordTransactionAction,
@@ -101,7 +104,7 @@ export function RecordTransactionModal({
   const [targetWorkspaceId, setTargetWorkspaceId] = React.useState(
     () =>
       prefillObligation?.workspaceId ??
-      (activeWorkspace.kind === "consolidated" ? "" : activeWorkspace.id),
+      resolveDefaultDestinationWorkspaceId(workspaces, activeWorkspace),
   );
   const [recipientMode, setRecipientMode] = React.useState<RecipientMode>(
     () => (prefillObligation && !prefillObligation.personId ? "general" : "existing"),

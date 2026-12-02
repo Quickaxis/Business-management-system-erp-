@@ -170,3 +170,62 @@ export function filterCentralPeopleForScope(
   return result;
 }
 
+export interface PersonAssociationInput {
+  workspaceId: string;
+  roles: PersonRole[];
+  companyNotes?: string | null;
+  tags?: string[];
+  isActive?: boolean;
+}
+
+/**
+ * Validates that a contact insert targets only workspaces where the
+ * authenticated user holds an active membership and that created_by matches
+ * the authenticated user's JWT identity.
+ */
+export function validatePersonInsertContext(params: {
+  authUserId: string;
+  createdBy: string;
+  primaryWorkspaceId: string;
+  associations: readonly PersonAssociationInput[];
+  activeMemberWorkspaceIds: readonly string[];
+}): {
+  workspaceId: string;
+  createdBy: string;
+  associations: PersonAssociationInput[];
+} {
+  const authUid = params.authUserId.trim();
+  if (!authUid) {
+    throw new Error("Your session has expired. Please sign in again.");
+  }
+  if (params.createdBy !== authUid) {
+    throw new Error("Authenticated user mismatch for contact creation.");
+  }
+
+  const activeSet = new Set(params.activeMemberWorkspaceIds);
+  if (!activeSet.has(params.primaryWorkspaceId)) {
+    throw new Error(
+      "You do not have an active membership in the selected primary workspace.",
+    );
+  }
+
+  const seen = new Set<string>();
+  const validatedAssociations: PersonAssociationInput[] = [];
+  for (const assoc of params.associations) {
+    if (!activeSet.has(assoc.workspaceId)) {
+      throw new Error(
+        "One or more selected companies are outside your active workspace memberships.",
+      );
+    }
+    if (seen.has(assoc.workspaceId)) continue;
+    seen.add(assoc.workspaceId);
+    validatedAssociations.push(assoc);
+  }
+
+  return {
+    workspaceId: params.primaryWorkspaceId,
+    createdBy: authUid,
+    associations: validatedAssociations,
+  };
+}
+

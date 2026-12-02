@@ -38,6 +38,7 @@ async function MoneyContent({
         projects={res.data.projects}
         customCategoriesByWorkspace={res.data.customCategoriesByWorkspace}
         summary={res.data.summary}
+        reporting={res.data.reporting}
         schemaPending={res.schemaPending}
         errorMessage={res.errorMessage}
         initialTab={params.tab ?? "overview"}

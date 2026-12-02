@@ -183,6 +183,9 @@ export interface StorageUploadIntentPayload {
   workspaceId: string;
   objectKey: string;
   category: string;
+  customCategoryId?: string | null;
+  sourceDocumentId?: string | null;
+  contentHash?: string | null;
   title: string;
   fileName: string;
   mimeType: string;
@@ -191,6 +194,170 @@ export interface StorageUploadIntentPayload {
   transactionId: string | null;
   projectId: string | null;
   exp: number;
+}
+
+export function computeSha256Hex(bytes: Uint8Array): string {
+  return crypto.createHash("sha256").update(bytes).digest("hex").toLowerCase();
+}
+
+export async function findActiveDocumentByContentHashInWorkspace(
+  supabase: ServerSupabaseClient,
+  workspaceId: string,
+  contentHash: string | null | undefined,
+): Promise<{
+  id: string;
+  objectKey: string;
+  fileName: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  title: string;
+} | null> {
+  const normalized = contentHash?.trim().toLowerCase();
+  if (!normalized || !/^[a-f0-9]{64}$/.test(normalized)) {
+    return null;
+  }
+
+  const [{ data: settingsRow }, { data: docs }] = await Promise.all([
+    supabase
+      .from("workspace_settings")
+      .select("settings")
+      .eq("workspace_id", workspaceId)
+      .maybeSingle<{ settings?: Record<string, unknown> }>(),
+    supabase
+      .from("document_metadata")
+      .select("id, r2_object_key, storage_object_key, file_name, mime_type, file_size_bytes, title, deleted_at")
+      .eq("workspace_id", workspaceId)
+      .is("deleted_at", null),
+  ]);
+
+  const rawHashes =
+    settingsRow?.settings &&
+    typeof settingsRow.settings === "object" &&
+    !Array.isArray(settingsRow.settings)
+      ? (settingsRow.settings as Record<string, unknown>).document_content_hashes
+      : null;
+
+  if (!rawHashes || typeof rawHashes !== "object" || Array.isArray(rawHashes)) {
+    return null;
+  }
+
+  const activeById = new Map(
+    (docs ?? []).map((d) => [d.id, d]),
+  );
+
+  for (const [docId, hash] of Object.entries(rawHashes as Record<string, unknown>)) {
+    if (typeof hash === "string" && hash.trim().toLowerCase() === normalized) {
+      const match = activeById.get(docId);
+      if (match) {
+        return {
+          id: match.id,
+          objectKey:
+            (match as { storage_object_key?: string | null }).storage_object_key ??
+            match.r2_object_key,
+          fileName: match.file_name,
+          mimeType: match.mime_type,
+          fileSizeBytes: match.file_size_bytes,
+          title: match.title,
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
+async function persistWorkspaceSettingsRow(
+  supabase: ServerSupabaseClient,
+  workspaceId: string,
+  nextSettings: Record<string, unknown>,
+  rowExists: boolean,
+): Promise<void> {
+  if (rowExists) {
+    await supabase
+      .from("workspace_settings")
+      .update({ settings: nextSettings })
+      .eq("workspace_id", workspaceId);
+    return;
+  }
+  await supabase.from("workspace_settings").insert({
+    workspace_id: workspaceId,
+    settings: nextSettings,
+  });
+}
+
+export async function assignDocumentContentHashInSettings(
+  supabase: ServerSupabaseClient,
+  workspaceId: string,
+  documentId: string,
+  contentHash: string | null | undefined,
+): Promise<void> {
+  const normalized = contentHash?.trim().toLowerCase();
+  if (!normalized || !/^[a-f0-9]{64}$/.test(normalized)) return;
+
+  const { data: row } = await supabase
+    .from("workspace_settings")
+    .select("workspace_id, settings")
+    .eq("workspace_id", workspaceId)
+    .maybeSingle<{ workspace_id?: string; settings?: Record<string, unknown> }>();
+
+  const currentSettings =
+    row?.settings && typeof row.settings === "object" ? row.settings : {};
+  const rawHashes =
+    currentSettings.document_content_hashes &&
+    typeof currentSettings.document_content_hashes === "object" &&
+    !Array.isArray(currentSettings.document_content_hashes)
+      ? { ...(currentSettings.document_content_hashes as Record<string, string>) }
+      : {};
+
+  rawHashes[documentId] = normalized;
+
+  await persistWorkspaceSettingsRow(
+    supabase,
+    workspaceId,
+    {
+      ...currentSettings,
+      document_content_hashes: rawHashes,
+    },
+    Boolean(row?.workspace_id),
+  );
+}
+
+export async function assignDocumentCustomCategoryInSettings(
+  supabase: ServerSupabaseClient,
+  workspaceId: string,
+  documentId: string,
+  customCategoryId: string | null | undefined,
+): Promise<void> {
+  const { data: row } = await supabase
+    .from("workspace_settings")
+    .select("workspace_id, settings")
+    .eq("workspace_id", workspaceId)
+    .maybeSingle<{ workspace_id?: string; settings?: Record<string, unknown> }>();
+
+  const currentSettings =
+    row?.settings && typeof row.settings === "object" ? row.settings : {};
+  const rawAssignments =
+    currentSettings.document_category_assignments &&
+    typeof currentSettings.document_category_assignments === "object" &&
+    !Array.isArray(currentSettings.document_category_assignments)
+      ? { ...(currentSettings.document_category_assignments as Record<string, string>) }
+      : {};
+
+  if (customCategoryId && customCategoryId.trim()) {
+    rawAssignments[documentId] = customCategoryId.trim();
+  } else {
+    delete rawAssignments[documentId];
+  }
+
+  await persistWorkspaceSettingsRow(
+    supabase,
+    workspaceId,
+    {
+      ...currentSettings,
+      document_category_assignments: rawAssignments,
+    },
+    Boolean(row?.workspace_id),
+  );
 }
 
 function getOptionalServerUploadSigningSecret(): string | null {

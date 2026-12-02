@@ -35,6 +35,8 @@ async function DocumentsContent({
       <DocumentsManager
         documents={res.data.documents}
         notes={res.data.notes}
+        documentCategoriesByWorkspace={res.data.documentCategoriesByWorkspace}
+        companyLogosByWorkspace={res.data.companyLogosByWorkspace}
         schemaPending={res.schemaPending}
         errorMessage={res.errorMessage}
         r2Configured={storageReady}

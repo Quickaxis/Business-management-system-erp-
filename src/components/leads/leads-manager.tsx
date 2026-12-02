@@ -38,7 +38,10 @@ import { Input } from "@/components/ui/input";
 import { TablePagination } from "@/components/ui/table-pagination";
 import { Textarea } from "@/components/ui/textarea";
 import { useWorkspace } from "@/context/workspace-context";
-import { WorkspaceDestinationField } from "@/components/workspace/workspace-destination-field";
+import {
+  resolveDefaultDestinationWorkspaceId,
+  WorkspaceDestinationField,
+} from "@/components/workspace/workspace-destination-field";
 import {
   createLeadAction,
   updateLeadStageAction,
@@ -156,7 +159,7 @@ export function LeadsManager({
 
   function openAdd() {
     setTargetWorkspaceId(
-      activeWorkspace.kind === "consolidated" ? "" : activeWorkspace.id,
+      resolveDefaultDestinationWorkspaceId(workspaces, activeWorkspace),
     );
     setErr(null);
     setAddOpen(true);

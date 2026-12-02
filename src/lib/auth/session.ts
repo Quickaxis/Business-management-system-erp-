@@ -16,7 +16,7 @@ export interface AuthenticatedAppContext {
   workspaces: Workspace[];
   activeWorkspaceId: string;
   activeWorkspace: Workspace;
-  /** Authorized workspace IDs represented by the active selection (excludes Personal when All Companies is active) */
+  /** Authorized workspace IDs represented by the active selection (General + active companies) */
   scopedWorkspaceIds: string[];
 }
 
@@ -24,13 +24,13 @@ function mapWorkspaceRow(row: WorkspaceRow): Workspace {
   const isPersonal = row.type === "personal";
   return {
     id: row.id,
-    name: row.name,
-    shortLabel: row.name,
+    name: isPersonal ? "General" : row.name,
+    shortLabel: isPersonal ? "General" : row.name,
     kind: isPersonal ? "personal" : "company",
     businessType: row.business_type,
     industryOrSubtitle:
       row.business_type ||
-      (isPersonal ? "Isolated personal workspace" : "Company workspace"),
+      (isPersonal ? "General (personal) records" : "Company workspace"),
     accentHex: isPersonal ? "#1d4ed8" : "#0f172a",
     currency: "INR",
     ownerUserId: row.owner_user_id,
@@ -115,9 +115,6 @@ export const requireAuthenticatedAppContext = cache(
         | "active"
         | "suspended",
     }));
-    const activeCompanyWorkspaces = mappedWorkspaces.filter(
-      (w) => w.kind === "company" && w.status !== "suspended",
-    );
     const companyWorkspaces = mappedWorkspaces.filter(
       (w) => w.kind === "company",
     );
@@ -127,16 +124,11 @@ export const requireAuthenticatedAppContext = cache(
 
     const consolidatedView: Workspace = {
       id: "all-companies",
-      name: "All Companies",
-      shortLabel: "All Companies",
+      name: "Business OS",
+      shortLabel: "Business OS",
       kind: "consolidated",
       businessType: null,
-      industryOrSubtitle:
-        companyWorkspaces.length > 0
-          ? `${companyWorkspaces.length} ${
-              companyWorkspaces.length === 1 ? "company" : "companies"
-            } (excludes Personal)`
-          : "Consolidated business view",
+      industryOrSubtitle: "General and all accessible companies",
       accentHex: "#0f172a",
       currency: "INR",
     };
@@ -147,18 +139,18 @@ export const requireAuthenticatedAppContext = cache(
       ...personalWorkspaces,
     ];
 
-    // Never trust cookie blindly: verify preferredWorkspaceId is in the user's authorized list
-    const matchedWorkspace = allWorkspaces.find(
-      (w) => w.id === preferredWorkspaceId,
-    );
-    const activeWorkspace = matchedWorkspace ?? consolidatedView;
+    // Normal authenticated users always load into the unified Business OS context.
+    // Do not let a stale business_os_workspace cookie trap users in single-company or personal-only mode.
+    void preferredWorkspaceId;
+    const activeWorkspace = consolidatedView;
 
-    const scopedWorkspaceIds =
-      activeWorkspace.kind === "consolidated"
-        ? activeCompanyWorkspaces.map((w) => w.id)
-        : activeWorkspace.status === "suspended"
-          ? []
-          : [activeWorkspace.id];
+    const scopedWorkspaceIds = mappedWorkspaces
+      .filter(
+        (w) =>
+          (w.kind === "company" || w.kind === "personal") &&
+          w.status !== "suspended",
+      )
+      .map((w) => w.id);
 
     const fullName =
       profileData?.full_name?.trim() ||

@@ -8,6 +8,7 @@ import {
 import {
   createStorageSignedUpload,
   evaluateStorageConfiguration,
+  findActiveDocumentByContentHashInWorkspace,
   isStorageConfigured,
   signStorageUploadIntentToken,
   verifyActiveUserAndWorkspaceForStorage,
@@ -73,6 +74,8 @@ export async function POST(request: NextRequest) {
   const {
     workspaceId,
     category,
+    customCategoryId,
+    sourceDocumentId,
     title,
     fileName,
     mimeType,
@@ -111,6 +114,38 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  const rawContentHash =
+    body &&
+    typeof body === "object" &&
+    !Array.isArray(body) &&
+    typeof (body as Record<string, unknown>).contentHash === "string"
+      ? ((body as Record<string, unknown>).contentHash as string).trim().toLowerCase()
+      : null;
+  const contentHash =
+    rawContentHash && /^[a-f0-9]{64}$/.test(rawContentHash)
+      ? rawContentHash
+      : null;
+
+  const existingDuplicate = await findActiveDocumentByContentHashInWorkspace(
+    supabase,
+    workspaceId,
+    contentHash,
+  );
+  if (existingDuplicate) {
+    return NextResponse.json(
+      {
+        ok: true,
+        duplicateOfExisting: true,
+        documentId: existingDuplicate.id,
+        objectKey: existingDuplicate.objectKey,
+        fileName: existingDuplicate.fileName,
+        mimeType: existingDuplicate.mimeType,
+        fileSizeBytes: existingDuplicate.fileSizeBytes,
+      },
+      { status: 200, headers: PRIVATE_NO_STORE },
+    );
+  }
+
   const objectKey = buildWorkspaceObjectKey({
     workspaceId,
     category,
@@ -140,6 +175,9 @@ export async function POST(request: NextRequest) {
       workspaceId,
       objectKey,
       category,
+      customCategoryId: customCategoryId ?? null,
+      sourceDocumentId: sourceDocumentId ?? null,
+      contentHash,
       title,
       fileName: fileValidation.sanitizedFileName,
       mimeType: fileValidation.normalizedMimeType,

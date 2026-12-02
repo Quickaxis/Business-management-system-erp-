@@ -45,7 +45,10 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { WorkspaceDestinationField } from "@/components/workspace/workspace-destination-field";
+import {
+  resolveDefaultDestinationWorkspaceId,
+  WorkspaceDestinationField,
+} from "@/components/workspace/workspace-destination-field";
 import { useWorkspace } from "@/context/workspace-context";
 import {
   createRecurringScheduleAction,
@@ -176,7 +179,7 @@ export function RecurringManager({
   function openCreateModal() {
     setEditingSchedule(null);
     setFWorkspaceId(
-      activeWorkspace.kind === "consolidated" ? "" : activeWorkspace.id,
+      resolveDefaultDestinationWorkspaceId(workspaces, activeWorkspace),
     );
     setFDirection("out");
     setFTitle("");

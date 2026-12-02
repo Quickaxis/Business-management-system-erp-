@@ -3,14 +3,30 @@
 import {
   R2_DIRECT_SERVER_UPLOAD_MAX_BYTES,
   R2_MAX_FILE_BYTES,
+  R2_MAX_FILE_MB,
   validateUploadFileMetadata,
 } from "@/lib/r2/storage-validation";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import type { DocumentCategory } from "@/types/workspace";
 
+async function computeFileSha256Hex(file: File): Promise<string | null> {
+  try {
+    if (typeof crypto === "undefined" || !crypto.subtle) return null;
+    const buffer = await file.arrayBuffer();
+    const digest = await crypto.subtle.digest("SHA-256", buffer);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+  } catch {
+    return null;
+  }
+}
+
 export async function uploadDocumentToR2Client({
   workspaceId,
   category,
+  customCategoryId = null,
+  sourceDocumentId = null,
   title,
   file,
   personId = null,
@@ -20,13 +36,23 @@ export async function uploadDocumentToR2Client({
 }: {
   workspaceId: string;
   category: DocumentCategory;
+  customCategoryId?: string | null;
+  sourceDocumentId?: string | null;
   title: string;
   file: File;
   personId?: string | null;
   transactionId?: string | null;
   projectId?: string | null;
   onProgress?: (label: string) => void;
-}): Promise<{ ok: boolean; documentId?: string; fileName?: string; mimeType?: string; error?: string }> {
+}): Promise<{
+  ok: boolean;
+  documentId?: string;
+  objectKey?: string;
+  fileName?: string;
+  mimeType?: string;
+  duplicateOfExisting?: boolean;
+  error?: string;
+}> {
   const effectiveMime = file.type || "application/octet-stream";
   const preCheck = validateUploadFileMetadata({
     fileName: file.name,
@@ -42,7 +68,10 @@ export async function uploadDocumentToR2Client({
   }
 
   if (file.size > R2_MAX_FILE_BYTES) {
-    return { ok: false, error: "File exceeds maximum 15 MB limit." };
+    return {
+      ok: false,
+      error: `File exceeds maximum ${R2_MAX_FILE_MB} MB storage limit.`,
+    };
   }
 
   try {
@@ -54,6 +83,8 @@ export async function uploadDocumentToR2Client({
       formData.set("file", file);
       formData.set("workspaceId", workspaceId);
       formData.set("category", category);
+      if (customCategoryId) formData.set("customCategoryId", customCategoryId);
+      if (sourceDocumentId) formData.set("sourceDocumentId", sourceDocumentId);
       formData.set("title", title.trim() || preCheck.sanitizedFileName);
       if (personId) formData.set("personId", personId);
       if (transactionId) formData.set("transactionId", transactionId);
@@ -75,19 +106,25 @@ export async function uploadDocumentToR2Client({
       return {
         ok: true,
         documentId: uploadData.documentId,
+        objectKey: uploadData.objectKey,
         fileName: uploadData.fileName ?? preCheck.sanitizedFileName,
         mimeType: uploadData.mimeType ?? preCheck.normalizedMimeType,
+        duplicateOfExisting: Boolean(uploadData.duplicateOfExisting),
       };
     }
 
     // Larger files (4 MB - 15 MB): signed upload URL -> direct upload -> server verification
     onProgress?.("Preparing secure signed upload...");
+    const contentHash = await computeFileSha256Hex(file);
     const intentRes = await fetch("/api/documents/upload-url", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         workspaceId,
         category,
+        customCategoryId: customCategoryId || null,
+        sourceDocumentId: sourceDocumentId || null,
+        contentHash,
         title: title.trim() || preCheck.sanitizedFileName,
         fileName: file.name,
         mimeType: preCheck.normalizedMimeType,
@@ -99,6 +136,16 @@ export async function uploadDocumentToR2Client({
     });
 
     const intentData = await intentRes.json().catch(() => ({}));
+    if (intentRes.ok && intentData.duplicateOfExisting && intentData.documentId) {
+      return {
+        ok: true,
+        documentId: intentData.documentId,
+        objectKey: intentData.objectKey,
+        fileName: intentData.fileName ?? preCheck.sanitizedFileName,
+        mimeType: intentData.mimeType ?? preCheck.normalizedMimeType,
+        duplicateOfExisting: true,
+      };
+    }
     if (!intentRes.ok || !intentData.uploadUrl || !intentData.uploadToken) {
       return {
         ok: false,
@@ -136,15 +183,25 @@ export async function uploadDocumentToR2Client({
         };
       }
     } else {
-      const putRes = await fetch(intentData.uploadUrl, {
-        method: "PUT",
-        headers: {
-          "Content-Type": intentData.mimeType ?? preCheck.normalizedMimeType,
-        },
-        body: file,
+      const putOk = await new Promise<boolean>((resolve) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("PUT", intentData.uploadUrl);
+        xhr.setRequestHeader(
+          "Content-Type",
+          intentData.mimeType ?? preCheck.normalizedMimeType!,
+        );
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable && ev.total > 0) {
+            const pct = Math.min(99, Math.round((ev.loaded / ev.total) * 100));
+            onProgress?.(`Uploading ${pct}%...`);
+          }
+        };
+        xhr.onload = () => resolve(xhr.status >= 200 && xhr.status < 300);
+        xhr.onerror = () => resolve(false);
+        xhr.send(file);
       });
 
-      if (!putRes.ok) {
+      if (!putOk) {
         return {
           ok: false,
           error: "Private storage bucket rejected the uploaded file.",
@@ -174,8 +231,10 @@ export async function uploadDocumentToR2Client({
     return {
       ok: true,
       documentId: completeData.documentId,
+      objectKey: completeData.objectKey,
       fileName: completeData.fileName ?? preCheck.sanitizedFileName,
       mimeType: completeData.mimeType ?? preCheck.normalizedMimeType,
+      duplicateOfExisting: Boolean(completeData.duplicateOfExisting),
     };
   } catch {
     return { ok: false, error: "Network error while uploading file." };

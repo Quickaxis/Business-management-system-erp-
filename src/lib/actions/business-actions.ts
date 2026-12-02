@@ -8,6 +8,7 @@ import {
 } from "@/lib/r2/client";
 import {
   cleanupStorageObjectAfterPermanentDelete,
+  assignDocumentCustomCategoryInSettings,
   getActiveStorageProvider,
   getStorageObjectHeaderBytes,
   headStorageObject,
@@ -18,13 +19,24 @@ import {
 } from "@/lib/storage/service";
 import { createSupabaseActionClient } from "@/lib/supabase/action";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
+import { validatePersonInsertContext } from "@/lib/people/central-people-rules";
+import {
+  evaluateActiveAccountAndWorkspaceAccess,
+  evaluateActiveUserAccess,
+} from "@/lib/auth/suspension-guard";
 import {
   fromPaise,
   isSettledPaymentStatus,
   toPaise,
 } from "@/lib/finance/financial-rules";
 import {
+  DOCUMENT_CATEGORIES,
+  documentCategoryArchiveSchema,
+  documentCategoryCreateSchema,
+  documentCategoryDeleteSchema,
+  documentCategoryUpdateSchema,
   documentMetadataCreateSchema,
+  documentMetadataUpdateSchema,
   formatZodError,
   leadActivitySchema,
   leadCreateSchema,
@@ -43,7 +55,10 @@ import {
   budgetUpdateSchema,
   obligationCreateSchema,
   parseCustomCategoriesFromSettings,
+  parseDocumentCategoriesFromSettings,
+  parseDocumentCategoryAssignmentsFromSettings,
   parseVoucherBrandingFromSettings,
+  type StoredDocumentCategory,
   personCreateSchema,
   personUpdateSchema,
   personWorkspaceLinkSchema,
@@ -94,6 +109,7 @@ import { z } from "zod";
 import type {
   PersonRole,
   WorkspaceCustomCategory,
+  WorkspaceDocumentCategory,
   WorkspaceVoucherBranding,
 } from "@/types/workspace";
 
@@ -103,7 +119,7 @@ export interface ActionResult<T = unknown> {
   data?: T;
 }
 
-async function requireAuthedUserAndWorkspace(workspaceId: string) {
+async function requireAuthedActiveUser() {
   if (!isSupabaseConfigured()) {
     throw new Error("Supabase configuration is missing.");
   }
@@ -118,28 +134,102 @@ async function requireAuthedUserAndWorkspace(workspaceId: string) {
     throw new Error("Your session has expired. Please sign in again.");
   }
 
-  const wsExt = await supabase
-    .from("workspaces")
-    .select("id, status")
-    .eq("id", workspaceId)
+  const profileExt = await supabase
+    .from("profiles")
+    .select("account_status")
+    .eq("id", user.id)
     .maybeSingle();
+
+  const profileError =
+    profileExt.error && isMissingColumnError(profileExt.error)
+      ? null
+      : profileExt.error;
+
+  const decision = evaluateActiveUserAccess({
+    userId: user.id,
+    profileAccountStatus:
+      (profileExt.data as { account_status?: string } | null)?.account_status ??
+      null,
+    profileError,
+  });
+
+  if (!decision.allowed) {
+    throw new Error(decision.reason);
+  }
+
+  return { supabase, user };
+}
+
+async function requireAuthedUserAndWorkspace(workspaceId: string) {
+  if (!z.string().uuid().safeParse(workspaceId).success) {
+    throw new Error("Invalid workspace identifier.");
+  }
+
+  if (!isSupabaseConfigured()) {
+    throw new Error("Supabase configuration is missing.");
+  }
+
+  const supabase = await createSupabaseActionClient();
+  const {
+    data: { user },
+    error: authError,
+  } = await supabase.auth.getUser();
+
+  if (authError || !user) {
+    throw new Error("Your session has expired. Please sign in again.");
+  }
+
+  const [profileExt, wsExt, memberRes] = await Promise.all([
+    supabase
+      .from("profiles")
+      .select("account_status")
+      .eq("id", user.id)
+      .maybeSingle(),
+    supabase
+      .from("workspaces")
+      .select("id, status, owner_user_id")
+      .eq("id", workspaceId)
+      .maybeSingle(),
+    supabase
+      .from("workspace_members")
+      .select("workspace_id, role, status")
+      .eq("workspace_id", workspaceId)
+      .eq("user_id", user.id)
+      .maybeSingle(),
+  ]);
+
+  const profileError =
+    profileExt.error && isMissingColumnError(profileExt.error)
+      ? null
+      : profileExt.error;
 
   const wsRes =
     wsExt.error && isMissingColumnError(wsExt.error)
       ? await supabase
           .from("workspaces")
-          .select("id")
+          .select("id, owner_user_id")
           .eq("id", workspaceId)
           .maybeSingle()
       : wsExt;
 
-  if (!wsRes.data) {
-    throw new Error("You are not authorized for the selected workspace.");
-  }
-  if ((wsRes.data as { status?: string }).status === "suspended") {
-    throw new Error(
-      "This workspace is currently suspended by Platform Administration.",
-    );
+  const decision = evaluateActiveAccountAndWorkspaceAccess({
+    userId: user.id,
+    profileAccountStatus:
+      (profileExt.data as { account_status?: string } | null)?.account_status ??
+      null,
+    profileError,
+    workspaceRecord: wsRes.data as
+      | { id: string; status?: string | null; owner_user_id?: string | null }
+      | null,
+    workspaceError: wsRes.error,
+    membershipRecord: memberRes.data as
+      | { workspace_id?: string; role?: string | null; status?: string | null }
+      | null,
+    membershipError: memberRes.error,
+  });
+
+  if (!decision.allowed) {
+    throw new Error(decision.reason);
   }
 
   return { supabase, user };
@@ -182,6 +272,12 @@ function formatDbError(error: { code?: string; message?: string } | null): strin
   }
   if (error.code === "23505") {
     return "A duplicate record with this phone number or identifier already exists in this workspace.";
+  }
+  if (
+    error.code === "42501" ||
+    /row-level security/i.test(error.message ?? "")
+  ) {
+    return "You do not have permission to save this record in the selected workspace. Verify your active workspace membership and try again.";
   }
   return error.message || "Unable to complete request.";
 }
@@ -403,12 +499,22 @@ export async function createPersonAction(
           ];
 
     // Authorize every target workspace BEFORE inserting any row
+    const activeMemberWorkspaceIds = new Set<string>([parsed.data.workspaceId]);
     for (const assoc of associations) {
       await requireAuthedUserAndWorkspace(assoc.workspaceId);
+      activeMemberWorkspaceIds.add(assoc.workspaceId);
     }
 
+    const validatedInsert = validatePersonInsertContext({
+      authUserId: user.id,
+      createdBy: user.id,
+      primaryWorkspaceId: parsed.data.workspaceId,
+      associations,
+      activeMemberWorkspaceIds: Array.from(activeMemberWorkspaceIds),
+    });
+
     // If associating with multiple workspaces, verify migration 007 table exists BEFORE insert
-    if (associations.length > 1) {
+    if (validatedInsert.associations.length > 1) {
       const { error: probeErr } = await supabase
         .from("person_workspace_links")
         .select("id")
@@ -422,6 +528,7 @@ export async function createPersonAction(
       }
     }
 
+    const personId = crypto.randomUUID();
     const dbRoles: PersonRole[] = [...parsed.data.roles];
     const primaryNotes = parsed.data.notes ?? parsed.data.generalNotes;
     const legacyNotes = mergeLegacyBusinessNotes(
@@ -431,7 +538,8 @@ export async function createPersonAction(
     );
 
     const buildBasePayload = (rolesVal: PersonRole[], tagsVal: string[], useLegacyNotes: boolean) => ({
-      workspace_id: parsed.data.workspaceId,
+      id: personId,
+      workspace_id: validatedInsert.workspaceId,
       full_name: parsed.data.fullName,
       mobile: parsed.data.mobile,
       normalized_mobile: normalizedMobile,
@@ -442,9 +550,11 @@ export async function createPersonAction(
       city: parsed.data.city,
       notes: useLegacyNotes ? legacyNotes : primaryNotes,
       tags: tagsVal,
-      created_by: user.id,
+      created_by: validatedInsert.createdBy,
     });
 
+    // Omit .select() / RETURNING so PostgreSQL does not evaluate STABLE
+    // private.can_access_person(id) before the inserted row is visible.
     const runPersonInsert = async (rolesVal: PersonRole[], tagsVal: string[]) => {
       const extAttempt = await supabase
         .from("people")
@@ -454,16 +564,12 @@ export async function createPersonAction(
           business_name: parsed.data.businessName,
           gstin: parsed.data.gstin,
           general_notes: parsed.data.generalNotes ?? parsed.data.notes,
-        })
-        .select("id, full_name")
-        .single();
+        });
 
       if (isMissingColumnError(extAttempt.error)) {
         return supabase
           .from("people")
-          .insert(buildBasePayload(rolesVal, tagsVal, true))
-          .select("id, full_name")
-          .single();
+          .insert(buildBasePayload(rolesVal, tagsVal, true));
       }
       return extAttempt;
     };
@@ -478,24 +584,24 @@ export async function createPersonAction(
       insertRes = await runPersonInsert(encoded.roles, encoded.tags);
     }
 
-    const { data, error } = insertRes;
+    const { error } = insertRes;
 
-    if (error || !data) {
+    if (error) {
       return { status: "error", message: formatDbError(error) };
     }
 
-    for (const assoc of associations) {
+    for (const assoc of validatedInsert.associations) {
       let { error: linkErr } = await supabase
         .from("person_workspace_links")
         .upsert(
           {
-            person_id: data.id,
+            person_id: personId,
             workspace_id: assoc.workspaceId,
             roles: assoc.roles,
             company_notes: assoc.companyNotes ?? null,
             tags: assoc.tags ?? [],
             is_active: assoc.isActive ?? true,
-            created_by: user.id,
+            created_by: validatedInsert.createdBy,
           },
           { onConflict: "person_id,workspace_id" },
         );
@@ -505,20 +611,20 @@ export async function createPersonAction(
           .from("person_workspace_links")
           .upsert(
             {
-              person_id: data.id,
+              person_id: personId,
               workspace_id: assoc.workspaceId,
               roles: encoded.roles,
               company_notes: assoc.companyNotes ?? null,
               tags: encoded.tags,
               is_active: assoc.isActive ?? true,
-              created_by: user.id,
+              created_by: validatedInsert.createdBy,
             },
             { onConflict: "person_id,workspace_id" },
           ));
       }
       if (linkErr) {
         if (
-          associations.length === 1 &&
+          validatedInsert.associations.length === 1 &&
           (linkErr.code === "42P01" || linkErr.code === "PGRST205")
         ) {
           break;
@@ -530,8 +636,8 @@ export async function createPersonAction(
     revalidateAllModules();
     return {
       status: "success",
-      message: `Added ${data.full_name}.`,
-      data: { id: data.id, fullName: data.full_name },
+      message: `Added ${parsed.data.fullName}.`,
+      data: { id: personId, fullName: parsed.data.fullName },
     };
   } catch (err) {
     return {
@@ -893,30 +999,31 @@ export async function recordTransactionAction(
       }
 
       if (!resolvedPersonId) {
+        const inlinePersonId = crypto.randomUUID();
         const inlineRoles: PersonRole[] = parsed.data.newPersonRole
           ? [parsed.data.newPersonRole]
           : [];
-        let { data: createdPerson, error: personErr } = await supabase
+        let { error: personErr } = await supabase
           .from("people")
           .insert({
+            id: inlinePersonId,
             workspace_id: parsed.data.workspaceId,
             full_name: parsed.data.newPersonName,
             mobile: parsed.data.newPersonMobile,
             normalized_mobile: norm,
             roles: inlineRoles,
             created_by: user.id,
-          })
-          .select("id")
-          .single();
+          });
 
         if (
           isCheckConstraintError(personErr) &&
           (inlineRoles.length === 0 || inlineRoles.includes("friend"))
         ) {
           const encoded = encodePre008RolesAndTags(inlineRoles, []);
-          ({ data: createdPerson, error: personErr } = await supabase
+          ({ error: personErr } = await supabase
             .from("people")
             .insert({
+              id: inlinePersonId,
               workspace_id: parsed.data.workspaceId,
               full_name: parsed.data.newPersonName,
               mobile: parsed.data.newPersonMobile,
@@ -924,15 +1031,13 @@ export async function recordTransactionAction(
               roles: encoded.roles,
               tags: encoded.tags,
               created_by: user.id,
-            })
-            .select("id")
-            .single());
+            }));
         }
 
-        if (personErr || !createdPerson) {
+        if (personErr) {
           return { status: "error", message: formatDbError(personErr) };
         }
-        resolvedPersonId = createdPerson.id;
+        resolvedPersonId = inlinePersonId;
 
         let { error: inlineLinkErr } = await supabase
           .from("person_workspace_links")
@@ -1486,9 +1591,11 @@ export async function convertLeadToPersonAction(
     }
 
     if (!personId) {
-      const { data: createdPerson, error: personErr } = await supabase
+      const newPersonId = crypto.randomUUID();
+      const { error: personErr } = await supabase
         .from("people")
         .insert({
+          id: newPersonId,
           workspace_id: workspaceId,
           full_name: lead.lead_name,
           mobile: lead.mobile,
@@ -1498,14 +1605,12 @@ export async function convertLeadToPersonAction(
           city: lead.location,
           notes: lead.requirements ?? lead.notes,
           created_by: user.id,
-        })
-        .select("id")
-        .single();
+        });
 
-      if (personErr || !createdPerson) {
+      if (personErr) {
         return { status: "error", message: formatDbError(personErr) };
       }
-      personId = createdPerson.id;
+      personId = newPersonId;
     }
 
     const nowIso = new Date().toISOString();
@@ -1745,6 +1850,484 @@ export async function updateNoteAction(input: unknown): Promise<ActionResult> {
   }
 }
 
+export async function deleteNoteAction(
+  noteId: string,
+  workspaceId: string,
+): Promise<ActionResult> {
+  if (!noteId || !workspaceId) {
+    return { status: "error", message: "Invalid note reference." };
+  }
+
+  try {
+    const { supabase } = await requireAuthedUserAndWorkspace(workspaceId);
+    const { error } = await supabase
+      .from("notes")
+      .delete()
+      .eq("id", noteId)
+      .eq("workspace_id", workspaceId);
+
+    if (error) {
+      return { status: "error", message: formatDbError(error) };
+    }
+
+    revalidateAllModules();
+    return { status: "success", message: "Note deleted." };
+  } catch (err) {
+    return {
+      status: "error",
+      message: err instanceof Error ? err.message : "Unable to delete note.",
+    };
+  }
+}
+
+export async function updateDocumentMetadataAction(
+  input: unknown,
+): Promise<ActionResult> {
+  const parsed = documentMetadataUpdateSchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      status: "error",
+      message: formatZodError(parsed.error, "Invalid document update."),
+    };
+  }
+
+  try {
+    const {
+      documentId,
+      workspaceId,
+      targetWorkspaceId,
+      title,
+      category,
+      customCategoryId,
+      personId,
+      transactionId,
+      projectId,
+    } = parsed.data;
+
+    const { supabase } = await requireAuthedUserAndWorkspace(workspaceId);
+    const destinationWorkspaceId = targetWorkspaceId ?? workspaceId;
+
+    if (destinationWorkspaceId !== workspaceId) {
+      await requireAuthedUserAndWorkspace(destinationWorkspaceId);
+    }
+
+    const { error } = await supabase
+      .from("document_metadata")
+      .update({
+        workspace_id: destinationWorkspaceId,
+        title,
+        category,
+        person_id: personId ?? null,
+        transaction_id: transactionId ?? null,
+        project_id: projectId ?? null,
+      })
+      .eq("id", documentId)
+      .eq("workspace_id", workspaceId);
+
+    if (error) {
+      return { status: "error", message: formatDbError(error) };
+    }
+
+    if (destinationWorkspaceId !== workspaceId) {
+      await assignDocumentCustomCategoryInSettings(
+        supabase,
+        workspaceId,
+        documentId,
+        null,
+      );
+    }
+    await assignDocumentCustomCategoryInSettings(
+      supabase,
+      destinationWorkspaceId,
+      documentId,
+      customCategoryId ?? null,
+    );
+
+    revalidateAllModules();
+    return { status: "success", message: "Document updated." };
+  } catch (err) {
+    return {
+      status: "error",
+      message:
+        err instanceof Error ? err.message : "Unable to update document.",
+    };
+  }
+}
+
+const SYSTEM_DOCUMENT_CATEGORY_LABELS = new Set<string>(
+  DOCUMENT_CATEGORIES.map((c) => c.replaceAll("_", " ").toLowerCase()),
+);
+
+export async function createDocumentCategoryAction(
+  input: unknown,
+): Promise<ActionResult<WorkspaceDocumentCategory>> {
+  const parsed = documentCategoryCreateSchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      status: "error",
+      message: formatZodError(parsed.error, "Invalid category details."),
+    };
+  }
+
+  try {
+    const { supabase } = await requireAuthedUserAndWorkspace(
+      parsed.data.workspaceId,
+    );
+    const settings = await readWorkspaceSettingsJson(
+      supabase,
+      parsed.data.workspaceId,
+    );
+    const existing = parseDocumentCategoriesFromSettings(
+      parsed.data.workspaceId,
+      settings,
+    );
+    const lowerName = parsed.data.name.toLowerCase();
+
+    if (SYSTEM_DOCUMENT_CATEGORY_LABELS.has(lowerName)) {
+      return {
+        status: "error",
+        message: `"${parsed.data.name}" is already a protected system category.`,
+      };
+    }
+
+    const dup = existing.find((c) => c.name.toLowerCase() === lowerName);
+    if (dup) {
+      return {
+        status: "error",
+        message: dup.archived
+          ? `"${dup.name}" already exists as an archived category here.`
+          : `"${dup.name}" already exists in this source.`,
+      };
+    }
+
+    const newItem: StoredDocumentCategory = {
+      id: crypto.randomUUID(),
+      name: parsed.data.name,
+      description: parsed.data.description ?? null,
+      icon: parsed.data.icon ?? null,
+      color: parsed.data.color ?? null,
+      archived: false,
+      createdAt: new Date().toISOString(),
+    };
+
+    const nextList: StoredDocumentCategory[] = [
+      ...existing.map(
+        ({ id, name, description, icon, color, archived, createdAt }) => ({
+          id,
+          name,
+          description,
+          icon,
+          color,
+          archived,
+          createdAt,
+        }),
+      ),
+      newItem,
+    ];
+
+    const { error } = await saveWorkspaceSettingsJson(
+      supabase,
+      parsed.data.workspaceId,
+      {
+        ...settings,
+        document_categories: nextList,
+      },
+    );
+
+    if (error) {
+      return { status: "error", message: formatDbError(error) };
+    }
+
+    revalidateAllModules();
+    return {
+      status: "success",
+      message: `Created category "${newItem.name}".`,
+      data: {
+        id: newItem.id,
+        workspaceId: parsed.data.workspaceId,
+        name: newItem.name,
+        description: newItem.description ?? null,
+        icon: newItem.icon ?? null,
+        color: newItem.color ?? null,
+        archived: false,
+        createdAt: newItem.createdAt!,
+      },
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message:
+        err instanceof Error ? err.message : "Unable to create category.",
+    };
+  }
+}
+
+export async function updateDocumentCategoryAction(
+  input: unknown,
+): Promise<ActionResult<WorkspaceDocumentCategory>> {
+  const parsed = documentCategoryUpdateSchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      status: "error",
+      message: formatZodError(parsed.error, "Invalid category update."),
+    };
+  }
+
+  try {
+    const { supabase } = await requireAuthedUserAndWorkspace(
+      parsed.data.workspaceId,
+    );
+    const settings = await readWorkspaceSettingsJson(
+      supabase,
+      parsed.data.workspaceId,
+    );
+    const existing = parseDocumentCategoriesFromSettings(
+      parsed.data.workspaceId,
+      settings,
+    );
+    const target = existing.find((c) => c.id === parsed.data.categoryId);
+    if (!target) {
+      return { status: "error", message: "Custom category not found." };
+    }
+
+    const lowerName = parsed.data.name.toLowerCase();
+    if (SYSTEM_DOCUMENT_CATEGORY_LABELS.has(lowerName)) {
+      return {
+        status: "error",
+        message: `"${parsed.data.name}" is a protected system category name.`,
+      };
+    }
+
+    const dup = existing.find(
+      (c) =>
+        c.id !== target.id && c.name.toLowerCase() === lowerName,
+    );
+    if (dup) {
+      return {
+        status: "error",
+        message: `Another category named "${dup.name}" already exists.`,
+      };
+    }
+
+    const updatedItem: WorkspaceDocumentCategory = {
+      ...target,
+      name: parsed.data.name,
+      description: parsed.data.description ?? null,
+      icon: parsed.data.icon ?? null,
+      color: parsed.data.color ?? null,
+    };
+
+    const nextList: StoredDocumentCategory[] = existing.map((c) => {
+      const item = c.id === target.id ? updatedItem : c;
+      return {
+        id: item.id,
+        name: item.name,
+        description: item.description,
+        icon: item.icon,
+        color: item.color,
+        archived: item.archived,
+        createdAt: item.createdAt,
+      };
+    });
+
+    const { error } = await saveWorkspaceSettingsJson(
+      supabase,
+      parsed.data.workspaceId,
+      {
+        ...settings,
+        document_categories: nextList,
+      },
+    );
+
+    if (error) {
+      return { status: "error", message: formatDbError(error) };
+    }
+
+    revalidateAllModules();
+    return {
+      status: "success",
+      message: `Updated category "${updatedItem.name}".`,
+      data: updatedItem,
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message:
+        err instanceof Error ? err.message : "Unable to update category.",
+    };
+  }
+}
+
+export async function archiveDocumentCategoryAction(
+  input: unknown,
+): Promise<ActionResult> {
+  const parsed = documentCategoryArchiveSchema.safeParse(input);
+  if (!parsed.success) {
+    return { status: "error", message: "Invalid category reference." };
+  }
+
+  try {
+    const { supabase } = await requireAuthedUserAndWorkspace(
+      parsed.data.workspaceId,
+    );
+    const settings = await readWorkspaceSettingsJson(
+      supabase,
+      parsed.data.workspaceId,
+    );
+    const existing = parseDocumentCategoriesFromSettings(
+      parsed.data.workspaceId,
+      settings,
+    );
+    const target = existing.find((c) => c.id === parsed.data.categoryId);
+    if (!target) {
+      return { status: "error", message: "Custom category not found." };
+    }
+
+    const nextList: StoredDocumentCategory[] = existing.map((c) => ({
+      id: c.id,
+      name: c.name,
+      description: c.description,
+      icon: c.icon,
+      color: c.color,
+      archived: c.id === target.id ? parsed.data.archived : c.archived,
+      createdAt: c.createdAt,
+    }));
+
+    const { error } = await saveWorkspaceSettingsJson(
+      supabase,
+      parsed.data.workspaceId,
+      {
+        ...settings,
+        document_categories: nextList,
+      },
+    );
+
+    if (error) {
+      return { status: "error", message: formatDbError(error) };
+    }
+
+    revalidateAllModules();
+    return {
+      status: "success",
+      message: parsed.data.archived
+        ? `Archived "${target.name}".`
+        : `Restored "${target.name}".`,
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message:
+        err instanceof Error ? err.message : "Unable to update category.",
+    };
+  }
+}
+
+export async function deleteDocumentCategoryAction(
+  input: unknown,
+): Promise<ActionResult> {
+  const parsed = documentCategoryDeleteSchema.safeParse(input);
+  if (!parsed.success) {
+    return { status: "error", message: "Invalid category reference." };
+  }
+
+  try {
+    const {
+      workspaceId,
+      categoryId,
+      reassignToCategory,
+      reassignToCustomCategoryId,
+    } = parsed.data;
+    const { supabase } = await requireAuthedUserAndWorkspace(workspaceId);
+    const settings = await readWorkspaceSettingsJson(supabase, workspaceId);
+    const existing = parseDocumentCategoriesFromSettings(workspaceId, settings);
+    const target = existing.find((c) => c.id === categoryId);
+    if (!target) {
+      return { status: "error", message: "Custom category not found." };
+    }
+
+    const assignments = parseDocumentCategoryAssignmentsFromSettings(settings);
+    const assignedDocIds = Object.entries(assignments)
+      .filter(([, catId]) => catId === categoryId)
+      .map(([docId]) => docId);
+
+    let activeAssignedIds: string[] = [];
+    if (assignedDocIds.length > 0) {
+      const { data: activeDocs } = await supabase
+        .from("document_metadata")
+        .select("id")
+        .eq("workspace_id", workspaceId)
+        .in("id", assignedDocIds)
+        .is("deleted_at", null);
+      activeAssignedIds = (activeDocs ?? []).map((d) => d.id);
+    }
+
+    if (activeAssignedIds.length > 0 && !reassignToCategory) {
+      return {
+        status: "error",
+        message: `"${target.name}" is used by ${activeAssignedIds.length} document(s). Choose a replacement category to reassign them first.`,
+      };
+    }
+
+    if (activeAssignedIds.length > 0 && reassignToCategory) {
+      await supabase
+        .from("document_metadata")
+        .update({ category: reassignToCategory })
+        .eq("workspace_id", workspaceId)
+        .in("id", activeAssignedIds);
+    }
+
+    const nextAssignments: Record<string, string> = { ...assignments };
+    for (const docId of assignedDocIds) {
+      if (reassignToCustomCategoryId && activeAssignedIds.includes(docId)) {
+        nextAssignments[docId] = reassignToCustomCategoryId;
+      } else {
+        delete nextAssignments[docId];
+      }
+    }
+
+    const nextList: StoredDocumentCategory[] = existing
+      .filter((c) => c.id !== categoryId)
+      .map(({ id, name, description, icon, color, archived, createdAt }) => ({
+        id,
+        name,
+        description,
+        icon,
+        color,
+        archived,
+        createdAt,
+      }));
+
+    const { error } = await saveWorkspaceSettingsJson(
+      supabase,
+      workspaceId,
+      {
+        ...settings,
+        document_categories: nextList,
+        document_category_assignments: nextAssignments,
+      },
+    );
+
+    if (error) {
+      return { status: "error", message: formatDbError(error) };
+    }
+
+    revalidateAllModules();
+    return {
+      status: "success",
+      message:
+        activeAssignedIds.length > 0
+          ? `Reassigned ${activeAssignedIds.length} document(s) and deleted "${target.name}".`
+          : `Deleted category "${target.name}".`,
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message:
+        err instanceof Error ? err.message : "Unable to delete category.",
+    };
+  }
+}
+
 export async function saveDocumentMetadataAction(
   input: unknown,
 ): Promise<ActionResult<{ id: string }>> {
@@ -1865,6 +2448,37 @@ async function readWorkspaceSettingsJson(
     return { ...(data.settings as Record<string, unknown>) };
   }
   return {};
+}
+
+/**
+ * Persists `workspace_settings.settings` using `.update()` when the row already
+ * exists (created automatically by the `on_workspace_created` trigger) so it
+ * works with `GRANT SELECT, UPDATE` + `workspace_settings_update_owner` RLS
+ * without requiring an `INSERT` grant on `upsert()`. Falls back to `.insert()`
+ * only when no row exists yet.
+ */
+async function saveWorkspaceSettingsJson(
+  supabase: Awaited<ReturnType<typeof createSupabaseActionClient>>,
+  workspaceId: string,
+  nextSettings: Record<string, unknown>,
+) {
+  const { data: existingRow } = await supabase
+    .from("workspace_settings")
+    .select("workspace_id")
+    .eq("workspace_id", workspaceId)
+    .maybeSingle();
+
+  if (existingRow?.workspace_id) {
+    return supabase
+      .from("workspace_settings")
+      .update({ settings: nextSettings })
+      .eq("workspace_id", workspaceId);
+  }
+
+  return supabase.from("workspace_settings").insert({
+    workspace_id: workspaceId,
+    settings: nextSettings,
+  });
 }
 
 function getBuiltInCategoriesForDirection(direction: "in" | "out"): Set<string> {
@@ -3098,15 +3712,7 @@ export async function processDueAutoRecurringAction(
   }
 
   try {
-    const supabase = await createSupabaseActionClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return { status: "error", message: "Authentication required." };
-    }
+    const { supabase } = await requireAuthedActiveUser();
 
     const { data, error } = await supabase.rpc(
       "process_my_due_auto_recurring_schedules",
@@ -3406,20 +4012,7 @@ export async function markNotificationReadAction(
   }
 
   try {
-    if (!isSupabaseConfigured()) {
-      return { status: "error", message: "Supabase configuration is missing." };
-    }
-    const supabase = await createSupabaseActionClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-    if (authError || !user) {
-      return {
-        status: "error",
-        message: "Your session has expired. Please sign in again.",
-      };
-    }
+    const { supabase, user } = await requireAuthedActiveUser();
 
     const { data, error } = await supabase
       .from("notifications")
@@ -3464,20 +4057,7 @@ export async function markAllNotificationsReadAction(
   }
 
   try {
-    if (!isSupabaseConfigured()) {
-      return { status: "error", message: "Supabase configuration is missing." };
-    }
-    const supabase = await createSupabaseActionClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-    if (authError || !user) {
-      return {
-        status: "error",
-        message: "Your session has expired. Please sign in again.",
-      };
-    }
+    const { supabase, user } = await requireAuthedActiveUser();
 
     let query = supabase
       .from("notifications")
@@ -3521,20 +4101,7 @@ export async function deleteNotificationAction(
   }
 
   try {
-    if (!isSupabaseConfigured()) {
-      return { status: "error", message: "Supabase configuration is missing." };
-    }
-    const supabase = await createSupabaseActionClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-    if (authError || !user) {
-      return {
-        status: "error",
-        message: "Your session has expired. Please sign in again.",
-      };
-    }
+    const { supabase, user } = await requireAuthedActiveUser();
 
     const nowIso = new Date().toISOString();
     // Soft-delete preserves (user_id, dedupe_key) uniqueness so automatic sync never resurrects deleted alerts
@@ -3577,20 +4144,7 @@ export async function syncMyNotificationsAction(
   workspaceIds?: string[],
 ): Promise<ActionResult<{ inserted: number }>> {
   try {
-    if (!isSupabaseConfigured()) {
-      return { status: "error", message: "Supabase configuration is missing." };
-    }
-    const supabase = await createSupabaseActionClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-    if (authError || !user) {
-      return {
-        status: "error",
-        message: "Your session has expired. Please sign in again.",
-      };
-    }
+    const { supabase } = await requireAuthedActiveUser();
 
     const cleanIds =
       Array.isArray(workspaceIds) && workspaceIds.length > 0

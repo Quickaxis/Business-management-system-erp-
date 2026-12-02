@@ -303,10 +303,12 @@ export const noteUpdateSchema = noteCreateSchema.extend({
 export const documentUploadRequestSchema = z.object({
   workspaceId: z.string().uuid(),
   category: z.enum(DOCUMENT_CATEGORIES),
+  customCategoryId: optionalTrimmed(80),
+  sourceDocumentId: optionalUuid("Invalid source document ID."),
   title: z.string().trim().min(2).max(160),
   fileName: z.string().trim().min(1).max(255),
   mimeType: z.string().trim().min(3).max(120),
-  fileSizeBytes: z.number().int().positive().max(15 * 1024 * 1024),
+  fileSizeBytes: z.number().int().positive().max(50 * 1024 * 1024),
   personId: z.string().uuid().nullable().optional(),
   transactionId: z.string().uuid().nullable().optional(),
   projectId: z.string().uuid().nullable().optional(),
@@ -679,6 +681,147 @@ export const platformAdminRevokeSchema = z.object({
     .min(3, "Provide a clear revocation reason (at least 3 characters).")
     .max(500, "Reason is too long."),
 });
+
+export const documentMetadataUpdateSchema = z.object({
+  documentId: z.string().uuid("Invalid document ID."),
+  workspaceId: z.string().uuid("Select a valid source."),
+  targetWorkspaceId: z.string().uuid("Select a valid destination.").optional(),
+  title: z
+    .string()
+    .trim()
+    .min(2, "Document name must be at least 2 characters.")
+    .max(160, "Document name must be 160 characters or fewer."),
+  category: z.enum(DOCUMENT_CATEGORIES),
+  customCategoryId: optionalTrimmed(80),
+  personId: optionalUuid("Select a valid person."),
+  transactionId: optionalUuid("Select a valid transaction."),
+  projectId: optionalUuid("Select a valid project."),
+});
+
+export const documentCategoryCreateSchema = z.object({
+  workspaceId: z.string().uuid("Select a valid source."),
+  name: z
+    .string()
+    .trim()
+    .min(2, "Category name must be at least 2 characters.")
+    .max(60, "Category name must be 60 characters or fewer."),
+  description: optionalTrimmed(200),
+  icon: optionalTrimmed(32),
+  color: optionalTrimmed(32),
+});
+
+export const documentCategoryUpdateSchema = z.object({
+  workspaceId: z.string().uuid("Select a valid source."),
+  categoryId: z.string().trim().min(1, "Invalid category ID.").max(80),
+  name: z
+    .string()
+    .trim()
+    .min(2, "Category name must be at least 2 characters.")
+    .max(60, "Category name must be 60 characters or fewer."),
+  description: optionalTrimmed(200),
+  icon: optionalTrimmed(32),
+  color: optionalTrimmed(32),
+});
+
+export const documentCategoryArchiveSchema = z.object({
+  workspaceId: z.string().uuid("Select a valid source."),
+  categoryId: z.string().trim().min(1, "Invalid category ID.").max(80),
+  archived: z.boolean(),
+});
+
+export const documentCategoryDeleteSchema = z.object({
+  workspaceId: z.string().uuid("Select a valid source."),
+  categoryId: z.string().trim().min(1, "Invalid category ID.").max(80),
+  reassignToCategory: z.enum(DOCUMENT_CATEGORIES).optional(),
+  reassignToCustomCategoryId: optionalTrimmed(80),
+});
+
+export interface StoredDocumentCategory {
+  id: string;
+  name: string;
+  description?: string | null;
+  icon?: string | null;
+  color?: string | null;
+  archived?: boolean;
+  createdAt?: string;
+}
+
+export function parseDocumentCategoriesFromSettings(
+  workspaceId: string,
+  settings: unknown,
+): {
+  id: string;
+  workspaceId: string;
+  name: string;
+  description: string | null;
+  icon: string | null;
+  color: string | null;
+  archived: boolean;
+  createdAt: string;
+}[] {
+  if (!settings || typeof settings !== "object") return [];
+  const raw = (settings as { document_categories?: unknown }).document_categories;
+  if (!Array.isArray(raw)) return [];
+  const out: {
+    id: string;
+    workspaceId: string;
+    name: string;
+    description: string | null;
+    icon: string | null;
+    color: string | null;
+    archived: boolean;
+    createdAt: string;
+  }[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const id = typeof obj.id === "string" ? obj.id.trim() : "";
+    const name = typeof obj.name === "string" ? obj.name.trim() : "";
+    if (!id || !name || seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      id,
+      workspaceId,
+      name,
+      description:
+        typeof obj.description === "string" && obj.description.trim()
+          ? obj.description.trim()
+          : null,
+      icon:
+        typeof obj.icon === "string" && obj.icon.trim()
+          ? obj.icon.trim()
+          : null,
+      color:
+        typeof obj.color === "string" && obj.color.trim()
+          ? obj.color.trim()
+          : null,
+      archived: obj.archived === true,
+      createdAt:
+        typeof obj.createdAt === "string" && obj.createdAt
+          ? obj.createdAt
+          : new Date(0).toISOString(),
+    });
+  }
+  return out;
+}
+
+export function parseDocumentCategoryAssignmentsFromSettings(
+  settings: unknown,
+): Record<string, string> {
+  if (!settings || typeof settings !== "object") return {};
+  const raw = (settings as { document_category_assignments?: unknown })
+    .document_category_assignments;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Record<string, string> = {};
+  for (const [docId, catId] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof docId === "string" && typeof catId === "string" && catId.trim()) {
+      out[docId] = catId.trim();
+    }
+  }
+  return out;
+}
+
 
 
 

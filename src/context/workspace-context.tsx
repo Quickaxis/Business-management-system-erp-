@@ -122,10 +122,16 @@ export function WorkspaceProvider({
   const scopedWorkspaceIds = React.useMemo(() => {
     if (activeWorkspace?.kind === "consolidated") {
       return initialWorkspaces
-        .filter((w) => w.kind === "company")
+        .filter(
+          (w) =>
+            (w.kind === "company" || w.kind === "personal") &&
+            w.status !== "suspended",
+        )
         .map((w) => w.id);
     }
-    return activeWorkspace ? [activeWorkspace.id] : [];
+    return activeWorkspace && activeWorkspace.status !== "suspended"
+      ? [activeWorkspace.id]
+      : [];
   }, [activeWorkspace, initialWorkspaces]);
 
   const openQuickCapture = React.useCallback(

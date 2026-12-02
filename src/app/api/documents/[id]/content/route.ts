@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { resolveDownloadHeaders } from "@/lib/r2/client";
 import {
+  createStorageSignedDownloadUrl,
   fetchAuthorizedDocumentForRead,
   getStorageObjectStream,
   isProviderAvailable,
@@ -69,6 +70,51 @@ export async function GET(
     );
   }
 
+  const forceDownload = request.nextUrl.searchParams.get("download") === "1";
+  const headerInfo = resolveDownloadHeaders({
+    fileName: docRes.document.fileName,
+    mimeType: docRes.document.mimeType,
+    forceDownload,
+  });
+
+  // Support HTTP Range requests (206 Partial Content) for incremental PDF.js streaming
+  const rangeHeader = request.headers.get("range");
+  if (rangeHeader && /^bytes=\d*-\d*$/i.test(rangeHeader.trim())) {
+    const signedRes = await createStorageSignedDownloadUrl(supabase, {
+      provider: docRes.document.storageProvider,
+      objectKey: docRes.document.objectKey,
+      contentType: headerInfo.contentType,
+      contentDisposition: headerInfo.contentDisposition,
+      downloadFileName: docRes.document.fileName,
+      expiresSeconds: 60,
+    });
+
+    if (signedRes.ok) {
+      const upstream = await fetch(signedRes.signedUrl, {
+        headers: { Range: rangeHeader.trim() },
+        cache: "no-store",
+      });
+      if (upstream.status === 206 || upstream.status === 200) {
+        const resHeaders = new Headers({
+          "Content-Type": headerInfo.contentType,
+          "Content-Disposition": headerInfo.contentDisposition,
+          "Accept-Ranges": "bytes",
+          "Cache-Control": "private, no-store, max-age=0",
+          "X-Content-Type-Options": "nosniff",
+        });
+        const contentRange = upstream.headers.get("content-range");
+        const contentLength = upstream.headers.get("content-length");
+        if (contentRange) resHeaders.set("Content-Range", contentRange);
+        if (contentLength) resHeaders.set("Content-Length", contentLength);
+
+        return new NextResponse(upstream.body, {
+          status: upstream.status,
+          headers: resHeaders,
+        });
+      }
+    }
+  }
+
   const streamRes = await getStorageObjectStream(
     supabase,
     docRes.document.storageProvider,
@@ -81,13 +127,6 @@ export async function GET(
     );
   }
 
-  const forceDownload = request.nextUrl.searchParams.get("download") === "1";
-  const headerInfo = resolveDownloadHeaders({
-    fileName: docRes.document.fileName,
-    mimeType: docRes.document.mimeType,
-    forceDownload,
-  });
-
   const responseBody: BodyInit =
     streamRes.stream instanceof Uint8Array
       ? Buffer.from(streamRes.stream)
@@ -98,6 +137,7 @@ export async function GET(
     headers: {
       "Content-Type": headerInfo.contentType,
       "Content-Disposition": headerInfo.contentDisposition,
+      "Accept-Ranges": "bytes",
       ...(streamRes.contentLength !== null
         ? { "Content-Length": String(streamRes.contentLength) }
         : {}),
