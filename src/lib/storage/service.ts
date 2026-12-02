@@ -95,6 +95,64 @@ function asSupabaseStorageClient(
   return supabase.storage as unknown as SupabaseStorageClientLike;
 }
 
+const UUID_PATH_RE =
+  /^workspaces\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\//i;
+
+/**
+ * Returns the normal RLS-scoped Supabase Storage client for workspace members.
+ * If the caller is an active Platform Super Admin in a verified DB support
+ * session for the object's exact workspace UUID, uses a server-only storage
+ * client scoped strictly to that validated workspace object path.
+ */
+async function resolveSupabaseStorageClientForObjectKey(
+  supabase: ServerSupabaseClient,
+  objectKey: string,
+): Promise<SupabaseStorageClientLike> {
+  const match = UUID_PATH_RE.exec(objectKey);
+  const workspaceId = match?.[1];
+  if (!workspaceId || !isValidWorkspaceObjectKey(objectKey, workspaceId)) {
+    return asSupabaseStorageClient(supabase);
+  }
+
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) {
+    return asSupabaseStorageClient(supabase);
+  }
+
+  const { data: memberRow } = await supabase
+    .from("workspace_members")
+    .select("workspace_id")
+    .eq("workspace_id", workspaceId)
+    .eq("user_id", user.id)
+    .eq("status", "active")
+    .maybeSingle();
+
+  if (memberRow) {
+    return asSupabaseStorageClient(supabase);
+  }
+
+  const { data: verifyData } = await supabase.rpc(
+    "platform_verify_active_support_session",
+    { p_workspace_id: workspaceId },
+  );
+  if ((verifyData as { active?: boolean } | null)?.active !== true) {
+    return asSupabaseStorageClient(supabase);
+  }
+
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  const publicCfg = getSupabasePublicConfig();
+  if (!serviceRoleKey || !publicCfg) {
+    return asSupabaseStorageClient(supabase);
+  }
+
+  const adminClient = createClient(publicCfg.url, serviceRoleKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  return adminClient.storage as unknown as SupabaseStorageClientLike;
+}
+
 export async function verifyActiveStorageHealth(options?: {
   forceRefresh?: boolean;
   supabase?: ServerSupabaseClient;
@@ -696,8 +754,12 @@ export async function putStorageObject(
   }
 
   const bucketId = resolveSupabaseStorageBucket(process.env);
+  const storageClient = await resolveSupabaseStorageClientForObjectKey(
+    supabase,
+    params.objectKey,
+  );
   const res = await putSupabaseObjectWithClient({
-    storageClient: asSupabaseStorageClient(supabase),
+    storageClient,
     bucketId,
     objectKey: params.objectKey,
     body: params.body,
@@ -753,8 +815,12 @@ export async function createStorageSignedUpload(
   }
 
   const bucketId = resolveSupabaseStorageBucket(process.env);
+  const storageClient = await resolveSupabaseStorageClientForObjectKey(
+    supabase,
+    params.objectKey,
+  );
   const res = await createSupabaseSignedUploadWithClient({
-    storageClient: asSupabaseStorageClient(supabase),
+    storageClient,
     bucketId,
     objectKey: params.objectKey,
   });
@@ -792,8 +858,12 @@ export async function headStorageObject(
   }
 
   const bucketId = resolveSupabaseStorageBucket(process.env);
+  const storageClient = await resolveSupabaseStorageClientForObjectKey(
+    supabase,
+    objectKey,
+  );
   return headSupabaseObjectWithClient({
-    storageClient: asSupabaseStorageClient(supabase),
+    storageClient,
     bucketId,
     objectKey,
   });
@@ -821,8 +891,12 @@ export async function getStorageObjectHeaderBytes(
   }
 
   const bucketId = resolveSupabaseStorageBucket(process.env);
+  const storageClient = await resolveSupabaseStorageClientForObjectKey(
+    supabase,
+    objectKey,
+  );
   const res = await getSupabaseObjectHeaderBytesWithClient({
-    storageClient: asSupabaseStorageClient(supabase),
+    storageClient,
     bucketId,
     objectKey,
     maxBytes,
@@ -856,8 +930,12 @@ export async function getStorageObjectStream(
   }
 
   const bucketId = resolveSupabaseStorageBucket(process.env);
+  const storageClient = await resolveSupabaseStorageClientForObjectKey(
+    supabase,
+    objectKey,
+  );
   return getSupabaseObjectStreamWithClient({
-    storageClient: asSupabaseStorageClient(supabase),
+    storageClient,
     bucketId,
     objectKey,
   });
@@ -897,8 +975,12 @@ export async function createStorageSignedDownloadUrl(
   }
 
   const bucketId = resolveSupabaseStorageBucket(process.env);
+  const storageClient = await resolveSupabaseStorageClientForObjectKey(
+    supabase,
+    params.objectKey,
+  );
   return createSupabaseSignedDownloadWithClient({
-    storageClient: asSupabaseStorageClient(supabase),
+    storageClient,
     bucketId,
     objectKey: params.objectKey,
     expiresSeconds: params.expiresSeconds ?? 60,

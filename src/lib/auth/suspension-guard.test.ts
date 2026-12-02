@@ -259,10 +259,10 @@ describe("P0 Fail-Closed Behavior & Secret Redaction", () => {
 });
 
 describe("P0 RLS Migration & Route Wiring Invariants", () => {
-  it("verifies migration 20261128150000 hardens all 4 RLS helpers without recursion or anon grants", () => {
+  it("verifies migration 20261128172229 hardens all 4 RLS helpers without recursion or anon grants", () => {
     const sqlPath = path.resolve(
       process.cwd(),
-      "supabase/migrations/20261128150000_rls_suspension_enforcement.sql",
+      "supabase/migrations/20261128172229_rls_suspension_enforcement.sql",
     );
     const sql = fs.readFileSync(sqlPath, "utf8");
 
@@ -280,10 +280,10 @@ describe("P0 RLS Migration & Route Wiring Invariants", () => {
     assert.match(sql, /grant execute on function private\.is_workspace_member\(uuid\) to authenticated;/i);
   });
 
-  it("verifies migration 20261128151500 enforces explicit active allowlist in can_access_person", () => {
+  it("verifies migration 20261128172240 enforces explicit active allowlist in can_access_person", () => {
     const sqlPath = path.resolve(
       process.cwd(),
-      "supabase/migrations/20261128151500_can_access_person_allowlist.sql",
+      "supabase/migrations/20261128172240_can_access_person_allowlist.sql",
     );
     const sql = fs.readFileSync(sqlPath, "utf8");
 
@@ -298,10 +298,10 @@ describe("P0 RLS Migration & Route Wiring Invariants", () => {
     assert.match(sql, /grant execute on function private\.can_access_person\(uuid\) to authenticated;/i);
   });
 
-  it("verifies migration 20261128153000 enforces INNER JOIN to profiles and strict active status in all 3 workspace helpers", () => {
+  it("verifies migration 20261128172859 enforces INNER JOIN to profiles and strict active status in all 3 workspace helpers", () => {
     const sqlPath = path.resolve(
       process.cwd(),
-      "supabase/migrations/20261128153000_strict_workspace_profile_authorization.sql",
+      "supabase/migrations/20261128172859_strict_workspace_profile_authorization.sql",
     );
     const sql = fs.readFileSync(sqlPath, "utf8");
 
@@ -332,10 +332,10 @@ describe("P0 RLS Migration & Route Wiring Invariants", () => {
     assert.match(sql, /grant execute on function private\.is_workspace_admin_or_owner\(uuid\) to authenticated;/i);
   });
 
-  it("verifies migration 20261128171545 closes direct owner bypasses on people and workspaces_insert", () => {
+  it("verifies migration 20261128172916 closes direct owner bypasses on people and workspaces_insert", () => {
     const sqlPath = path.resolve(
       process.cwd(),
-      "supabase/migrations/20261128171545_close_direct_owner_suspension_bypasses.sql",
+      "supabase/migrations/20261128172916_close_direct_owner_suspension_bypasses.sql",
     );
     const sql = fs.readFileSync(sqlPath, "utf8");
 

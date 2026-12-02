@@ -1,6 +1,11 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { cookies } from "next/headers";
+import {
+  checkWritableSupportContext,
+  WORKSPACE_COOKIE_NAME,
+} from "@/lib/auth/session";
 import { createSupabaseActionClient } from "@/lib/supabase/action";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import type { WorkspaceRow } from "@/lib/supabase/types";
@@ -59,6 +64,11 @@ export async function createCompanyWorkspaceAction(
     };
   }
 
+  const supportCheck = await checkWritableSupportContext(supabase, user.id);
+  if (!supportCheck.allowed) {
+    return { status: "error", message: supportCheck.reason };
+  }
+
   // Trigger on_workspace_created automatically creates owner membership,
   // default workspace_settings, and an audit_logs entry inside the same transaction.
   const { data, error } = await supabase
@@ -78,6 +88,13 @@ export async function createCompanyWorkspaceAction(
       message: error?.message ?? "Failed to create company workspace.",
     };
   }
+
+  const cookieStore = await cookies();
+  cookieStore.set(WORKSPACE_COOKIE_NAME, data.id, {
+    sameSite: "lax",
+    path: "/",
+    maxAge: 60 * 60 * 24 * 30,
+  });
 
   revalidatePath("/", "layout");
   revalidatePath("/companies");
@@ -130,6 +147,11 @@ export async function updateCompanyWorkspaceAction(
       status: "error",
       message: "Authentication required.",
     };
+  }
+
+  const supportCheck = await checkWritableSupportContext(supabase, user.id);
+  if (!supportCheck.allowed) {
+    return { status: "error", message: supportCheck.reason };
   }
 
   // Server-side ownership verification in addition to PostgreSQL RLS
@@ -214,6 +236,11 @@ export async function updateProfileAction(
       status: "error",
       message: "Authentication required.",
     };
+  }
+
+  const supportCheck = await checkWritableSupportContext(supabase, user.id);
+  if (!supportCheck.allowed) {
+    return { status: "error", message: supportCheck.reason };
   }
 
   const { error } = await supabase

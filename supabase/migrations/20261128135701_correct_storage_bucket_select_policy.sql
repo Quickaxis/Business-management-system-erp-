@@ -1,0 +1,2 @@
+-- Harmless comment-only reconciliation placeholder for already-applied remote migration 20261128135701 (correct_storage_bucket_select_policy).
+-- Contains zero executable SQL and never modifies production or Storage policies.

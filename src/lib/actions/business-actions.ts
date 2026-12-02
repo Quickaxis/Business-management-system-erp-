@@ -21,6 +21,11 @@ import { createSupabaseActionClient } from "@/lib/supabase/action";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { validatePersonInsertContext } from "@/lib/people/central-people-rules";
 import {
+  assertWritableSupportContext,
+  checkWritableSupportContext,
+} from "@/lib/auth/session";
+import { isCurrentUserPlatformSuperAdmin } from "@/lib/auth/super-admin";
+import {
   evaluateActiveAccountAndWorkspaceAccess,
   evaluateActiveUserAccess,
 } from "@/lib/auth/suspension-guard";
@@ -157,6 +162,8 @@ async function requireAuthedActiveUser() {
     throw new Error(decision.reason);
   }
 
+  await assertWritableSupportContext(supabase, user.id);
+
   return { supabase, user };
 }
 
@@ -229,8 +236,25 @@ async function requireAuthedUserAndWorkspace(workspaceId: string) {
   });
 
   if (!decision.allowed) {
-    throw new Error(decision.reason);
+    const isSupportSessionActive =
+      !memberRes.data &&
+      (wsRes.data as { status?: string | null } | null)?.status === "active" &&
+      (await isCurrentUserPlatformSuperAdmin()) &&
+      Boolean(
+        (
+          (
+            await supabase.rpc("platform_verify_active_support_session", {
+              p_workspace_id: workspaceId,
+            })
+          ).data as { active?: boolean } | null
+        )?.active,
+      );
+    if (!isSupportSessionActive) {
+      throw new Error(decision.reason);
+    }
   }
+
+  await assertWritableSupportContext(supabase, user.id);
 
   return { supabase, user };
 }
@@ -252,9 +276,17 @@ async function requireAuthedUserAndWorkspaceOwner(workspaceId: string) {
       .maybeSingle(),
   ]);
 
-  const isOwner =
+  let isOwner =
     wsRow?.owner_user_id === user.id ||
     (memberRow?.role === "owner" && memberRow?.status === "active");
+
+  if (!isOwner && (await isCurrentUserPlatformSuperAdmin())) {
+    const { data: verifyData } = await supabase.rpc(
+      "platform_verify_active_support_session",
+      { p_workspace_id: workspaceId },
+    );
+    isOwner = Boolean((verifyData as { active?: boolean } | null)?.active);
+  }
 
   if (!isOwner) {
     throw new Error(
@@ -4724,6 +4756,11 @@ export async function advanceRecurringBudgetsAction(
       return { status: "error", message: "Authentication required." };
     }
 
+    const supportCheck = await checkWritableSupportContext(supabase, user.id);
+    if (!supportCheck.allowed) {
+      return { status: "error", message: supportCheck.reason };
+    }
+
     const { data, error } = await supabase.rpc(
       "advance_my_recurring_budgets",
       { p_workspace_ids: workspaceIds },
@@ -4874,6 +4911,11 @@ export async function decideApprovalRequestAction(
       return { status: "error", message: "Authentication required." };
     }
 
+    const supportCheck = await checkWritableSupportContext(supabase, user.id);
+    if (!supportCheck.allowed) {
+      return { status: "error", message: supportCheck.reason };
+    }
+
     const { data, error } = await supabase.rpc("process_approval_decision", {
       p_request_id: parsed.data.requestId,
       p_decision: parsed.data.decision,
@@ -5018,6 +5060,11 @@ export async function updateAndSubmitDraftApprovalAction(
     } = await supabase.auth.getUser();
     if (authError || !user) {
       return { status: "error", message: "Authentication required." };
+    }
+
+    const supportCheck = await checkWritableSupportContext(supabase, user.id);
+    if (!supportCheck.allowed) {
+      return { status: "error", message: supportCheck.reason };
     }
 
     const { data, error } = await supabase.rpc(

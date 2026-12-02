@@ -4,12 +4,18 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
 import { isMissingColumnError } from "@/lib/data/query-error-utils";
+import { isCurrentUserPlatformSuperAdmin } from "@/lib/auth/super-admin";
+import {
+  evaluateSupportModeMutationAllowed,
+  resolvePlatformSupportContext,
+} from "@/lib/super-admin/super-admin-utils";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import type { ProfileRow, WorkspaceRow } from "@/lib/supabase/types";
 import type { AuthenticatedUser, Workspace } from "@/types/workspace";
 
 export const WORKSPACE_COOKIE_NAME = "business_os_workspace";
+export const SUPPORT_WORKSPACE_COOKIE_NAME = "business_os_support_workspace";
 
 export interface AuthenticatedAppContext {
   user: AuthenticatedUser;
@@ -18,6 +24,8 @@ export interface AuthenticatedAppContext {
   activeWorkspace: Workspace;
   /** Authorized workspace IDs represented by the active selection (General + active companies) */
   scopedWorkspaceIds: string[];
+  isSupportMode: boolean;
+  supportModeReadOnly: boolean;
 }
 
 function mapWorkspaceRow(row: WorkspaceRow): Workspace {
@@ -65,6 +73,8 @@ export const requireAuthenticatedAppContext = cache(
     const cookieStore = await cookies();
     const preferredWorkspaceId =
       cookieStore.get(WORKSPACE_COOKIE_NAME)?.value?.trim() || "all-companies";
+    const rawSupportWorkspaceId =
+      cookieStore.get(SUPPORT_WORKSPACE_COOKIE_NAME)?.value?.trim() || null;
 
     const profileExt = await supabase
       .from("profiles")
@@ -139,10 +149,98 @@ export const requireAuthenticatedAppContext = cache(
       ...personalWorkspaces,
     ];
 
-    // Normal authenticated users always load into the unified Business OS context.
-    // Do not let a stale business_os_workspace cookie trap users in single-company or personal-only mode.
-    void preferredWorkspaceId;
-    const activeWorkspace = consolidatedView;
+    // Never trust cookie blindly: verify support mode vs unified Business OS context
+    const isSuperAdmin = rawSupportWorkspaceId
+      ? await isCurrentUserPlatformSuperAdmin()
+      : false;
+    const supportCtx = resolvePlatformSupportContext({
+      isPlatformSuperAdmin: isSuperAdmin,
+      supportWorkspaceId: rawSupportWorkspaceId,
+      userWorkspaceIds: mappedWorkspaces.map((w) => w.id),
+    });
+
+    let activeWorkspace: Workspace | undefined;
+    let verifiedDbSupportSession = false;
+    if (supportCtx.isSupportMode && supportCtx.supportWorkspaceId) {
+      const { data: verifyData } = await supabase.rpc(
+        "platform_verify_active_support_session",
+        { p_workspace_id: supportCtx.supportWorkspaceId },
+      );
+      verifiedDbSupportSession = Boolean(
+        (verifyData as { active?: boolean } | null)?.active,
+      );
+
+      activeWorkspace = allWorkspaces.find(
+        (w) => w.id === supportCtx.supportWorkspaceId,
+      );
+      if (!activeWorkspace && verifiedDbSupportSession) {
+        const { data: rpcData } = await supabase.rpc(
+          "platform_list_workspaces_page",
+          {
+            p_page: 1,
+            p_page_size: 25,
+            p_search: supportCtx.supportWorkspaceId,
+            p_status: "all",
+            p_type: "all",
+          },
+        );
+        const items = Array.isArray(
+          (rpcData as { items?: unknown[] } | null)?.items,
+        )
+          ? ((rpcData as { items: Record<string, unknown>[] }).items ?? [])
+          : [];
+        const matched = items.find(
+          (item) => String(item.id) === supportCtx.supportWorkspaceId,
+        );
+        if (matched) {
+          const isPersonal = matched.type === "personal";
+          activeWorkspace = {
+            id: String(matched.id),
+            name: String(matched.name ?? "Workspace"),
+            shortLabel: String(matched.name ?? "Workspace"),
+            kind: isPersonal ? "personal" : "company",
+            businessType:
+              typeof matched.business_type === "string"
+                ? matched.business_type
+                : null,
+            industryOrSubtitle:
+              typeof matched.business_type === "string" && matched.business_type
+                ? matched.business_type
+                : isPersonal
+                  ? "Isolated personal workspace"
+                  : "Customer workspace (Support View)",
+            accentHex: isPersonal ? "#1d4ed8" : "#6d28d9",
+            currency: "INR",
+            status: matched.status === "suspended" ? "suspended" : "active",
+            ownerUserId:
+              typeof matched.owner_user_id === "string"
+                ? matched.owner_user_id
+                : undefined,
+            createdAt:
+              typeof matched.created_at === "string"
+                ? matched.created_at
+                : undefined,
+            updatedAt:
+              typeof matched.updated_at === "string"
+                ? matched.updated_at
+                : undefined,
+          };
+        }
+      }
+    }
+
+    if (!activeWorkspace) {
+      // Normal authenticated users always load into the unified Business OS context.
+      void preferredWorkspaceId;
+      activeWorkspace = consolidatedView;
+    }
+
+    const isSupportModeActive =
+      supportCtx.isSupportMode &&
+      activeWorkspace.id === supportCtx.supportWorkspaceId &&
+      (verifiedDbSupportSession || !supportCtx.supportModeReadOnly);
+    const supportModeReadOnly =
+      isSupportModeActive && !verifiedDbSupportSession && supportCtx.supportModeReadOnly;
 
     const scopedWorkspaceIds = mappedWorkspaces
       .filter(
@@ -172,6 +270,73 @@ export const requireAuthenticatedAppContext = cache(
       activeWorkspaceId: activeWorkspace.id,
       activeWorkspace,
       scopedWorkspaceIds,
+      isSupportMode: isSupportModeActive,
+      supportModeReadOnly,
     };
   },
 );
+
+/**
+ * Server-side check for mutating Server Actions and API routes.
+ * Returns { allowed: false, reason } if the caller is an active Platform Super
+ * Admin currently viewing a third-party customer workspace in read-only support mode.
+ */
+export async function checkWritableSupportContext(
+  supabase: Awaited<ReturnType<typeof createSupabaseServerClient>>,
+  userId: string,
+): Promise<{ allowed: boolean; reason?: string }> {
+  const cookieStore = await cookies();
+  const rawSupportWorkspaceId =
+    cookieStore.get(SUPPORT_WORKSPACE_COOKIE_NAME)?.value?.trim() || null;
+
+  if (!rawSupportWorkspaceId) {
+    return { allowed: true };
+  }
+
+  const isSuperAdmin = await isCurrentUserPlatformSuperAdmin();
+  if (!isSuperAdmin) {
+    return { allowed: true };
+  }
+
+  const { data: memberRow } = await supabase
+    .from("workspace_members")
+    .select("workspace_id")
+    .eq("workspace_id", rawSupportWorkspaceId)
+    .eq("user_id", userId)
+    .eq("status", "active")
+    .maybeSingle();
+
+  const supportCtx = resolvePlatformSupportContext({
+    isPlatformSuperAdmin: true,
+    supportWorkspaceId: rawSupportWorkspaceId,
+    userWorkspaceIds: memberRow ? [rawSupportWorkspaceId] : [],
+  });
+
+  if (supportCtx.isSupportMode && supportCtx.supportModeReadOnly) {
+    const { data: verifyData } = await supabase.rpc(
+      "platform_verify_active_support_session",
+      { p_workspace_id: rawSupportWorkspaceId },
+    );
+    if ((verifyData as { active?: boolean } | null)?.active === true) {
+      return { allowed: true };
+    }
+  }
+
+  return evaluateSupportModeMutationAllowed({
+    isSupportMode: supportCtx.isSupportMode,
+    supportModeReadOnly: supportCtx.supportModeReadOnly,
+  });
+}
+
+export async function assertWritableSupportContext(
+  supabase: Awaited<ReturnType<typeof createSupabaseServerClient>>,
+  userId: string,
+): Promise<void> {
+  const check = await checkWritableSupportContext(supabase, userId);
+  if (!check.allowed) {
+    throw new Error(
+      check.reason ??
+        "Read-only Platform Support Mode is active. Modifications are blocked.",
+    );
+  }
+}

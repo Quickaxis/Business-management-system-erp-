@@ -16,10 +16,13 @@ import type {
 interface WorkspaceContextValue {
   user: AuthenticatedUser;
   workspaces: Workspace[];
+  platformWorkspaces: Workspace[];
   activeWorkspace: Workspace;
   scopedWorkspaceIds: string[];
   r2Configured: boolean;
   isPlatformSuperAdmin: boolean;
+  isSupportMode: boolean;
+  supportModeReadOnly: boolean;
   setActiveWorkspaceId: (id: string) => void;
   isSidebarCollapsed: boolean;
   setIsSidebarCollapsed: React.Dispatch<React.SetStateAction<boolean>>;
@@ -43,16 +46,22 @@ const WORKSPACE_COOKIE = "business_os_workspace";
 export function WorkspaceProvider({
   initialUser,
   initialWorkspaces,
+  initialPlatformWorkspaces = [],
   initialActiveWorkspaceId,
   r2Configured = false,
   isPlatformSuperAdmin = false,
+  isSupportMode = false,
+  supportModeReadOnly = false,
   children,
 }: {
   initialUser: AuthenticatedUser;
   initialWorkspaces: Workspace[];
+  initialPlatformWorkspaces?: Workspace[];
   initialActiveWorkspaceId: string;
   r2Configured?: boolean;
   isPlatformSuperAdmin?: boolean;
+  isSupportMode?: boolean;
+  supportModeReadOnly?: boolean;
   children: React.ReactNode;
 }) {
   const router = useRouter();
@@ -115,8 +124,9 @@ export function WorkspaceProvider({
   const activeWorkspace = React.useMemo(
     () =>
       initialWorkspaces.find((w) => w.id === activeWorkspaceId) ??
+      initialPlatformWorkspaces.find((w) => w.id === activeWorkspaceId) ??
       initialWorkspaces[0],
-    [initialWorkspaces, activeWorkspaceId],
+    [initialWorkspaces, initialPlatformWorkspaces, activeWorkspaceId],
   );
 
   const scopedWorkspaceIds = React.useMemo(() => {
@@ -182,10 +192,13 @@ export function WorkspaceProvider({
     () => ({
       user: initialUser,
       workspaces: initialWorkspaces,
+      platformWorkspaces: initialPlatformWorkspaces,
       activeWorkspace,
       scopedWorkspaceIds,
       r2Configured,
       isPlatformSuperAdmin,
+      isSupportMode,
+      supportModeReadOnly,
       setActiveWorkspaceId,
       isSidebarCollapsed,
       setIsSidebarCollapsed,
@@ -202,10 +215,13 @@ export function WorkspaceProvider({
     [
       initialUser,
       initialWorkspaces,
+      initialPlatformWorkspaces,
       activeWorkspace,
       scopedWorkspaceIds,
       r2Configured,
       isPlatformSuperAdmin,
+      isSupportMode,
+      supportModeReadOnly,
       setActiveWorkspaceId,
       isSidebarCollapsed,
       isQuickCaptureOpen,
