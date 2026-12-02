@@ -836,7 +836,6 @@ export function MoneyManager({
                           <th className="px-4 py-3">Date</th>
                           <th className="px-4 py-3">Person</th>
                           <th className="px-4 py-3">Purpose & Category</th>
-                          <th className="px-4 py-3">Source</th>
                           <th className="px-4 py-3">Method</th>
                           <th className="px-4 py-3">Status</th>
                           <th className="px-4 py-3 text-right">Amount</th>
@@ -876,9 +875,9 @@ export function MoneyManager({
                                   ? ` · Ref: ${tx.referenceNumber}`
                                   : ""}
                               </div>
-                            </td>
-                            <td className="px-4 py-3 text-[var(--muted-foreground)]">
-                              {sourceLabel(tx.workspaceName)}
+                              <div className="mt-0.5 text-[10px] text-[var(--muted-foreground)]">
+                                {sourceLabel(tx.workspaceName)}
+                              </div>
                             </td>
                             <td className="px-4 py-3 uppercase text-[var(--muted-foreground)]">
                               {tx.paymentMethod.replace("_", " ")}
