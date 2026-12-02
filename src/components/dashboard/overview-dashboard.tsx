@@ -14,7 +14,6 @@ import {
   CheckCircle2,
   Circle,
   Clock,
-  Lock,
   Phone,
   Plus,
   Receipt,
@@ -129,6 +128,9 @@ export function OverviewDashboard({
   );
 
   const companyCount = workspaces.filter((w) => w.kind === "company").length;
+  const personalWorkspaceName = workspaces.find((w) => w.kind === "personal")?.name;
+  const sourceLabel = (name?: string | null) =>
+    !name || name === personalWorkspaceName ? "General" : name;
   const hasAnyFinancials =
     summary.receivedInPeriod > 0 ||
     summary.paidInPeriod > 0 ||
@@ -191,28 +193,11 @@ export function OverviewDashboard({
             <h1 className="text-xl sm:text-2xl font-semibold tracking-[-0.02em] text-[var(--foreground)]">
               {greeting}, {user.fullName}
             </h1>
-            <Badge
-              variant={
-                activeWorkspace.kind === "personal"
-                  ? "info"
-                  : activeWorkspace.kind === "consolidated"
-                    ? "yellow"
-                    : "neutral"
-              }
-            >
-              {activeWorkspace.kind === "personal" && (
-                <Lock className="h-3 w-3" />
-              )}
-              {activeWorkspace.name}
-            </Badge>
+            <Badge variant="neutral">All activity</Badge>
           </div>
           <p className="mt-1 text-xs sm:text-sm text-[var(--muted-foreground)]">
             {dateString ? `${dateString} · ` : ""}
-            {activeWorkspace.kind === "consolidated"
-              ? `Consolidated across ${companyCount} ${
-                  companyCount === 1 ? "company" : "companies"
-                } (excludes Personal)`
-              : activeWorkspace.industryOrSubtitle}
+            General and ${companyCount} ${companyCount === 1 ? "company" : "companies"} · one unified view
           </p>
         </div>
 
@@ -437,7 +422,7 @@ export function OverviewDashboard({
         <div className="lg:col-span-2">
           <CashFlowChart
             data={summary.monthlyCashFlow}
-            workspaceName={activeWorkspace.name}
+            workspaceName="All activity"
           />
         </div>
 
@@ -461,7 +446,7 @@ export function OverviewDashboard({
           <CardContent className="flex-1 pt-3 divide-y divide-[var(--border)]">
             {summary.recentTransactions.length === 0 ? (
               <div className="py-8 text-center text-xs text-[var(--muted-foreground)]">
-                No transactions recorded for this scope yet.
+                No transactions recorded yet.
               </div>
             ) : (
               summary.recentTransactions.map((tx) => (
@@ -476,9 +461,9 @@ export function OverviewDashboard({
                     </div>
                     <div className="truncate text-[11px] text-[var(--muted-foreground)]">
                       {tx.purpose}
-                      {activeWorkspace.kind === "consolidated"
-                        ? ` · ${tx.workspaceName}`
-                        : ""}
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-[var(--muted-foreground)]">
+                      {sourceLabel(tx.workspaceKind === "personal" ? null : tx.workspaceName)}
                     </div>
                     <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-[var(--muted-foreground)]">
                       <span>
@@ -648,7 +633,7 @@ export function OverviewDashboard({
                     </div>
                     <div className="mt-0.5 truncate text-[11px] text-[var(--muted-foreground)]">
                       {formatReminderIstSchedule(rem.dueDate, rem.dueTime)} ·{" "}
-                      {rem.workspaceName}
+                      {sourceLabel(rem.workspaceName)}
                     </div>
                   </Link>
                   <div className="flex items-center gap-1 shrink-0">
@@ -790,7 +775,7 @@ export function OverviewDashboard({
                   )}
                 </CardTitle>
                 <CardDescription>
-                  Expense limits & income targets ({activeWorkspace.name})
+                  Expense limits & income targets across all sources
                 </CardDescription>
               </div>
             </div>
@@ -842,7 +827,7 @@ export function OverviewDashboard({
                       <span>
                         {formatCurrency(b.actualAmount)} / {formatCurrency(b.amount)}
                       </span>
-                      <span>{b.workspaceName}</span>
+                      <span>{sourceLabel(b.workspaceName)}</span>
                     </div>
                   </Link>
                 ))}
@@ -890,7 +875,7 @@ export function OverviewDashboard({
                       {ob.title}
                     </div>
                     <div className="truncate text-[11px] text-[var(--muted-foreground)]">
-                      {ob.personName ?? ob.workspaceName}
+                      {ob.personName ?? sourceLabel(ob.workspaceName)}
                       {ob.dueDate ? ` · Due ${ob.dueDate}` : ""}
                     </div>
                   </div>
@@ -983,7 +968,7 @@ export function OverviewDashboard({
                     </div>
                     <div className="mt-1 flex items-center justify-between text-[11px] text-[#6E2E4E]">
                       <span className="truncate">
-                        {lead.interest ?? lead.workspaceName}
+                        {lead.interest ?? sourceLabel(lead.workspaceName)}
                       </span>
                       <span>{lead.mobile ?? ""}</span>
                     </div>
@@ -1043,7 +1028,7 @@ export function OverviewDashboard({
                           : "No due date"}
                       </span>
                       <span>·</span>
-                      <span>{task.workspaceName}</span>
+                      <span>{sourceLabel(task.workspaceName)}</span>
                     </div>
                   </div>
                 </button>
@@ -1145,7 +1130,7 @@ export function OverviewDashboard({
                         {act.summary || act.actionLabel}
                       </div>
                       <div className="truncate text-[11px] text-[var(--muted-foreground)]">
-                        {act.actorDisplayName} · {act.workspaceName ?? "Workspace"}
+                        {act.actorDisplayName} · {sourceLabel(act.workspaceName)}
                       </div>
                     </div>
                   </div>

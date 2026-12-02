@@ -144,7 +144,9 @@ const RECORD_TYPES: {
 export function QuickCaptureDialog() {
   const router = useRouter();
   const {
+    workspaces,
     activeWorkspace,
+    isSupportMode,
     r2Configured,
     isQuickCaptureOpen,
     closeQuickCapture,
@@ -152,8 +154,11 @@ export function QuickCaptureDialog() {
     setQuickCaptureType,
   } = useWorkspace();
 
-  const defaultWorkspaceId =
-    activeWorkspace.kind === "consolidated" ? "" : activeWorkspace.id;
+  const defaultWorkspaceId = isSupportMode
+    ? activeWorkspace.id
+    : workspaces.find((workspace) => workspace.kind === "personal")?.id ??
+      workspaces.find((workspace) => workspace.kind === "company")?.id ??
+      "";
 
   const [workspaceOverride, setWorkspaceOverride] = React.useState<
     string | null
@@ -382,9 +387,7 @@ export function QuickCaptureDialog() {
     if (saving) return;
 
     if (!targetWorkspaceId) {
-      setErrorMsg(
-        "Select a specific company or Personal workspace before saving.",
-      );
+      setErrorMsg("No available source was found for this record.");
       return;
     }
 
@@ -518,8 +521,7 @@ export function QuickCaptureDialog() {
         <DialogHeader className="border-b border-[var(--border)] bg-[var(--surface-subtle)]/60 pb-3.5">
           <DialogTitle>Quick Capture</DialogTitle>
           <DialogDescription>
-            Record a payment, expense, lead, task, or note directly to your
-            workspace.
+            Capture it here. Records stay visible across your ERP, with a small source label.
           </DialogDescription>
         </DialogHeader>
 
@@ -556,7 +558,7 @@ export function QuickCaptureDialog() {
             })}
           </div>
 
-          {/* Destination Workspace Selector (Never All Companies) */}
+          {/* Optional source label — defaults to General and never blocks saving. */}
           <WorkspaceDestinationField
             id="qc-workspace"
             value={targetWorkspaceId}
@@ -620,7 +622,7 @@ export function QuickCaptureDialog() {
                       <label className="text-xs font-medium text-[var(--foreground)]">
                         {quickCaptureType === "money_in"
                           ? "Received from"
-                          : "Person receiving money"}
+                          : "Paid to"}
                       </label>
                       <button
                         type="button"
@@ -638,11 +640,9 @@ export function QuickCaptureDialog() {
                         className={SELECT_CONTROL_CLASS}
                       >
                         <option value="">
-                          {targetWorkspaceId
-                            ? quickCaptureType === "money_in"
-                              ? "General receipt — no contact"
-                              : "General expense — no contact"
-                            : "Select workspace first"}
+                          {quickCaptureType === "money_in"
+                            ? "General receipt — no contact"
+                            : "No contact / General"}
                         </option>
                         {peopleOptions.map((p) => (
                           <option key={p.id} value={p.id}>

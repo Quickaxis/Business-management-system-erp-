@@ -130,13 +130,19 @@ export function WorkspaceProvider({
   );
 
   const scopedWorkspaceIds = React.useMemo(() => {
-    if (activeWorkspace?.kind === "consolidated") {
-      return initialWorkspaces
-        .filter((w) => w.kind === "company")
-        .map((w) => w.id);
+    if (isSupportMode) {
+      return activeWorkspace && activeWorkspace.status !== "suspended"
+        ? [activeWorkspace.id]
+        : [];
     }
-    return activeWorkspace ? [activeWorkspace.id] : [];
-  }, [activeWorkspace, initialWorkspaces]);
+    return initialWorkspaces
+      .filter(
+        (workspace) =>
+          workspace.kind !== "consolidated" &&
+          workspace.status !== "suspended",
+      )
+      .map((workspace) => workspace.id);
+  }, [activeWorkspace, initialWorkspaces, isSupportMode]);
 
   const openQuickCapture = React.useCallback(
     (defaultType: QuickCaptureRecordType = "money_out") => {

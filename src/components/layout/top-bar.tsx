@@ -8,16 +8,12 @@ import {
   Building2,
   CheckCheck,
   Command,
-  Layers,
-  Lock,
   LogOut,
   Plus,
   Search,
   Settings,
   ShieldCheck,
-  User,
 } from "lucide-react";
-import { WorkspaceSwitcher } from "@/components/layout/workspace-switcher";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -70,8 +66,6 @@ export function TopBar() {
     scopedWorkspaceIds,
     openQuickCapture,
     setIsSearchOpen,
-    setActiveWorkspaceId,
-    activeWorkspace,
     isPlatformSuperAdmin,
   } = useWorkspace();
 
@@ -169,8 +163,8 @@ export function TopBar() {
 
   return (
     <header className="sticky top-0 z-30 flex h-[56px] md:h-[60px] items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--surface)] px-3.5 sm:px-5 lg:px-6">
-      {/* Left: Mobile Brand + Workspace Switcher */}
-      <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-2.5">
+      {/* One shared app context — records carry their own source labels */}
+      <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
         <Link
           href="/"
           className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--sidebar-bg)] text-[var(--sidebar-accent)] md:hidden"
@@ -178,35 +172,14 @@ export function TopBar() {
         >
           <Command className="h-4 w-4" strokeWidth={2.1} />
         </Link>
-
-        <div className="hidden sm:block">
-          <WorkspaceSwitcher />
+        <div className="min-w-0">
+          <div className="truncate text-[13px] font-semibold text-[var(--foreground)]">
+            All activity
+          </div>
+          <div className="hidden sm:block text-[10px] text-[var(--muted-foreground)]">
+            General and all accessible companies
+          </div>
         </div>
-        <div className="min-w-0 flex-1 sm:hidden">
-          <WorkspaceSwitcher compact />
-        </div>
-
-        {activeWorkspace.kind === "personal" && (
-          <Badge variant="info" className="hidden lg:inline-flex gap-1">
-            <Lock className="h-3 w-3" />
-            Personal · Isolated
-          </Badge>
-        )}
-        {activeWorkspace.kind === "consolidated" && (
-          <Badge variant="yellow" className="hidden lg:inline-flex gap-1">
-            <Layers className="h-3 w-3" />
-            Read-Only Consolidated
-          </Badge>
-        )}
-        {activeWorkspace.kind === "company" && (
-          <Badge variant="neutral" className="hidden xl:inline-flex gap-1.5">
-            <span
-              className="h-2 w-2 rounded-full"
-              style={{ backgroundColor: activeWorkspace.accentHex }}
-            />
-            Active Company
-          </Badge>
-        )}
       </div>
 
       {/* Center/Right: Search + Quick Capture + Notifications + Profile */}
@@ -349,7 +322,11 @@ export function TopBar() {
                       </div>
                     )}
                     <div className="mt-1 flex items-center justify-between text-[10px] text-[var(--muted-foreground)]">
-                      <span>{item.workspaceName}</span>
+                      <span>
+                        {personalWorkspace?.name === item.workspaceName
+                          ? "General"
+                          : item.workspaceName}
+                      </span>
                       <span>{formatCompactNotifTime(item.createdAt)}</span>
                     </div>
                   </button>
@@ -402,14 +379,6 @@ export function TopBar() {
               </div>
             </DropdownMenuLabel>
             <DropdownMenuSeparator />
-            {personalWorkspace && (
-              <DropdownMenuItem
-                onSelect={() => setActiveWorkspaceId(personalWorkspace.id)}
-              >
-                <User className="h-4 w-4 text-[var(--muted-foreground)]" />
-                Switch to Personal
-              </DropdownMenuItem>
-            )}
             <DropdownMenuItem asChild>
               <Link href="/companies">
                 <Building2 className="h-4 w-4 text-[var(--muted-foreground)]" />

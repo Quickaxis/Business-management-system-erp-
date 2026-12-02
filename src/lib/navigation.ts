@@ -14,7 +14,6 @@ import {
   ShieldCheck,
   Target,
   Trash2,
-  User,
   Users,
   Wallet,
   type LucideIcon,
@@ -59,7 +58,6 @@ export const MOBILE_PRIMARY_NAV: NavItem[] = [
 
 export const MOBILE_MORE_NAV: NavItem[] = [
   { id: "companies", label: "Companies", href: "/companies", icon: Building2 },
-  { id: "personal", label: "Personal", href: "/personal", icon: User },
   { id: "leads", label: "Leads", href: "/leads", icon: Target },
   { id: "projects", label: "Projects", href: "/projects", icon: FolderKanban },
   { id: "budgets", label: "Budgets", href: "/budgets", icon: Wallet },

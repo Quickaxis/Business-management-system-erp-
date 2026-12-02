@@ -66,6 +66,7 @@ interface RecordTransactionModalProps {
   prefillObligation?: ObligationRecord | null;
   workspaces: Workspace[];
   activeWorkspace: Workspace;
+  isSupportMode?: boolean;
   r2Configured: boolean;
   people: {
     id: string;
@@ -89,6 +90,7 @@ export function RecordTransactionModal({
   prefillObligation = null,
   workspaces,
   activeWorkspace,
+  isSupportMode = false,
   r2Configured,
   people,
   projects,
@@ -101,7 +103,11 @@ export function RecordTransactionModal({
   const [targetWorkspaceId, setTargetWorkspaceId] = React.useState(
     () =>
       prefillObligation?.workspaceId ??
-      (activeWorkspace.kind === "consolidated" ? "" : activeWorkspace.id),
+      (isSupportMode
+        ? activeWorkspace.id
+        : workspaces.find((workspace) => workspace.kind === "personal")?.id ??
+          workspaces.find((workspace) => workspace.kind === "company")?.id ??
+          ""),
   );
   const [recipientMode, setRecipientMode] = React.useState<RecipientMode>(
     () => (prefillObligation && !prefillObligation.personId ? "general" : "existing"),
@@ -259,7 +265,7 @@ export function RecordTransactionModal({
     setError(null);
 
     if (!targetWorkspaceId) {
-      setError("Select a company or Personal workspace before recording.");
+      setError("No available source was found for this record.");
       return;
     }
 
@@ -518,7 +524,7 @@ export function RecordTransactionModal({
             {/* 1. Single Workspace Destination */}
             <WorkspaceDestinationField
               id="money-tx-workspace"
-              label="Saving to Workspace *"
+              label="Source"
               value={targetWorkspaceId}
               onChange={(id) => {
                 setTargetWorkspaceId(id);
@@ -599,7 +605,7 @@ export function RecordTransactionModal({
                     <option value="">
                       {targetWorkspaceId
                         ? "Choose contact..."
-                        : "Select workspace first"}
+                        : "Choose a source to continue"}
                     </option>
                     {workspacePeople.map((p) => (
                       <option key={p.id} value={p.id}>

@@ -38,7 +38,7 @@ function mapWorkspaceRow(row: WorkspaceRow): Workspace {
     businessType: row.business_type,
     industryOrSubtitle:
       row.business_type ||
-      (isPersonal ? "Isolated personal workspace" : "Company workspace"),
+      (isPersonal ? "General" : "Company workspace"),
     accentHex: isPersonal ? "#1d4ed8" : "#0f172a",
     currency: "INR",
     ownerUserId: row.owner_user_id,
@@ -71,8 +71,6 @@ export const requireAuthenticatedAppContext = cache(
     }
 
     const cookieStore = await cookies();
-    const preferredWorkspaceId =
-      cookieStore.get(WORKSPACE_COOKIE_NAME)?.value?.trim() || "all-companies";
     const rawSupportWorkspaceId =
       cookieStore.get(SUPPORT_WORKSPACE_COOKIE_NAME)?.value?.trim() || null;
 
@@ -137,16 +135,11 @@ export const requireAuthenticatedAppContext = cache(
 
     const consolidatedView: Workspace = {
       id: "all-companies",
-      name: "All Companies",
-      shortLabel: "All Companies",
+      name: "Business OS",
+      shortLabel: "Business OS",
       kind: "consolidated",
       businessType: null,
-      industryOrSubtitle:
-        companyWorkspaces.length > 0
-          ? `${companyWorkspaces.length} ${
-              companyWorkspaces.length === 1 ? "company" : "companies"
-            } (excludes Personal)`
-          : "Consolidated business view",
+      industryOrSubtitle: "General and all accessible companies",
       accentHex: "#0f172a",
       currency: "INR",
     };
@@ -238,9 +231,9 @@ export const requireAuthenticatedAppContext = cache(
     }
 
     if (!activeWorkspace) {
-      activeWorkspace =
-        allWorkspaces.find((w) => w.id === preferredWorkspaceId) ??
-        consolidatedView;
+      // Ignore legacy workspace-selection cookies for normal app navigation.
+      // Only a validated Platform Support session can narrow the current scope.
+      activeWorkspace = consolidatedView;
     }
 
     const isSupportModeActive =
@@ -250,12 +243,13 @@ export const requireAuthenticatedAppContext = cache(
     const supportModeReadOnly =
       isSupportModeActive && !verifiedDbSupportSession && supportCtx.supportModeReadOnly;
 
-    const scopedWorkspaceIds =
-      activeWorkspace.kind === "consolidated"
-        ? activeCompanyWorkspaces.map((w) => w.id)
-        : activeWorkspace.status === "suspended"
-          ? []
-          : [activeWorkspace.id];
+    const scopedWorkspaceIds = isSupportModeActive
+      ? activeWorkspace.status === "suspended"
+        ? []
+        : [activeWorkspace.id]
+      : mappedWorkspaces
+          .filter((w) => w.status !== "suspended")
+          .map((w) => w.id);
 
     const fullName =
       profileData?.full_name?.trim() ||

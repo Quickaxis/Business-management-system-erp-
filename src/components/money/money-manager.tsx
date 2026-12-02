@@ -122,8 +122,22 @@ export function MoneyManager({
   initialTab?: string;
 }) {
   const router = useRouter();
-  const { workspaces, activeWorkspace, scopedWorkspaceIds, r2Configured } =
-    useWorkspace();
+  const {
+    workspaces,
+    activeWorkspace,
+    scopedWorkspaceIds,
+    isSupportMode,
+    r2Configured,
+  } = useWorkspace();
+  const personalWorkspace = workspaces.find((workspace) => workspace.kind === "personal");
+  const defaultSourceWorkspace = isSupportMode
+    ? activeWorkspace
+    : personalWorkspace ?? workspaces.find((workspace) => workspace.kind === "company");
+  const sourceLabel = (workspaceName?: string | null) =>
+    !workspaceName || workspaceName === personalWorkspace?.name
+      ? "General"
+      : workspaceName;
+  const showSourceFilter = scopedWorkspaceIds.length > 1;
 
   const [optimisticTransactions, setOptimisticTransactions] = React.useState<
     TransactionRecord[]
@@ -223,9 +237,7 @@ export function MoneyManager({
 
   function openObModal(dir: "receivable" | "payable") {
     setObDirection(dir);
-    setObWorkspaceId(
-      activeWorkspace.kind === "consolidated" ? "" : activeWorkspace.id,
-    );
+    setObWorkspaceId(defaultSourceWorkspace?.id ?? "");
     setObPersonId("");
     setObTitle("");
     setObAmount("");
@@ -238,7 +250,7 @@ export function MoneyManager({
   async function handleSaveObligation(e: React.FormEvent) {
     e.preventDefault();
     if (!obWorkspaceId) {
-      setObError("Select a company or Personal workspace.");
+      setObError("Choose a source to continue.");
       return;
     }
 
@@ -288,7 +300,6 @@ export function MoneyManager({
       if (tab === "money_out" && tx.direction !== "out") return false;
       if (
         workspaceFilter !== "all" &&
-        activeWorkspace.kind === "consolidated" &&
         tx.workspaceId !== workspaceFilter
       ) {
         return false;
@@ -420,7 +431,6 @@ export function MoneyManager({
       if (tab === "money_out" && tx.direction !== "out") return false;
       if (
         workspaceFilter !== "all" &&
-        activeWorkspace.kind === "consolidated" &&
         tx.workspaceId !== workspaceFilter
       ) {
         return false;
@@ -722,9 +732,7 @@ export function MoneyManager({
                 <div
                   className={cn(
                     "relative",
-                    activeWorkspace.kind === "consolidated"
-                      ? "sm:col-span-4"
-                      : "sm:col-span-6",
+                    showSourceFilter ? "sm:col-span-4" : "sm:col-span-6",
                   )}
                 >
                   <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[var(--muted-foreground)]" />
@@ -735,19 +743,22 @@ export function MoneyManager({
                     className="pl-9"
                   />
                 </div>
-                {activeWorkspace.kind === "consolidated" && (
+                {showSourceFilter && (
                   <div className="sm:col-span-3">
                     <select
                       value={workspaceFilter}
                       onChange={(e) => setWorkspaceFilter(e.target.value)}
                       className={SELECT_CONTROL_CLASS}
                     >
-                      <option value="all">All companies</option>
+                      <option value="all">All sources</option>
+                      {personalWorkspace && (
+                        <option value={personalWorkspace.id}>General</option>
+                      )}
                       {workspaces
-                        .filter((w) => w.kind === "company")
-                        .map((w) => (
-                          <option key={w.id} value={w.id}>
-                            {w.name}
+                        .filter((workspace) => workspace.kind === "company")
+                        .map((workspace) => (
+                          <option key={workspace.id} value={workspace.id}>
+                            {workspace.name}
                           </option>
                         ))}
                     </select>
@@ -755,9 +766,7 @@ export function MoneyManager({
                 )}
                 <div
                   className={cn(
-                    activeWorkspace.kind === "consolidated"
-                      ? "sm:col-span-2"
-                      : "sm:col-span-3",
+                    showSourceFilter ? "sm:col-span-2" : "sm:col-span-3",
                   )}
                 >
                   <select
@@ -794,7 +803,7 @@ export function MoneyManager({
               <EmptyState
                 icon={<IndianRupee className="h-5 w-5" />}
                 title="Your ledger is ready."
-                description="Record money received or money paid to track cash flow, references, and payment proof in this workspace."
+                description="Record money received or money paid to track cash flow, references, and payment proof across all sources."
                 actionLabel="Record Money Out"
                 onAction={() => openTxModal("out")}
                 secondaryLabel="Record Money In"
@@ -811,7 +820,7 @@ export function MoneyManager({
                           <th className="px-4 py-3">Date</th>
                           <th className="px-4 py-3">Person</th>
                           <th className="px-4 py-3">Purpose & Category</th>
-                          <th className="px-4 py-3">Workspace</th>
+                          <th className="px-4 py-3">Source</th>
                           <th className="px-4 py-3">Method</th>
                           <th className="px-4 py-3">Status</th>
                           <th className="px-4 py-3 text-right">Amount</th>
@@ -853,7 +862,7 @@ export function MoneyManager({
                               </div>
                             </td>
                             <td className="px-4 py-3 text-[var(--muted-foreground)]">
-                              {tx.workspaceName}
+                              {sourceLabel(tx.workspaceName)}
                             </td>
                             <td className="px-4 py-3 uppercase text-[var(--muted-foreground)]">
                               {tx.paymentMethod.replace("_", " ")}
@@ -911,8 +920,10 @@ export function MoneyManager({
                             {tx.purpose}
                           </div>
                           <div className="mt-0.5 text-xs text-[var(--muted-foreground)]">
-                            {tx.personName ?? "Unlinked"} ·{" "}
-                            {tx.workspaceName}
+                            {tx.personName ?? "No contact"} · {formatShortDate(tx.transactionDate)}
+                          </div>
+                          <div className="mt-0.5 text-[10px] text-[var(--muted-foreground)]">
+                            {sourceLabel(tx.workspaceName)}
                           </div>
                         </div>
                         <span
@@ -998,6 +1009,7 @@ export function MoneyManager({
           prefillObligation={prefillObligation}
           workspaces={workspaces}
           activeWorkspace={activeWorkspace}
+          isSupportMode={isSupportMode}
           r2Configured={r2Configured}
           people={people}
           projects={projects}
@@ -1035,7 +1047,7 @@ export function MoneyManager({
           <form onSubmit={handleSaveObligation} className="space-y-3.5 p-5 pt-4">
             <WorkspaceDestinationField
               id="money-ob-workspace"
-              label="Workspace *"
+              label="Source"
               value={obWorkspaceId}
               onChange={(id) => {
                 setObWorkspaceId(id);
