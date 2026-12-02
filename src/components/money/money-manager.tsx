@@ -153,7 +153,17 @@ export function MoneyManager({
     ];
   }, [transactions, optimisticTransactions, scopedWorkspaceIds]);
 
-  const localObligations = obligations;
+  const localObligations = React.useMemo(
+    () =>
+      obligations.map((obligation) => ({
+        ...obligation,
+        workspaceName:
+          obligation.workspaceName === personalWorkspace?.name
+            ? "General"
+            : obligation.workspaceName,
+      })),
+    [obligations, personalWorkspace?.name],
+  );
 
   const [optimisticCategories, setOptimisticCategories] = React.useState<
     WorkspaceCustomCategory[]
@@ -659,8 +669,11 @@ export function MoneyManager({
                             {tx.purpose}
                           </div>
                           <div className="text-[11px] text-[var(--muted-foreground)]">
-                            {tx.personName ?? tx.workspaceName} ·{" "}
+                            {tx.personName ?? "No contact"} ·{" "}
                             {formatShortDate(tx.transactionDate)}
+                          </div>
+                          <div className="mt-0.5 text-[10px] text-[var(--muted-foreground)]">
+                            {sourceLabel(tx.workspaceName)}
                           </div>
                         </div>
                         <span className="shrink-0 font-semibold tabular-nums text-[var(--money-in-text)]">
@@ -707,8 +720,11 @@ export function MoneyManager({
                             {tx.purpose}
                           </div>
                           <div className="text-[11px] text-[var(--muted-foreground)]">
-                            {tx.personName ?? tx.workspaceName} ·{" "}
+                            {tx.personName ?? "No contact"} ·{" "}
                             {formatShortDate(tx.transactionDate)}
+                          </div>
+                          <div className="mt-0.5 text-[10px] text-[var(--muted-foreground)]">
+                            {sourceLabel(tx.workspaceName)}
                           </div>
                         </div>
                         <span className="shrink-0 font-semibold tabular-nums text-[var(--money-out-text)]">

@@ -123,9 +123,6 @@ export const requireAuthenticatedAppContext = cache(
         | "active"
         | "suspended",
     }));
-    const activeCompanyWorkspaces = mappedWorkspaces.filter(
-      (w) => w.kind === "company" && w.status !== "suspended",
-    );
     const companyWorkspaces = mappedWorkspaces.filter(
       (w) => w.kind === "company",
     );
@@ -150,7 +147,7 @@ export const requireAuthenticatedAppContext = cache(
       ...personalWorkspaces,
     ];
 
-    // Never trust cookie blindly: verify preferredWorkspaceId is in the user's authorized list
+    // Resolve support scope only against workspaces authorized for this account.
     const isSuperAdmin = rawSupportWorkspaceId
       ? await isCurrentUserPlatformSuperAdmin()
       : false;

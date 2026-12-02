@@ -110,7 +110,7 @@ export function RecordTransactionModal({
           ""),
   );
   const [recipientMode, setRecipientMode] = React.useState<RecipientMode>(
-    () => (prefillObligation && !prefillObligation.personId ? "general" : "existing"),
+    () => (prefillObligation?.personId ? "existing" : "general"),
   );
   const [personSearch, setPersonSearch] = React.useState("");
   const [personId, setPersonId] = React.useState(
