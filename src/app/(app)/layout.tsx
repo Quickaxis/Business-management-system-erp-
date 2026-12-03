@@ -4,6 +4,7 @@ import { connection } from "next/server";
 import { redirect } from "next/navigation";
 import { InlineRoutePendingState } from "@/components/feedback/status-states";
 import { AppShell } from "@/components/layout/app-shell";
+import { DeploymentVersionGuard } from "@/components/layout/deployment-version-guard";
 import { WorkspaceProvider } from "@/context/workspace-context";
 import { listMyPendingInvitations } from "@/lib/actions/invitation-actions";
 import { requireAuthenticatedAppContext } from "@/lib/auth/session";
@@ -77,6 +78,11 @@ async function AuthenticatedAppShell({
     redirect("/onboarding/company");
   }
 
+  const deploymentId =
+    process.env.VERCEL_DEPLOYMENT_ID ??
+    process.env.NEXT_DEPLOYMENT_ID ??
+    "local";
+
   return (
     <WorkspaceProvider
       initialUser={user}
@@ -88,6 +94,7 @@ async function AuthenticatedAppShell({
       isSupportMode={isSupportMode}
       supportModeReadOnly={supportModeReadOnly}
     >
+      <DeploymentVersionGuard initialDeploymentId={deploymentId} />
       <AppShell pendingInvitationsCount={pendingInvitationsRes.invitations.length}>
         {children}
       </AppShell>

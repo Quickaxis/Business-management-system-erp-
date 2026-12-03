@@ -1,7 +1,7 @@
 // Conservative PWA Service Worker (Phase 1 Foundation)
 // Security rule: NEVER cache authenticated HTML, API routes, Supabase traffic, or R2 presigned file URLs.
 
-const SHELL_CACHE = "business-os-static-v1";
+const SHELL_CACHE = "business-os-static-v2";
 const PUBLIC_STATIC_ASSETS = [
   "/icons/icon-192.png",
   "/icons/icon-512.png",

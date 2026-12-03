@@ -36,7 +36,9 @@ import {
   checkPaymentDuplicateAction,
   recordTransactionAction,
 } from "@/lib/actions/business-actions";
+import { getSafeClientActionError } from "@/lib/actions/action-error-utils";
 import { invalidateModulesForDomain } from "@/lib/cache/module-data-cache";
+import { prepareScreenshotForAiScan } from "@/lib/money/scan-image-client";
 import { useWorkspace } from "@/context/workspace-context";
 import { shareFileWithSystemSheet, triggerBrowserFileDownload } from "@/lib/documents/share-utils";
 import { toPaise } from "@/lib/finance/financial-rules";
@@ -244,8 +246,9 @@ export function ScanPaymentModal({
     setScanError(null);
 
     try {
+      const scanFile = await prepareScreenshotForAiScan(selectedFile);
       const fd = new FormData();
-      fd.set("file", selectedFile);
+      fd.set("file", scanFile);
       fd.set("workspaceId", targetWorkspaceId);
 
       const res = await fetch("/api/money/scan-payment", {
@@ -442,8 +445,12 @@ export function ScanPaymentModal({
       setSavedTx(createdTx);
       onSaved?.(createdTx);
       setStep("saved");
-    } catch {
-      setSaveError("Unexpected error while saving transaction.");
+    } catch (err) {
+      const safe = getSafeClientActionError(
+        err,
+        "Unexpected error while saving transaction.",
+      );
+      setSaveError(safe.message);
     } finally {
       setSaving(false);
     }

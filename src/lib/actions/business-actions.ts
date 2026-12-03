@@ -398,6 +398,25 @@ function revalidateAllModules() {
   revalidatePath("/settings");
 }
 
+function revalidateMoneyModules(opts?: {
+  personId?: string | null;
+  includeApprovals?: boolean;
+}) {
+  revalidatePath("/");
+  revalidatePath("/money");
+  revalidatePath("/reports");
+  revalidatePath("/personal");
+  revalidatePath("/budgets");
+  revalidatePath("/activity");
+  if (opts?.personId) {
+    revalidatePath("/people");
+    revalidatePath(`/people/${opts.personId}`);
+  }
+  if (opts?.includeApprovals) {
+    revalidatePath("/approvals");
+  }
+}
+
 function isMissingRelationOrFunctionError(
   error: { code?: string; message?: string } | null,
 ): boolean {
@@ -1106,27 +1125,61 @@ export async function recordTransactionAction(
     };
   }
 
+  const totalStartMs = Date.now();
   try {
+    const authStartMs = Date.now();
     const { supabase, user } = await requireAuthedUserAndWorkspace(
       parsed.data.workspaceId,
     );
+    const authMs = Date.now() - authStartMs;
 
+    const precheckStartMs = Date.now();
+    const norm =
+      !parsed.data.personId && parsed.data.newPersonName
+        ? normalizeMobileNumber(parsed.data.newPersonMobile)
+        : null;
+
+    const [existingPersonRes, obligationRes, policyCheck] = await Promise.all([
+      norm
+        ? supabase
+            .from("people")
+            .select("id")
+            .eq("workspace_id", parsed.data.workspaceId)
+            .eq("normalized_mobile", norm)
+            .maybeSingle()
+        : Promise.resolve({ data: null }),
+      parsed.data.obligationId
+        ? supabase
+            .from("payment_obligations")
+            .select(
+              "id, workspace_id, direction, status, expected_amount, settled_amount",
+            )
+            .eq("id", parsed.data.obligationId)
+            .eq("workspace_id", parsed.data.workspaceId)
+            .maybeSingle()
+        : Promise.resolve({ data: null }),
+      parsed.data.direction === "out"
+        ? checkWorkspaceApprovalPolicyRequirement(supabase, {
+            workspaceId: parsed.data.workspaceId,
+            operationType: "money_out",
+            amount: parsed.data.amount,
+            category: parsed.data.category,
+          })
+        : Promise.resolve({
+            requiresApproval: false,
+            requiredApprovals: 1,
+            reason: null,
+          }),
+    ]);
+    const precheckMs = Date.now() - precheckStartMs;
+
+    const personStartMs = Date.now();
     let resolvedPersonId = parsed.data.personId;
 
     // Inline quick person creation without duplicate phone numbers
     if (!resolvedPersonId && parsed.data.newPersonName) {
-      const norm = normalizeMobileNumber(parsed.data.newPersonMobile);
-      if (norm) {
-        const { data: existingPerson } = await supabase
-          .from("people")
-          .select("id")
-          .eq("workspace_id", parsed.data.workspaceId)
-          .eq("normalized_mobile", norm)
-          .maybeSingle();
-
-        if (existingPerson) {
-          resolvedPersonId = existingPerson.id;
-        }
+      if (existingPersonRes.data?.id) {
+        resolvedPersonId = existingPersonRes.data.id;
       }
 
       if (!resolvedPersonId) {
@@ -1210,14 +1263,10 @@ export async function recordTransactionAction(
         }
       }
     }
+    const personMs = Date.now() - personStartMs;
 
     if (parsed.data.obligationId) {
-      const { data: obligation } = await supabase
-        .from("payment_obligations")
-        .select("id, workspace_id, direction, status, expected_amount, settled_amount")
-        .eq("id", parsed.data.obligationId)
-        .eq("workspace_id", parsed.data.workspaceId)
-        .maybeSingle();
+      const obligation = obligationRes.data;
 
       if (!obligation) {
         return {
@@ -1258,18 +1307,8 @@ export async function recordTransactionAction(
       }
     }
 
-    if (parsed.data.direction === "out") {
-      const policyCheck = await checkWorkspaceApprovalPolicyRequirement(
-        supabase,
-        {
-          workspaceId: parsed.data.workspaceId,
-          operationType: "money_out",
-          amount: parsed.data.amount,
-          category: parsed.data.category,
-        },
-      );
-
-      if (policyCheck.requiresApproval) {
+    const insertStartMs = Date.now();
+    if (parsed.data.direction === "out" && policyCheck.requiresApproval) {
         const { data: rpcRes, error: rpcError } = await supabase.rpc(
           "submit_approval_request",
           {
@@ -1304,8 +1343,25 @@ export async function recordTransactionAction(
         }
 
         const out = rpcRes as { id?: string; request_number?: string };
-        revalidateAllModules();
-        if (resolvedPersonId) revalidatePath(`/people/${resolvedPersonId}`);
+        const insertMs = Date.now() - insertStartMs;
+        const revalStartMs = Date.now();
+        revalidateMoneyModules({
+          personId: resolvedPersonId,
+          includeApprovals: true,
+        });
+        const revalidateMs = Date.now() - revalStartMs;
+        console.info(
+          "[perf:recordTransactionAction]",
+          JSON.stringify({
+            authMs,
+            precheckMs,
+            personMs,
+            insertMs,
+            revalidateMs,
+            totalMs: Date.now() - totalStartMs,
+            outcome: "pending_approval",
+          }),
+        );
         return {
           status: "success",
           message: `Submitted ${out.request_number ?? "request"} for maker-checker approval (${policyCheck.requiredApprovals} approval${policyCheck.requiredApprovals === 1 ? "" : "s"} required).`,
@@ -1318,7 +1374,6 @@ export async function recordTransactionAction(
           },
         };
       }
-    }
 
     const { data, error } = await supabase
       .from("transactions")
@@ -1345,9 +1400,24 @@ export async function recordTransactionAction(
     if (error || !data) {
       return { status: "error", message: formatDbError(error) };
     }
+    const insertMs = Date.now() - insertStartMs;
 
-    revalidateAllModules();
-    if (resolvedPersonId) revalidatePath(`/people/${resolvedPersonId}`);
+    const revalStartMs = Date.now();
+    revalidateMoneyModules({ personId: resolvedPersonId });
+    const revalidateMs = Date.now() - revalStartMs;
+    console.info(
+      "[perf:recordTransactionAction]",
+      JSON.stringify({
+        authMs,
+        precheckMs,
+        personMs,
+        insertMs,
+        revalidateMs,
+        totalMs: Date.now() - totalStartMs,
+        outcome: "recorded",
+      }),
+    );
+
     return {
       status: "success",
       message:

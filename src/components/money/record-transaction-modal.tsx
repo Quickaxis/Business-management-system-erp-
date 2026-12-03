@@ -19,6 +19,7 @@ import {
   createWorkspaceCategoryAction,
   recordTransactionAction,
 } from "@/lib/actions/business-actions";
+import { getSafeClientActionError } from "@/lib/actions/action-error-utils";
 import { invalidateModulesForDomain } from "@/lib/cache/module-data-cache";
 import { toPaise } from "@/lib/finance/financial-rules";
 import { formatCurrency } from "@/lib/format";
@@ -308,27 +309,35 @@ export function RecordTransactionModal({
       category.trim() ||
       (direction === "in" ? "Customer Payment" : "Vendor Payment");
 
-    const res = await recordTransactionAction({
-      workspaceId: targetWorkspaceId,
-      direction,
-      amount: Number(trimmedAmount),
-      transactionDate: txDate,
-      purpose: purpose.trim(),
-      category: resolvedCategory,
-      paymentMethod,
-      referenceNumber: referenceNumber.trim() || undefined,
-      status: statusChoice,
-      notes: trimmedNotes || undefined,
-      personId: recipientMode === "existing" ? personId || undefined : undefined,
-      newPersonName:
-        recipientMode === "new" ? newPersonName.trim() || undefined : undefined,
-      newPersonMobile:
-        recipientMode === "new" ? newPersonMobile.trim() || undefined : undefined,
-      newPersonRole:
-        recipientMode === "new" && newPersonRole ? newPersonRole : undefined,
-      projectId: projectId || undefined,
-      obligationId: obligationId || undefined,
-    });
+    let res: Awaited<ReturnType<typeof recordTransactionAction>>;
+    try {
+      res = await recordTransactionAction({
+        workspaceId: targetWorkspaceId,
+        direction,
+        amount: Number(trimmedAmount),
+        transactionDate: txDate,
+        purpose: purpose.trim(),
+        category: resolvedCategory,
+        paymentMethod,
+        referenceNumber: referenceNumber.trim() || undefined,
+        status: statusChoice,
+        notes: trimmedNotes || undefined,
+        personId: recipientMode === "existing" ? personId || undefined : undefined,
+        newPersonName:
+          recipientMode === "new" ? newPersonName.trim() || undefined : undefined,
+        newPersonMobile:
+          recipientMode === "new" ? newPersonMobile.trim() || undefined : undefined,
+        newPersonRole:
+          recipientMode === "new" && newPersonRole ? newPersonRole : undefined,
+        projectId: projectId || undefined,
+        obligationId: obligationId || undefined,
+      });
+    } catch (err) {
+      setSaving(false);
+      const safe = getSafeClientActionError(err, "Unable to save transaction.");
+      setError(safe.message);
+      return;
+    }
 
     if (res.status === "error" || !res.data) {
       setSaving(false);

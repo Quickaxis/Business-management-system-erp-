@@ -25,7 +25,9 @@ import {
   checkPaymentDuplicateAction,
   recordTransactionAction,
 } from "@/lib/actions/business-actions";
+import { getSafeClientActionError } from "@/lib/actions/action-error-utils";
 import { invalidateModulesForDomain } from "@/lib/cache/module-data-cache";
+import { prepareScreenshotForAiScan } from "@/lib/money/scan-image-client";
 import {
   shareFileWithSystemSheet,
   triggerBrowserFileDownload,
@@ -98,7 +100,13 @@ export function QuickCaptureAiPayment({
   const [savedPartyLabel, setSavedPartyLabel] = React.useState("");
   const [savedUpiId, setSavedUpiId] = React.useState("");
   const [savedAppLabel, setSavedAppLabel] = React.useState("");
+  const [proofWarning, setProofWarning] = React.useState<string | null>(null);
+  const [scanStageLabel, setScanStageLabel] = React.useState(
+    "Reading payment details...",
+  );
+  const [isDeploymentMismatch, setIsDeploymentMismatch] = React.useState(false);
   const [generatingPdf, setGeneratingPdf] = React.useState(false);
+  const savingLockRef = React.useRef(false);
 
   // Compact correction state (only shown when uncertain / pending / failed)
   const [revDirection, setRevDirection] = React.useState<"in" | "out">("out");
@@ -130,6 +138,8 @@ export function QuickCaptureAiPayment({
     setReviewReasons([]);
     setDuplicateInfo(null);
     setSavedTx(null);
+    setProofWarning(null);
+    setIsDeploymentMismatch(false);
     setErrorText(null);
     setPhase("idle");
   }
@@ -145,7 +155,18 @@ export function QuickCaptureAiPayment({
     referenceNumber: string;
     txDate: string;
     status: "recorded" | "pending";
-  }): Promise<{ ok: boolean; error?: string; tx?: TransactionRecord }> {
+  }): Promise<{
+    ok: boolean;
+    error?: string;
+    isDeploymentMismatch?: boolean;
+    proofWarning?: string;
+    tx?: TransactionRecord;
+  }> {
+    if (savingLockRef.current) {
+      return { ok: false, error: "Save already in progress." };
+    }
+    savingLockRef.current = true;
+    try {
     const matched = params.partyName
       ? peopleOptions.find(
           (p) =>
@@ -185,40 +206,63 @@ export function QuickCaptureAiPayment({
     );
 
     const method: PaymentMethod = params.ext.payment_method ?? "upi";
-    const res = await recordTransactionAction({
-      workspaceId,
-      direction: params.direction,
-      personId: matched?.id ?? null,
-      newPersonName: !matched && params.partyName ? params.partyName : null,
-      amount: params.amountInr,
-      transactionDate: structuredTransactionDate,
-      purpose,
-      category:
-        params.direction === "in" ? "Customer Payment" : "Vendor Payment",
-      paymentMethod: method,
-      referenceNumber: params.referenceNumber || null,
-      status:
-        params.status === "pending"
-          ? "pending"
-          : r2Configured
-            ? "proof_attached"
-            : "recorded",
-      notes: noteParts.join(" · ") || null,
-    });
+    let res: Awaited<ReturnType<typeof recordTransactionAction>>;
+    try {
+      res = await recordTransactionAction({
+        workspaceId,
+        direction: params.direction,
+        personId: matched?.id ?? null,
+        newPersonName: !matched && params.partyName ? params.partyName : null,
+        amount: params.amountInr,
+        transactionDate: structuredTransactionDate,
+        purpose,
+        category:
+          params.direction === "in" ? "Customer Payment" : "Vendor Payment",
+        paymentMethod: method,
+        referenceNumber: params.referenceNumber || null,
+        status:
+          params.status === "pending"
+            ? "pending"
+            : r2Configured
+              ? "proof_attached"
+              : "recorded",
+        notes: noteParts.join(" · ") || null,
+      });
+    } catch (err) {
+      const safe = getSafeClientActionError(
+        err,
+        "Saving the transaction failed due to a connection error.",
+      );
+      return {
+        ok: false,
+        error: safe.message,
+        isDeploymentMismatch: safe.isDeploymentMismatch,
+      };
+    }
 
     if (res.status !== "success" || !res.data?.id) {
       return { ok: false, error: res.message ?? "Unable to save transaction." };
     }
 
+    let proofWarn: string | undefined;
     if (r2Configured) {
-      await uploadDocumentToR2Client({
-        workspaceId,
-        category: "payment_proofs",
-        title: `${params.direction === "in" ? "Receipt" : "Payment"} Proof — ${purpose}`,
-        file: params.file,
-        personId: res.data.personId ?? matched?.id ?? null,
-        transactionId: res.data.id,
-      });
+      setScanStageLabel("Attaching original payment proof...");
+      try {
+        const up = await uploadDocumentToR2Client({
+          workspaceId,
+          category: "payment_proofs",
+          title: `${params.direction === "in" ? "Receipt" : "Payment"} Proof — ${purpose}`,
+          file: params.file,
+          personId: res.data.personId ?? matched?.id ?? null,
+          transactionId: res.data.id,
+        });
+        if (!up.ok) {
+          proofWarn = `Transaction recorded, but payment proof upload failed (${up.error ?? "storage error"}). You can attach it from the transaction page.`;
+        }
+      } catch {
+        proofWarn =
+          "Transaction recorded, but payment proof upload failed due to a network error. You can attach it from the transaction page.";
+      }
     }
 
     invalidateModulesForDomain("transaction");
@@ -250,7 +294,10 @@ export function QuickCaptureAiPayment({
       createdAt: new Date().toISOString(),
     };
 
-    return { ok: true, tx: created };
+    return { ok: true, tx: created, proofWarning: proofWarn };
+    } finally {
+      savingLockRef.current = false;
+    }
   }
 
   async function processScreenshot(file: File | null) {
@@ -280,44 +327,64 @@ export function QuickCaptureAiPayment({
     setPreviewUrl(URL.createObjectURL(file));
     setScreenshotFile(file);
     setErrorText(null);
+    setProofWarning(null);
+    setIsDeploymentMismatch(false);
+    setScanStageLabel("Optimizing image for AI scanner...");
     setPhase("scanning");
 
+    // Stage 2: Resize/compress copy ONLY for AI scan (original `file` stays untouched for proof)
+    const scanFile = await prepareScreenshotForAiScan(file);
+
+    // Stage 3-4: Upload to /api/money/scan-payment & parse Gemini extraction
+    setScanStageLabel("Reading payment details...");
+    let scanRes: Response;
     try {
       const fd = new FormData();
-      fd.set("file", file);
+      fd.set("file", scanFile);
       fd.set("workspaceId", workspaceId);
 
-      const scanRes = await fetch("/api/money/scan-payment", {
+      scanRes = await fetch("/api/money/scan-payment", {
         method: "POST",
         body: fd,
       });
-      const json = (await scanRes.json().catch(() => ({}))) as {
-        ok?: boolean;
-        error?: string;
-        contentHash?: string;
-        extraction?: PaymentScreenshotExtraction;
-      };
+    } catch {
+      setErrorText(
+        "Scanner upload failed due to a network interruption. Check your connection and tap Retry Scan.",
+      );
+      setPhase("error");
+      return;
+    }
 
-      if (!scanRes.ok || !json.ok || !json.extraction) {
-        setErrorText(
-          json.error ??
-            "Could not read payment details. Try again or enter manually.",
-        );
-        setPhase("error");
-        return;
-      }
+    const json = (await scanRes.json().catch(() => ({}))) as {
+      ok?: boolean;
+      error?: string;
+      contentHash?: string;
+      extraction?: PaymentScreenshotExtraction;
+    };
 
-      const ext = json.extraction;
-      const hash = json.contentHash ?? null;
-      setExtraction(ext);
+    if (!scanRes.ok || !json.ok || !json.extraction) {
+      setErrorText(
+        json.error ??
+          "Could not read payment details from this screenshot. Try again or enter manually.",
+      );
+      setPhase("error");
+      return;
+    }
 
-      const bestRef = (
-        ext.bank_reference_number ||
-        ext.transaction_id ||
-        ""
-      ).trim();
+    const ext = json.extraction;
+    const hash = json.contentHash ?? null;
+    setExtraction(ext);
 
-      // Check duplicate UTR/Ref or SHA-256 screenshot hash
+    const bestRef = (
+      ext.bank_reference_number ||
+      ext.transaction_id ||
+      ""
+    ).trim();
+
+    // Stage 5: Duplicate check (isolated from screenshot reading errors)
+    setScanStageLabel("Checking for duplicate UTR...");
+    let duplicateCheckWarning: string | null = null;
+    try {
       const dupRes = await checkPaymentDuplicateAction({
         workspaceId,
         referenceNumber: bestRef || null,
@@ -340,48 +407,62 @@ export function QuickCaptureAiPayment({
         setPhase("duplicate");
         return;
       }
+    } catch (err) {
+      const safe = getSafeClientActionError(err);
+      if (safe.isDeploymentMismatch) {
+        setIsDeploymentMismatch(true);
+        setErrorText(safe.message);
+        setPhase("error");
+        return;
+      }
+      duplicateCheckWarning =
+        "Duplicate check could not complete; please confirm details before saving.";
+    }
 
-      const { counterpartyName, counterpartyUpiId, ownAccountNote } =
-        resolveCounterpartyFromExtraction(ext);
-      const txDate =
-        normalizeExtractedDateForInput(ext.transaction_date) ||
-        new Date().toISOString().slice(0, 10);
+    const { counterpartyName, counterpartyUpiId, ownAccountNote } =
+      resolveCounterpartyFromExtraction(ext);
+    const txDate =
+      normalizeExtractedDateForInput(ext.transaction_date) ||
+      new Date().toISOString().slice(0, 10);
 
-      const eligibility = evaluateAutoRecordEligibility(ext);
+    const eligibility = evaluateAutoRecordEligibility(ext);
 
-      if (eligibility.autoRecord && ext.amount_paise) {
-        const dir = ext.transaction_direction === "money_in" ? "in" : "out";
-        const amountInr = ext.amount_paise / 100;
-        const saveOut = await saveTransactionAndAttachProof({
-          file,
-          ext,
-          direction: dir,
-          amountInr,
-          partyName: counterpartyName,
-          partyUpi: counterpartyUpiId,
-          ownAccountNote,
-          referenceNumber: bestRef,
-          txDate,
-          status: "recorded",
-        });
+    // Stage 6-7: Auto-save transaction + attach original proof
+    if (eligibility.autoRecord && ext.amount_paise && !duplicateCheckWarning) {
+      setScanStageLabel("Recording transaction...");
+      const dir = ext.transaction_direction === "money_in" ? "in" : "out";
+      const amountInr = ext.amount_paise / 100;
+      const saveOut = await saveTransactionAndAttachProof({
+        file,
+        ext,
+        direction: dir,
+        amountInr,
+        partyName: counterpartyName,
+        partyUpi: counterpartyUpiId,
+        ownAccountNote,
+        referenceNumber: bestRef,
+        txDate,
+        status: "recorded",
+      });
 
-        if (!saveOut.ok || !saveOut.tx) {
-          setErrorText(saveOut.error ?? "Failed to record transaction.");
-          setPhase("error");
-          return;
-        }
-
+      if (saveOut.ok && saveOut.tx) {
         setSavedTx(saveOut.tx);
         setSavedPartyLabel(counterpartyName || counterpartyUpiId || "Counterparty");
         setSavedUpiId(counterpartyUpiId);
         setSavedAppLabel(ext.payment_application || ext.bank_name || "");
+        setProofWarning(saveOut.proofWarning ?? null);
         setPhase("auto_saved");
         return;
       }
 
-      // Uncertain / Pending / Failed -> pre-fill ALL extracted values into compact review
+      // Preserve Gemini extraction in needs_review if saving failed!
+      if (saveOut.isDeploymentMismatch) {
+        setIsDeploymentMismatch(true);
+      }
       const defaults = buildAiReviewDefaults(ext);
-      setReviewReasons(eligibility.reasons);
+      setReviewReasons([
+        `Extracted successfully, but saving failed: ${saveOut.error ?? "Please retry."}`,
+      ]);
       setRevDirection(defaults.direction);
       setRevAmount(defaults.amountInrInput);
       setRevCounterparty(defaults.counterpartyName);
@@ -391,11 +472,28 @@ export function QuickCaptureAiPayment({
       setRevMethod(defaults.paymentMethod);
       setRevDescription(defaults.description);
       setRevStatus(defaults.status);
+      setErrorText(saveOut.error ?? "Transaction save failed. Review and retry.");
       setPhase("needs_review");
-    } catch {
-      setErrorText("Network error while reading payment screenshot.");
-      setPhase("error");
+      return;
     }
+
+    // Uncertain / Pending / Failed / Duplicate-check skipped -> pre-fill ALL extracted values
+    const defaults = buildAiReviewDefaults(ext);
+    setReviewReasons(
+      duplicateCheckWarning
+        ? [duplicateCheckWarning, ...eligibility.reasons]
+        : eligibility.reasons,
+    );
+    setRevDirection(defaults.direction);
+    setRevAmount(defaults.amountInrInput);
+    setRevCounterparty(defaults.counterpartyName);
+    setRevUpiId(defaults.counterpartyUpiId);
+    setRevRef(defaults.referenceNumber);
+    setRevDate(defaults.transactionDate);
+    setRevMethod(defaults.paymentMethod);
+    setRevDescription(defaults.description);
+    setRevStatus(defaults.status);
+    setPhase("needs_review");
   }
 
   async function handleSaveCorrection(e: React.FormEvent) {
@@ -644,7 +742,7 @@ export function QuickCaptureAiPayment({
           <Loader2 className="h-7 w-7 animate-spin text-[var(--primary)]" />
           <div className="space-y-1">
             <p className="text-sm font-semibold text-[var(--foreground)]">
-              Reading payment details...
+              {scanStageLabel}
             </p>
             <p className="text-xs text-[var(--muted-foreground)]">
               Detecting Money In / Out, counterparty, amount, and UTR
@@ -776,6 +874,12 @@ export function QuickCaptureAiPayment({
                 : `${formatCurrency(savedTx.amount)} paid to ${savedPartyLabel}. Transaction recorded.`}
             </span>
           </div>
+
+          {proofWarning && (
+            <p className="rounded-xl border border-[var(--pending-border)] bg-[var(--pending-bg)] px-3.5 py-2 text-xs text-[var(--pending-text)]">
+              {proofWarning}
+            </p>
+          )}
 
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
@@ -1015,6 +1119,26 @@ export function QuickCaptureAiPayment({
             <span>{errorText}</span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {isDeploymentMismatch ? (
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => window.location.reload()}
+              >
+                Refresh Page
+              </Button>
+            ) : (
+              screenshotFile && (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => void processScreenshot(screenshotFile)}
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Retry Scan
+                </Button>
+              )
+            )}
             <Button type="button" size="sm" variant="outline" onClick={resetAiFlow}>
               Try Another Screenshot
             </Button>
