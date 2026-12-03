@@ -7,10 +7,12 @@ import {
   AlertCircle,
   Building2,
   Check,
+  Eye,
   FileDown,
   ImagePlus,
   Loader2,
   Lock,
+  Share2,
   Trash2,
   User,
 } from "lucide-react";
@@ -25,8 +27,10 @@ import {
 } from "@/components/ui/dialog";
 import { useWorkspace } from "@/context/workspace-context";
 import { invalidateModulesForDomain } from "@/lib/cache/module-data-cache";
+import { shareFileWithSystemSheet } from "@/lib/documents/share-utils";
 import {
   amountToIndianWords,
+  formatReceiptNumber,
   formatVoucherNumber,
   resolveVoucherIdentity,
   type VoucherIdentityMode,
@@ -36,6 +40,7 @@ import {
   normalizeProofBlobToPdfImage,
 } from "@/lib/finance/voucher-image-client";
 import {
+  generatePaymentReceiptPdfBytes,
   generatePaymentVoucherPdfBytes,
   type VoucherProofImageInput,
 } from "@/lib/finance/voucher-pdf";
@@ -82,7 +87,7 @@ export function PaymentVoucherDialog({
   )[];
   initialBrandingByWorkspace?: Record<string, WorkspaceVoucherBranding>;
 }) {
-  if (!open || !transaction || transaction.direction !== "out") {
+  if (!open || !transaction) {
     return null;
   }
 
@@ -174,6 +179,22 @@ function PaymentVoucherDialogInner({
   const [generating, setGenerating] = React.useState(false);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
   const [infoMsg, setInfoMsg] = React.useState<string | null>(null);
+  const [previewPdfUrl, setPreviewPdfUrl] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    return () => {
+      if (previewPdfUrl) {
+        URL.revokeObjectURL(previewPdfUrl);
+      }
+    };
+  }, [previewPdfUrl]);
+
+  const clearPreviewPdf = React.useCallback(() => {
+    setPreviewPdfUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+  }, []);
 
   // Revoke object URLs on unmount or clear
   React.useEffect(() => {
@@ -311,6 +332,7 @@ function PaymentVoucherDialogInner({
   }
 
   function removeSessionProof(localId: string) {
+    clearPreviewPdf();
     setSessionProofs((prev) => {
       const target = prev.find((p) => p.localId === localId);
       if (target) URL.revokeObjectURL(target.previewUrl);
@@ -319,6 +341,7 @@ function PaymentVoucherDialogInner({
   }
 
   function toggleSavedDoc(docId: string) {
+    clearPreviewPdf();
     setSelectedSavedDocIds((prev) => {
       const next = new Set(prev);
       if (next.has(docId)) next.delete(docId);
@@ -327,55 +350,115 @@ function PaymentVoucherDialogInner({
     });
   }
 
+  async function buildCurrentPdf(): Promise<{
+    bytes: Uint8Array;
+    docNo: string;
+    totalPages: number;
+    fileName: string;
+    isMoneyIn: boolean;
+  }> {
+    const proofImages: VoucherProofImageInput[] = [];
+
+    for (const doc of savedImageDocs) {
+      if (!selectedSavedDocIds.has(doc.id)) continue;
+      const res = await fetch(
+        `/api/documents/${encodeURIComponent(doc.id)}/content`,
+        { cache: "no-store" },
+      );
+      if (!res.ok) {
+        throw new Error(
+          `Could not retrieve attached proof "${doc.title || doc.fileName}" for PDF embedding.`,
+        );
+      }
+      const blob = await res.blob();
+      proofImages.push(
+        await normalizeProofBlobToPdfImage({
+          blob,
+          fileName: doc.fileName,
+          title: doc.title,
+        }),
+      );
+    }
+
+    for (const item of sessionProofs) {
+      proofImages.push(
+        await normalizeProofBlobToPdfImage({
+          blob: item.file,
+          fileName: item.file.name,
+          title: item.file.name,
+        }),
+      );
+    }
+
+    const isMoneyIn = transaction.direction === "in";
+    const preparedByName =
+      user.fullName?.trim() || user.email?.trim() || resolvedIdentity.headerTitle;
+
+    if (isMoneyIn) {
+      const out = await generatePaymentReceiptPdfBytes({
+        transaction,
+        identity: resolvedIdentity,
+        preparedByName,
+        proofImages,
+      });
+      return {
+        bytes: out.bytes,
+        docNo: out.receiptNumber,
+        totalPages: out.pageCount,
+        fileName: `Payment-Receipt-${out.receiptNumber}.pdf`,
+        isMoneyIn,
+      };
+    }
+
+    const out = await generatePaymentVoucherPdfBytes({
+      transaction,
+      identity: resolvedIdentity,
+      preparedByName,
+      proofImages,
+    });
+    return {
+      bytes: out.bytes,
+      docNo: out.voucherNumber,
+      totalPages: out.pageCount,
+      fileName: `Payment-Voucher-${out.voucherNumber}.pdf`,
+      isMoneyIn,
+    };
+  }
+
+  async function handlePreviewPdf() {
+    if (!transaction || generating) return;
+    if (previewPdfUrl) {
+      URL.revokeObjectURL(previewPdfUrl);
+      setPreviewPdfUrl(null);
+      return;
+    }
+    setGenerating(true);
+    setErrorMsg(null);
+    try {
+      const { bytes } = await buildCurrentPdf();
+      const blob = new Blob([Uint8Array.from(bytes)], {
+        type: "application/pdf",
+      });
+      setPreviewPdfUrl(URL.createObjectURL(blob));
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Unable to preview PDF.",
+      );
+    } finally {
+      setGenerating(false);
+    }
+  }
+
   async function handleGeneratePdf() {
     if (!transaction || generating) return;
     setGenerating(true);
     setErrorMsg(null);
 
     try {
-      const proofImages: VoucherProofImageInput[] = [];
-
-      // 1. Fetch selected persistent R2 image proofs via authenticated same-origin stream
-      for (const doc of savedImageDocs) {
-        if (!selectedSavedDocIds.has(doc.id)) continue;
-        const res = await fetch(`/api/documents/${doc.id}/content`, {
-          cache: "no-store",
-        });
-        if (!res.ok) {
-          throw new Error(
-            `Could not retrieve attached proof "${doc.title || doc.fileName}" for PDF embedding.`,
-          );
-        }
-        const blob = await res.blob();
-        const normalized = await normalizeProofBlobToPdfImage({
-          blob,
-          fileName: doc.fileName,
-          title: doc.title,
-        });
-        proofImages.push(normalized);
-      }
-
-      // 2. Include any session-only proof images attached right now
-      for (const item of sessionProofs) {
-        const normalized = await normalizeProofBlobToPdfImage({
-          blob: item.file,
-          fileName: item.file.name,
-          title: item.file.name,
-        });
-        proofImages.push(normalized);
-      }
-
-      const { bytes, voucherNumber: generatedNo, pageCount } =
-        await generatePaymentVoucherPdfBytes({
-          transaction,
-          identity: resolvedIdentity,
-          preparedByName: user.fullName || user.email || "Owner",
-          proofImages,
-        });
-
-      downloadPdfBytes(bytes, `Payment-Voucher-${generatedNo}.pdf`);
+      const { bytes, totalPages, fileName } = await buildCurrentPdf();
+      downloadPdfBytes(bytes, fileName);
       setInfoMsg(
-        `Downloaded Payment-Voucher-${generatedNo}.pdf (${pageCount} A4 ${pageCount === 1 ? "page" : "pages"}).`,
+        `Downloaded ${fileName} (${totalPages} A4 ${totalPages === 1 ? "page" : "pages"}).`,
       );
     } catch (err) {
       setErrorMsg(
@@ -399,12 +482,22 @@ function PaymentVoucherDialogInner({
         <DialogHeader className="border-b border-[var(--border)] pb-3">
           <DialogTitle className="flex items-center gap-2">
             <FileDown className="h-4 w-4 text-[var(--foreground)]" />
-            Generate Payment Voucher
+            {transaction.direction === "in"
+              ? "Generate Payment Receipt"
+              : "Generate Payment Voucher"}
           </DialogTitle>
           <DialogDescription>
-            Expense Payment Voucher generated directly from saved transaction{" "}
+            {transaction.direction === "in"
+              ? "Branded Payment Receipt"
+              : "Branded Payment Voucher"}{" "}
+            generated directly from saved transaction{" "}
             <span className="font-mono font-semibold text-[var(--foreground)]">
-              {voucherNumber}
+              {transaction.direction === "in"
+                ? formatReceiptNumber(
+                    transaction.id,
+                    transaction.transactionDate,
+                  )
+                : voucherNumber}
             </span>
             . Never alters transaction amounts or workspace ownership.
           </DialogDescription>
@@ -418,7 +511,7 @@ function PaymentVoucherDialogInner({
                 1. Voucher Identity Header
               </span>
               <Link
-                href="/settings?tab=workspaces"
+                href="/settings?tab=branding"
                 className="text-[11px] font-medium text-[var(--net-text)] hover:underline"
               >
                 Edit branding in Settings
@@ -429,7 +522,10 @@ function PaymentVoucherDialogInner({
               <button
                 type="button"
                 disabled={companyWorkspaces.length === 0}
-                onClick={() => setIdentityMode("company")}
+                onClick={() => {
+                  clearPreviewPdf();
+                  setIdentityMode("company");
+                }}
                 className={cn(
                   "flex items-center justify-between rounded-[12px] border px-3 py-2.5 text-left transition-colors cursor-pointer disabled:opacity-50",
                   identityMode === "company"
@@ -446,7 +542,10 @@ function PaymentVoucherDialogInner({
 
               <button
                 type="button"
-                onClick={() => setIdentityMode("personal")}
+                onClick={() => {
+                  clearPreviewPdf();
+                  setIdentityMode("personal");
+                }}
                 className={cn(
                   "flex items-center justify-between rounded-[12px] border px-3 py-2.5 text-left transition-colors cursor-pointer",
                   identityMode === "personal"
@@ -469,7 +568,10 @@ function PaymentVoucherDialogInner({
                 </label>
                 <select
                   value={selectedCompanyWsId}
-                  onChange={(e) => setSelectedCompanyWsId(e.target.value)}
+                  onChange={(e) => {
+                    clearPreviewPdf();
+                    setSelectedCompanyWsId(e.target.value);
+                  }}
                   className={SELECT_CONTROL_CLASS}
                 >
                   {companyWorkspaces.map((ws) => (
@@ -547,9 +649,14 @@ function PaymentVoucherDialogInner({
             </div>
             <div className="grid grid-cols-2 gap-2 text-[11px] sm:grid-cols-4">
               <div>
-                <div className="text-[var(--muted-foreground)]">Paid To</div>
+                <div className="text-[var(--muted-foreground)]">
+                  {transaction.direction === "in" ? "Received From" : "Paid To"}
+                </div>
                 <div className="font-semibold text-[var(--foreground)] truncate">
-                  {transaction.personName ?? "General Expense"}
+                  {transaction.personName?.trim() ||
+                    (transaction.direction === "in"
+                      ? "Payer Not Specified"
+                      : "Beneficiary Not Specified")}
                 </div>
               </div>
               <div>
@@ -710,9 +817,76 @@ function PaymentVoucherDialogInner({
             </div>
           )}
 
+          {previewPdfUrl && (
+            <div className="overflow-hidden rounded-xl border border-[var(--border)] bg-white">
+              <iframe
+                src={previewPdfUrl}
+                title={
+                  transaction.direction === "in"
+                    ? "Payment Receipt PDF Preview"
+                    : "Payment Voucher PDF Preview"
+                }
+                className="h-[440px] w-full"
+              />
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--border)] pt-3">
             <Button type="button" variant="ghost" size="sm" onClick={onClose}>
               Close
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={generating || uploadingProofs}
+              onClick={() => void handlePreviewPdf()}
+            >
+              <Eye className="h-3.5 w-3.5" />
+              {previewPdfUrl ? "Hide Preview" : "Preview PDF"}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={generating || uploadingProofs}
+              onClick={() => {
+                void (async () => {
+                  setGenerating(true);
+                  setErrorMsg(null);
+                  try {
+                    const { bytes, docNo, fileName, isMoneyIn } =
+                      await buildCurrentPdf();
+                    const pdfFile = new File(
+                      [Uint8Array.from(bytes)],
+                      fileName,
+                      { type: "application/pdf" },
+                    );
+                    const shareRes = await shareFileWithSystemSheet({
+                      file: pdfFile,
+                      title: fileName,
+                      text: `${isMoneyIn ? "Payment Receipt" : "Payment Voucher"} ${docNo}`,
+                    });
+                    if (!shareRes.ok && shareRes.method === "unsupported") {
+                      downloadPdfBytes(bytes, fileName);
+                      setInfoMsg(
+                        `Browser direct file sharing is unavailable here; downloaded ${fileName} so you can attach it.`,
+                      );
+                    }
+                  } catch (err) {
+                    setErrorMsg(
+                      err instanceof Error
+                        ? err.message
+                        : "Unable to share PDF.",
+                    );
+                  } finally {
+                    setGenerating(false);
+                  }
+                })();
+              }}
+            >
+              <Share2 className="h-3.5 w-3.5" />
+              Share PDF
             </Button>
             <Button
               type="button"
@@ -725,7 +899,11 @@ function PaymentVoucherDialogInner({
               ) : (
                 <FileDown className="h-3.5 w-3.5" />
               )}
-              {generating ? "Building A4 PDF..." : "Generate Payment Voucher"}
+              {generating
+                ? "Building A4 PDF..."
+                : transaction.direction === "in"
+                  ? "Download Receipt PDF"
+                  : "Download Voucher PDF"}
             </Button>
           </div>
         </div>

@@ -9,12 +9,16 @@ import {
   resolveVoucherIdentity,
   sanitizePdfText,
 } from "./voucher.ts";
-import { generatePaymentVoucherPdfBytes } from "./voucher-pdf.ts";
+import {
+  generatePaymentReceiptPdfBytes,
+  generatePaymentVoucherPdfBytes,
+} from "./voucher-pdf.ts";
 import {
   isProofImageMimeOrFileName,
   VOUCHER_PROOF_MAX_BYTES,
   validateVoucherProofImageFile,
 } from "../r2/proof-validation.ts";
+import { parseVoucherBrandingFromSettings } from "../validation/business-constants.ts";
 
 function crc32(bytes: Uint8Array): number {
   let crc = 0xffffffff;
@@ -156,7 +160,7 @@ describe("voucher identity resolution", () => {
 
     assert.equal(identity.mode, "personal");
     assert.equal(identity.headerTitle, "Aarav Verma");
-    assert.equal(identity.subtitle, "Personal Payment Voucher");
+    assert.equal(identity.subtitle, null);
     assert.equal(identity.email, "aarav@example.com");
     assert.equal(identity.gstin, null);
     assert.equal(identity.logoDataUrl, null);
@@ -342,5 +346,118 @@ describe("A4 Payment Voucher PDF generation", () => {
         }),
       /Money Out transactions/i,
     );
+  });
+
+  it("generates all four branded A4 document cases (General/Company x Money In/Out) without errors", async () => {
+    const logoBytes = createSolidPng(64, 64, [23, 51, 107, 255]);
+    const logoDataUrl = `data:image/png;base64,${Buffer.from(logoBytes).toString("base64")}`;
+
+    const personalIdentity = resolveVoucherIdentity({
+      mode: "personal",
+      ownerFullName: "Unmesh Gogoi",
+      ownerEmail: "unmesh@example.com",
+    });
+
+    const companyIdentity = resolveVoucherIdentity({
+      mode: "company",
+      companyWorkspace: {
+        id: "ws-tora",
+        name: "Tora Developers",
+        shortLabel: "Tora",
+        kind: "company",
+        businessType: "Real Estate & Construction",
+        industryOrSubtitle: "Real Estate",
+        accentHex: "#17336B",
+        currency: "INR",
+      },
+      branding: {
+        workspaceId: "ws-tora",
+        legalOrDisplayName: "Tora Developers",
+        address: null,
+        phone: null,
+        email: null,
+        gstin: null,
+        logoDataUrl,
+      },
+      ownerFullName: "Unmesh Gogoi",
+    });
+
+    // 1. General Money Out: Unmesh Gogoi paid Dev Joshi
+    const genOut = await generatePaymentVoucherPdfBytes({
+      transaction: {
+        ...sampleOutTransaction,
+        workspaceKind: "personal",
+        workspaceName: "General (Personal)",
+        personName: "Dev Joshi",
+        amount: 2500,
+        category: "",
+        referenceNumber: null,
+      },
+      identity: personalIdentity,
+      preparedByName: "Unmesh Gogoi",
+    });
+    assert.equal(genOut.pageCount, 1);
+    assert.match(genOut.voucherNumber, /^PV-/);
+
+    // 2. General Money In: Unmesh Gogoi received from Rohan Sharma
+    const genIn = await generatePaymentReceiptPdfBytes({
+      transaction: {
+        ...sampleOutTransaction,
+        direction: "in",
+        workspaceKind: "personal",
+        workspaceName: "General (Personal)",
+        personName: "Rohan Sharma",
+        amount: 25000,
+        category: "",
+      },
+      identity: personalIdentity,
+      preparedByName: "Unmesh Gogoi",
+    });
+    assert.equal(genIn.pageCount, 1);
+    assert.match(genIn.receiptNumber, /^RCPT-/);
+
+    // 3. Company Money Out: Tora Developers paid Dev Joshi
+    const compOut = await generatePaymentVoucherPdfBytes({
+      transaction: {
+        ...sampleOutTransaction,
+        workspaceKind: "company",
+        workspaceName: "Tora Developers",
+        personName: "Dev Joshi",
+        amount: 2500,
+      },
+      identity: companyIdentity,
+      preparedByName: "Unmesh Gogoi",
+    });
+    assert.equal(compOut.pageCount, 1);
+
+    // 4. Company Money In: Tora Developers received from Rohan Sharma
+    const compIn = await generatePaymentReceiptPdfBytes({
+      transaction: {
+        ...sampleOutTransaction,
+        direction: "in",
+        workspaceKind: "company",
+        workspaceName: "Tora Developers",
+        personName: "Rohan Sharma",
+        amount: 25000,
+        category: "vendor_payment",
+        status: "proof_attached",
+      },
+      identity: companyIdentity,
+      preparedByName: "Unmesh Gogoi",
+    });
+    assert.equal(compIn.pageCount, 1);
+  });
+
+  it("parses optional website and signatoryName from workspace_settings JSONB cleanly", () => {
+    const parsed = parseVoucherBrandingFromSettings("ws-tora", {
+      voucherBranding: {
+        legalOrDisplayName: "Tora Developers",
+        website: "https://toradevelopers.in",
+        signatoryName: "Unmesh Gogoi",
+      },
+    });
+    assert.equal(parsed.legalOrDisplayName, "Tora Developers");
+    assert.equal(parsed.website, "https://toradevelopers.in");
+    assert.equal(parsed.signatoryName, "Unmesh Gogoi");
   });
 });

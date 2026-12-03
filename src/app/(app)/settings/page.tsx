@@ -44,6 +44,7 @@ async function SettingsContent({
 
   const initialTab =
     params.tab === "workspaces" ||
+    params.tab === "branding" ||
     params.tab === "security" ||
     params.tab === "approvals" ||
     params.tab === "categories"

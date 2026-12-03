@@ -1,4 +1,5 @@
 import { toPaise } from "./financial-rules.ts";
+import { parsePaymentDateTime } from "../date/payment-datetime.ts";
 import type {
   Workspace,
   WorkspaceVoucherBranding,
@@ -13,7 +14,9 @@ export interface ResolvedVoucherIdentity {
   address: string | null;
   phone: string | null;
   email: string | null;
+  website?: string | null;
   gstin: string | null;
+  signatoryName?: string | null;
   logoDataUrl: string | null;
 }
 
@@ -133,12 +136,27 @@ export function formatVoucherNumber(
   transactionId: string,
   transactionDateIso: string,
 ): string {
-  const parsedDate = new Date(transactionDateIso);
-  const ym = Number.isNaN(parsedDate.getTime())
-    ? "000000"
-    : `${parsedDate.getFullYear()}${String(parsedDate.getMonth() + 1).padStart(2, "0")}`;
+  const { dateYmd } = parsePaymentDateTime(transactionDateIso);
+  const ym = /^\d{4}-\d{2}/.test(dateYmd)
+    ? dateYmd.slice(0, 7).replace("-", "")
+    : "000000";
   const cleanHex = transactionId.replace(/[^a-fA-F0-9]/g, "").slice(0, 6).toUpperCase();
   return `PV-${ym}-${cleanHex || "000000"}`;
+}
+
+/**
+ * Produces a deterministic, unique payment receipt number for Money In transactions.
+ */
+export function formatReceiptNumber(
+  transactionId: string,
+  transactionDateIso: string,
+): string {
+  const { dateYmd } = parsePaymentDateTime(transactionDateIso);
+  const ym = /^\d{4}-\d{2}/.test(dateYmd)
+    ? dateYmd.slice(0, 7).replace("-", "")
+    : "000000";
+  const cleanHex = transactionId.replace(/[^a-fA-F0-9]/g, "").slice(0, 6).toUpperCase();
+  return `RCPT-${ym}-${cleanHex || "000000"}`;
 }
 
 /**
@@ -188,18 +206,22 @@ export function resolveVoucherIdentity({
   ownerEmail?: string | null;
 }): ResolvedVoucherIdentity {
   if (mode === "personal") {
+    const emailFallback = ownerEmail?.split("@")[0]?.trim() || "";
     const personalName =
       branding?.legalOrDisplayName?.trim() ||
       ownerFullName.trim() ||
-      "Personal Expense Voucher";
+      emailFallback ||
+      "Account Holder";
     return {
       mode: "personal",
       headerTitle: personalName,
-      subtitle: "Personal Payment Voucher",
+      subtitle: null,
       address: branding?.address ?? null,
       phone: branding?.phone ?? null,
       email: branding?.email ?? (ownerEmail?.trim() || null),
+      website: branding?.website ?? null,
       gstin: null,
+      signatoryName: branding?.signatoryName ?? null,
       logoDataUrl: null,
     };
   }
@@ -216,7 +238,9 @@ export function resolveVoucherIdentity({
     address: branding?.address ?? null,
     phone: branding?.phone ?? null,
     email: branding?.email ?? null,
+    website: branding?.website ?? null,
     gstin: branding?.gstin ?? null,
+    signatoryName: branding?.signatoryName ?? null,
     logoDataUrl: branding?.logoDataUrl ?? null,
   };
 }

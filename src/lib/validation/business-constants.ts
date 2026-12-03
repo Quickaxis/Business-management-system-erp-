@@ -273,7 +273,9 @@ export interface StoredVoucherBranding {
   address?: string | null;
   phone?: string | null;
   email?: string | null;
+  website?: string | null;
   gstin?: string | null;
+  signatoryName?: string | null;
   logoDataUrl?: string | null;
 }
 
@@ -289,7 +291,9 @@ export function parseVoucherBrandingFromSettings(
   address: string | null;
   phone: string | null;
   email: string | null;
+  website: string | null;
   gstin: string | null;
+  signatoryName: string | null;
   logoDataUrl: string | null;
 } {
   const empty = {
@@ -298,7 +302,9 @@ export function parseVoucherBrandingFromSettings(
     address: null,
     phone: null,
     email: null,
+    website: null,
     gstin: null,
+    signatoryName: null,
     logoDataUrl: null,
   };
   if (!settings || typeof settings !== "object") return empty;
@@ -314,7 +320,7 @@ export function parseVoucherBrandingFromSettings(
 
   const rawLogo = typeof obj.logoDataUrl === "string" ? obj.logoDataUrl.trim() : "";
   const logoDataUrl =
-    /^data:image\/(png|jpeg|jpg);base64,[A-Za-z0-9+/=]+$/.test(rawLogo) &&
+    /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(rawLogo) &&
     rawLogo.length <= 550_000
       ? rawLogo
       : null;
@@ -325,7 +331,9 @@ export function parseVoucherBrandingFromSettings(
     address: strOrNull(obj.address, 400),
     phone: strOrNull(obj.phone, 40),
     email: strOrNull(obj.email, 160),
+    website: strOrNull(obj.website, 200),
     gstin: strOrNull(obj.gstin, 20),
+    signatoryName: strOrNull(obj.signatoryName, 120),
     logoDataUrl,
   };
 }

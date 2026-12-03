@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { normalizeTransactionDateForStorage } from "@/lib/date/payment-datetime";
 import {
   inspectFileSignature,
   isValidWorkspaceObjectKey,
@@ -9,6 +10,7 @@ import {
 import {
   cleanupStorageObjectAfterPermanentDelete,
   assignDocumentCustomCategoryInSettings,
+  findActiveDocumentByContentHashInWorkspace,
   getActiveStorageProvider,
   getStorageObjectHeaderBytes,
   headStorageObject,
@@ -988,6 +990,103 @@ export async function updatePersonUpiAction(
   }
 }
 
+const paymentDuplicateCheckSchema = z.object({
+  workspaceId: z.string().uuid(),
+  referenceNumber: z.string().trim().max(160).nullable().optional(),
+  contentHash: z.string().trim().max(64).nullable().optional(),
+});
+
+export async function checkPaymentDuplicateAction(input: unknown): Promise<
+  ActionResult<{
+    duplicateTransaction: {
+      id: string;
+      purpose: string;
+      amount: number;
+      transactionDate: string;
+      referenceNumber: string;
+      direction: "in" | "out";
+    } | null;
+    duplicateDocument: {
+      id: string;
+      title: string;
+      fileName: string;
+    } | null;
+  }>
+> {
+  const parsed = paymentDuplicateCheckSchema.safeParse(input);
+  if (!parsed.success) {
+    return { status: "error", message: "Invalid duplicate check input." };
+  }
+
+  try {
+    const { supabase } = await requireAuthedUserAndWorkspace(
+      parsed.data.workspaceId,
+    );
+
+    const ref = parsed.data.referenceNumber?.trim() ?? "";
+    let duplicateTransaction: {
+      id: string;
+      purpose: string;
+      amount: number;
+      transactionDate: string;
+      referenceNumber: string;
+      direction: "in" | "out";
+    } | null = null;
+
+    if (ref.length >= 4) {
+      const { data: txMatches } = await supabase
+        .from("transactions")
+        .select("id, purpose, amount, transaction_date, reference_number, direction")
+        .eq("workspace_id", parsed.data.workspaceId)
+        .is("deleted_at", null)
+        .ilike("reference_number", ref)
+        .limit(1);
+
+      const hit = txMatches?.[0];
+      if (hit) {
+        duplicateTransaction = {
+          id: hit.id,
+          purpose: hit.purpose,
+          amount: Number(hit.amount ?? 0),
+          transactionDate: hit.transaction_date,
+          referenceNumber: hit.reference_number ?? ref,
+          direction: hit.direction === "in" ? "in" : "out",
+        };
+      }
+    }
+
+    const dupDoc = parsed.data.contentHash
+      ? await findActiveDocumentByContentHashInWorkspace(
+          supabase,
+          parsed.data.workspaceId,
+          parsed.data.contentHash,
+        )
+      : null;
+
+    return {
+      status: "success",
+      data: {
+        duplicateTransaction,
+        duplicateDocument: dupDoc
+          ? {
+              id: dupDoc.id,
+              title: dupDoc.title,
+              fileName: dupDoc.fileName,
+            }
+          : null,
+      },
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message:
+        err instanceof Error
+          ? err.message
+          : "Unable to check duplicate payment references.",
+    };
+  }
+}
+
 export async function recordTransactionAction(
   input: unknown,
 ): Promise<
@@ -1185,7 +1284,7 @@ export async function recordTransactionAction(
               obligationId: parsed.data.obligationId,
               direction: "out",
               amount: parsed.data.amount,
-              transactionDate: new Date(parsed.data.transactionDate).toISOString(),
+              transactionDate: normalizeTransactionDateForStorage(parsed.data.transactionDate),
               purpose: parsed.data.purpose,
               category: parsed.data.category,
               paymentMethod: parsed.data.paymentMethod,
@@ -1231,7 +1330,7 @@ export async function recordTransactionAction(
         direction: parsed.data.direction,
         amount: parsed.data.amount,
         currency: "INR",
-        transaction_date: new Date(parsed.data.transactionDate).toISOString(),
+        transaction_date: normalizeTransactionDateForStorage(parsed.data.transactionDate),
         purpose: parsed.data.purpose,
         category: parsed.data.category,
         payment_method: parsed.data.paymentMethod,
@@ -1291,7 +1390,7 @@ export async function updateTransactionAction(
         reference_number: parsed.data.referenceNumber,
         status: parsed.data.status,
         notes: parsed.data.notes,
-        transaction_date: new Date(parsed.data.transactionDate).toISOString(),
+        transaction_date: normalizeTransactionDateForStorage(parsed.data.transactionDate),
       })
       .eq("id", parsed.data.transactionId)
       .eq("workspace_id", parsed.data.workspaceId)
@@ -1307,7 +1406,7 @@ export async function updateTransactionAction(
           reference_number: parsed.data.referenceNumber,
           status: parsed.data.status,
           notes: parsed.data.notes,
-          transaction_date: new Date(parsed.data.transactionDate).toISOString(),
+          transaction_date: normalizeTransactionDateForStorage(parsed.data.transactionDate),
         })
         .eq("id", parsed.data.transactionId)
         .eq("workspace_id", parsed.data.workspaceId));
@@ -2895,7 +2994,7 @@ export async function updateWorkspaceVoucherBrandingAction(
   }
 
   try {
-    const { supabase } = await requireAuthedUserAndWorkspace(
+    const { supabase } = await requireAuthedUserAndWorkspaceOwner(
       parsed.data.workspaceId,
     );
     const settings = await readWorkspaceSettingsJson(
@@ -2908,19 +3007,19 @@ export async function updateWorkspaceVoucherBrandingAction(
       address: parsed.data.address,
       phone: parsed.data.phone,
       email: parsed.data.email,
+      website: parsed.data.website,
+      signatoryName: parsed.data.signatoryName,
       gstin: parsed.data.gstin,
       logoDataUrl: parsed.data.logoDataUrl,
     };
 
-    const { error } = await supabase.from("workspace_settings").upsert(
+    const { error } = await saveWorkspaceSettingsJson(
+      supabase,
+      parsed.data.workspaceId,
       {
-        workspace_id: parsed.data.workspaceId,
-        settings: {
-          ...settings,
-          voucherBranding: nextBranding,
-        },
+        ...settings,
+        voucherBranding: nextBranding,
       },
-      { onConflict: "workspace_id" },
     );
 
     if (error) {
@@ -2929,9 +3028,11 @@ export async function updateWorkspaceVoucherBrandingAction(
 
     revalidateAllModules();
     revalidatePath("/settings");
+    revalidatePath("/companies");
+    revalidatePath("/money");
     return {
       status: "success",
-      message: "Voucher identity branding saved.",
+      message: "Branding settings saved.",
       data: parseVoucherBrandingFromSettings(parsed.data.workspaceId, {
         voucherBranding: nextBranding,
       }),
@@ -5005,7 +5106,7 @@ export async function saveMoneyOutApprovalDraftAction(
         obligationId: parsed.data.obligationId ?? null,
         direction: "out",
         amount: parsed.data.amount,
-        transactionDate: new Date(parsed.data.transactionDate).toISOString(),
+        transactionDate: normalizeTransactionDateForStorage(parsed.data.transactionDate),
         purpose: parsed.data.purpose,
         category: parsed.data.category,
         paymentMethod: parsed.data.paymentMethod,

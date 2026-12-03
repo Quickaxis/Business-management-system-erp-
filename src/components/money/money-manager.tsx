@@ -13,6 +13,7 @@ import {
   Loader2,
   Plus,
   Repeat,
+  ScanLine,
   Search,
   X,
 } from "lucide-react";
@@ -50,6 +51,7 @@ import { createObligationAction } from "@/lib/actions/business-actions";
 import { invalidateModulesForDomain } from "@/lib/cache/module-data-cache";
 import type { MoneyLedgerSummary } from "@/lib/data/business-queries";
 import { formatCurrency } from "@/lib/format";
+import { formatPaymentDateTime } from "@/lib/date/payment-datetime";
 import {
   getObligationStatusBadgeVariant,
   getTransactionStatusBadgeVariant,
@@ -73,6 +75,14 @@ const PaymentVoucherDialog = dynamic(
   () =>
     import("@/components/money/payment-voucher-dialog").then(
       (mod) => mod.PaymentVoucherDialog,
+    ),
+  { ssr: false },
+);
+
+const ScanPaymentModal = dynamic(
+  () =>
+    import("@/components/money/scan-payment-modal").then(
+      (mod) => mod.ScanPaymentModal,
     ),
   { ssr: false },
 );
@@ -196,6 +206,7 @@ export function MoneyManager({
 
   // Record Money In / Out modal
   const [txModalOpen, setTxModalOpen] = React.useState(false);
+  const [scanModalOpen, setScanModalOpen] = React.useState(false);
   const [direction, setDirection] = React.useState<"in" | "out">("out");
   const [prefillObligation, setPrefillObligation] =
     React.useState<ObligationRecord | null>(null);
@@ -488,6 +499,14 @@ export function MoneyManager({
           <Button
             size="sm"
             variant="outline"
+            onClick={() => setScanModalOpen(true)}
+          >
+            <ScanLine className="h-4 w-4 text-[var(--primary)]" />
+            Scan Screenshot
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
             onClick={() => openTxModal("in")}
           >
             <ArrowDownLeft className="h-4 w-4 text-[var(--money-in-accent)]" />
@@ -749,7 +768,7 @@ export function MoneyManager({
                             className="transition-colors hover:bg-[var(--surface-subtle)]/70"
                           >
                             <td className="px-4 py-3 whitespace-nowrap text-[var(--muted-foreground)] tabular-nums">
-                              {formatShortDate(tx.transactionDate)}
+                              {formatPaymentDateTime(tx.transactionDate, tx.notes)}
                             </td>
                             <td className="px-4 py-3 font-medium text-[var(--foreground)]">
                               {tx.personId ? (
@@ -913,6 +932,24 @@ export function MoneyManager({
           />
         </TabsContent>
       </Tabs>
+
+      {/* AI Payment Screenshot Scanner Modal */}
+      {scanModalOpen && (
+        <ScanPaymentModal
+          open={scanModalOpen}
+          onClose={() => setScanModalOpen(false)}
+          workspaces={workspaces}
+          activeWorkspace={activeWorkspace}
+          r2Configured={r2Configured}
+          people={people}
+          onSaved={(newTx) => {
+            setOptimisticTransactions((prev) =>
+              prev.some((t) => t.id === newTx.id) ? prev : [newTx, ...prev],
+            );
+            router.refresh();
+          }}
+        />
+      )}
 
       {/* Record Money In / Out Modal */}
       {txModalOpen && (

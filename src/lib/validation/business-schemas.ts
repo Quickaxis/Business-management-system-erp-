@@ -368,6 +368,8 @@ export const workspaceVoucherBrandingSchema = z.object({
   address: optionalTrimmed(400),
   phone: optionalTrimmed(40),
   email: optionalEmail("Enter a valid contact email."),
+  website: optionalTrimmed(200),
+  signatoryName: optionalTrimmed(120),
   gstin: z
     .string()
     .trim()
@@ -387,8 +389,8 @@ export const workspaceVoucherBrandingSchema = z.object({
     .refine(
       (v) =>
         v === null ||
-        /^data:image\/(png|jpeg|jpg);base64,[A-Za-z0-9+/=]+$/.test(v),
-      "Logo must be a valid PNG or JPEG image.",
+        /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(v),
+      "Logo must be a valid PNG, JPG, or WebP image.",
     ),
 });
 

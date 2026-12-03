@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation";
 import {
   Archive,
   Check,
+  ChevronDown,
+  ChevronRight,
   Edit3,
   Loader2,
   Lock,
@@ -90,6 +92,7 @@ export function CustomCategoriesCard({
   const [editingId, setEditingId] = React.useState<string | null>(null);
   const [editingName, setEditingName] = React.useState("");
   const [busyId, setBusyId] = React.useState<string | null>(null);
+  const [showDefaults, setShowDefaults] = React.useState(false);
   const [feedback, setFeedback] = React.useState<{
     type: "error" | "success";
     message: string;
@@ -288,7 +291,7 @@ export function CustomCategoriesCard({
           </div>
           <div>
             <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
-              Flow Type
+              Transaction Type
             </label>
             <div className="grid grid-cols-2 gap-2">
               <button
@@ -481,19 +484,39 @@ export function CustomCategoriesCard({
           )}
         </div>
 
-        <div className="space-y-2 border-t border-[var(--border)] pt-3">
-          <div className="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">
-            Built-in Defaults
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {defaultGroups.flatMap((g) =>
-              g.items.map((name) => (
-                <Badge key={name} variant="outline" className="text-[11px]">
-                  {name}
-                </Badge>
-              )),
+        <div className="border-t border-[var(--border)] pt-3">
+          <button
+            type="button"
+            onClick={() => setShowDefaults((prev) => !prev)}
+            className="flex w-full items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)]/40 px-3.5 py-2.5 text-left text-xs font-semibold text-[var(--foreground)] hover:bg-[var(--surface-subtle)] cursor-pointer"
+          >
+            <span>
+              Default Categories (
+              {defaultGroups.reduce((sum, g) => sum + g.items.length, 0)})
+            </span>
+            {showDefaults ? (
+              <ChevronDown className="h-4 w-4 text-[var(--muted-foreground)]" />
+            ) : (
+              <ChevronRight className="h-4 w-4 text-[var(--muted-foreground)]" />
             )}
-          </div>
+          </button>
+
+          {showDefaults && (
+            <div className="mt-2.5 space-y-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3">
+              <p className="text-[11px] text-[var(--muted-foreground)]">
+                Built-in system defaults available across all workspaces. These cannot be deleted.
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {defaultGroups.flatMap((g) =>
+                  g.items.map((name) => (
+                    <Badge key={name} variant="outline" className="text-[11px]">
+                      {name}
+                    </Badge>
+                  )),
+                )}
+              </div>
+            </div>
+          )}
         </div>
       </CardContent>
     </Card>

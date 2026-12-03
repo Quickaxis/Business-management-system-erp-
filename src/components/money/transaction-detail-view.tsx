@@ -5,14 +5,22 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
+  ArrowDownLeft,
   ArrowLeft,
+  ArrowUpRight,
+  Building2,
+  ChevronDown,
+  ChevronUp,
   Download,
+  Edit3,
   Eye,
   FileDown,
   FileText,
   ImagePlus,
   Loader2,
+  Share2,
   Trash2,
+  User,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -26,6 +34,7 @@ import {
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
@@ -38,6 +47,23 @@ import {
   updateTransactionAction,
 } from "@/lib/actions/business-actions";
 import { invalidateModulesForDomain } from "@/lib/cache/module-data-cache";
+import {
+  formatPaymentDateOnly,
+  formatPaymentDateTime,
+  parsePaymentDateTime,
+  toIstDateInputValue,
+} from "@/lib/date/payment-datetime";
+import { shareFileWithSystemSheet } from "@/lib/documents/share-utils";
+import {
+  amountToIndianWords,
+  resolveVoucherIdentity,
+} from "@/lib/finance/voucher";
+import { buildBrandedTransactionPdf } from "@/lib/finance/voucher-client-builder";
+import {
+  downloadPdfBytes,
+  normalizeProofBlobToPdfImage,
+} from "@/lib/finance/voucher-image-client";
+import type { VoucherProofImageInput } from "@/lib/finance/voucher-pdf";
 import { formatCurrency } from "@/lib/format";
 import {
   isProofImageMimeOrFileName,
@@ -70,16 +96,78 @@ const PaymentVoucherDialog = dynamic(
   { ssr: false },
 );
 
-function formatTimestamp(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "—";
-  return new Intl.DateTimeFormat("en-IN", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(d);
+function formatStatusLabel(status: PaymentStatus): string {
+  if (status === "pending") return "Pending";
+  if (status === "proof_attached" || status === "recorded") return "Recorded";
+  return "Recorded";
+}
+
+function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "BO";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0] ?? ""}${parts[1][0] ?? ""}`.toUpperCase();
+}
+
+interface ParsedNoteMetadata {
+  ownAccount: string | null;
+  appName: string | null;
+  bankName: string | null;
+  partyUpi: string | null;
+  txnId: string | null;
+  remainingNotes: string | null;
+}
+
+function parseStructuredMetadataFromNotes(
+  notes: string | null | undefined,
+): ParsedNoteMetadata {
+  if (!notes?.trim()) {
+    return {
+      ownAccount: null,
+      appName: null,
+      bankName: null,
+      partyUpi: null,
+      txnId: null,
+      remainingNotes: null,
+    };
+  }
+  const segments = notes
+    .split(/\s*·\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  let ownAccount: string | null = null;
+  let appName: string | null = null;
+  let bankName: string | null = null;
+  let partyUpi: string | null = null;
+  let txnId: string | null = null;
+  const leftover: string[] = [];
+
+  for (const seg of segments) {
+    if (/^Own account:\s*/i.test(seg)) {
+      ownAccount = seg.replace(/^Own account:\s*/i, "").trim();
+    } else if (/^App:\s*/i.test(seg)) {
+      appName = seg.replace(/^App:\s*/i, "").trim();
+    } else if (/^Bank:\s*/i.test(seg)) {
+      bankName = seg.replace(/^Bank:\s*/i, "").trim();
+    } else if (/^Party UPI:\s*/i.test(seg)) {
+      partyUpi = seg.replace(/^Party UPI:\s*/i, "").trim();
+    } else if (/^Txn ID:\s*/i.test(seg)) {
+      txnId = seg.replace(/^Txn ID:\s*/i, "").trim();
+    } else if (/^Time:\s*/i.test(seg)) {
+      // Time is surfaced via parsePaymentDateTime
+    } else {
+      leftover.push(seg);
+    }
+  }
+
+  return {
+    ownAccount,
+    appName,
+    bankName,
+    partyUpi,
+    txnId,
+    remainingNotes: leftover.length > 0 ? leftover.join(" · ") : null,
+  };
 }
 
 export function TransactionDetailView({
@@ -94,8 +182,9 @@ export function TransactionDetailView({
   voucherBrandingByWorkspace?: Record<string, WorkspaceVoucherBranding>;
 }) {
   const router = useRouter();
-  const { r2Configured } = useWorkspace();
+  const { user, workspaces, r2Configured } = useWorkspace();
 
+  const [isEditing, setIsEditing] = React.useState(false);
   const [purpose, setPurpose] = React.useState(transaction.purpose);
   const [category, setCategory] = React.useState(transaction.category);
   const [method, setMethod] = React.useState<PaymentMethod>(
@@ -105,17 +194,20 @@ export function TransactionDetailView({
   const [referenceNumber, setReferenceNumber] = React.useState(
     transaction.referenceNumber ?? "",
   );
-  const [txDate, setTxDate] = React.useState(
-    transaction.transactionDate.slice(0, 10),
+  const [txDate, setTxDate] = React.useState(() =>
+    toIstDateInputValue(transaction.transactionDate),
   );
   const [notes, setNotes] = React.useState(transaction.notes ?? "");
   const [saving, setSaving] = React.useState(false);
-  const [message, setMessage] = React.useState<string | null>(null);
+  const [message, setMessage] = React.useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
   const [confirmDelete, setConfirmDelete] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
 
-  // Payment Voucher & Proof Management
   const [voucherOpen, setVoucherOpen] = React.useState(false);
+  const [sharingPdf, setSharingPdf] = React.useState(false);
   const [proofUploading, setProofUploading] = React.useState(false);
   const [proofMsg, setProofMsg] = React.useState<{
     type: "success" | "error";
@@ -124,13 +216,83 @@ export function TransactionDetailView({
   const [removingDocId, setRemovingDocId] = React.useState<string | null>(null);
   const [previewDoc, setPreviewDoc] =
     React.useState<DocumentMetadataRecord | null>(null);
+  const [showAllAudit, setShowAllAudit] = React.useState(false);
 
   const isMoneyOut = transaction.direction === "out";
+  const parsedDateTime = parsePaymentDateTime(
+    transaction.transactionDate,
+    transaction.notes,
+  );
+  const noteMeta = React.useMemo(
+    () => parseStructuredMetadataFromNotes(transaction.notes),
+    [transaction.notes],
+  );
+
+  // Resolve issuer strictly from the transaction's own saved workspace
+  const txWorkspace = React.useMemo(
+    () => workspaces.find((w) => w.id === transaction.workspaceId) ?? null,
+    [workspaces, transaction.workspaceId],
+  );
+  const resolvedIdentity = React.useMemo(
+    () =>
+      resolveVoucherIdentity({
+        mode: transaction.workspaceKind === "company" ? "company" : "personal",
+        companyWorkspace:
+          transaction.workspaceKind === "company" ? txWorkspace : null,
+        branding: voucherBrandingByWorkspace[transaction.workspaceId] ?? null,
+        ownerFullName: user.fullName,
+        ownerEmail: user.email,
+      }),
+    [
+      transaction.workspaceId,
+      transaction.workspaceKind,
+      txWorkspace,
+      voucherBrandingByWorkspace,
+      user.fullName,
+      user.email,
+    ],
+  );
+
+  const editDirty =
+    purpose !== transaction.purpose ||
+    category !== transaction.category ||
+    method !== transaction.paymentMethod ||
+    status !== transaction.status ||
+    referenceNumber !== (transaction.referenceNumber ?? "") ||
+    txDate !== toIstDateInputValue(transaction.transactionDate) ||
+    notes !== (transaction.notes ?? "");
+
+  function handleCancelEdit() {
+    if (
+      editDirty &&
+      typeof window !== "undefined" &&
+      !window.confirm("Discard unsaved edits to this transaction?")
+    ) {
+      return;
+    }
+    setPurpose(transaction.purpose);
+    setCategory(transaction.category);
+    setMethod(transaction.paymentMethod);
+    setStatus(transaction.status);
+    setReferenceNumber(transaction.referenceNumber ?? "");
+    setTxDate(toIstDateInputValue(transaction.transactionDate));
+    setNotes(transaction.notes ?? "");
+    setMessage(null);
+    setIsEditing(false);
+  }
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
     setSaving(true);
     setMessage(null);
+
+    // Preserve IST time component if user did not change calendar date and time was set
+    const origYmd = toIstDateInputValue(transaction.transactionDate);
+    const submitDate =
+      txDate === origYmd && parsedDateTime.time24
+        ? `${txDate}T${parsedDateTime.time24}:00+05:30`
+        : txDate;
+
     const res = await updateTransactionAction({
       transactionId: transaction.id,
       workspaceId: transaction.workspaceId,
@@ -139,14 +301,23 @@ export function TransactionDetailView({
       paymentMethod: method,
       status,
       referenceNumber,
-      transactionDate: txDate,
+      transactionDate: submitDate,
       notes,
     });
     setSaving(false);
-    setMessage(res.message ?? null);
     if (res.status === "success") {
+      setMessage({
+        type: "success",
+        text: res.message ?? "Transaction updated.",
+      });
+      setIsEditing(false);
       invalidateModulesForDomain("transaction");
       router.refresh();
+    } else {
+      setMessage({
+        type: "error",
+        text: res.message ?? "Unable to update transaction.",
+      });
     }
   }
 
@@ -163,7 +334,66 @@ export function TransactionDetailView({
       router.push("/money");
       router.refresh();
     } else {
-      setMessage(res.message ?? "Unable to delete.");
+      setMessage({
+        type: "error",
+        text: res.message ?? "Unable to delete.",
+      });
+    }
+  }
+
+  async function handleShareDocument() {
+    if (sharingPdf) return;
+    setSharingPdf(true);
+    setMessage(null);
+    try {
+      const proofImages: VoucherProofImageInput[] = [];
+      if (r2Configured) {
+        for (const doc of documents) {
+          if (!isProofImageMimeOrFileName(doc.mimeType, doc.fileName)) continue;
+          const res = await fetch(
+            `/api/documents/${encodeURIComponent(doc.id)}/content`,
+            { cache: "no-store" },
+          );
+          if (!res.ok) continue;
+          const blob = await res.blob();
+          proofImages.push(
+            await normalizeProofBlobToPdfImage({
+              blob,
+              fileName: doc.fileName,
+              title: doc.title,
+            }),
+          );
+        }
+      }
+
+      const out = await buildBrandedTransactionPdf({
+        transaction,
+        workspaces,
+        user,
+        brandingOverride:
+          voucherBrandingByWorkspace[transaction.workspaceId] ?? null,
+        proofImages: proofImages.length > 0 ? proofImages : undefined,
+      });
+
+      const shareRes = await shareFileWithSystemSheet({
+        file: out.file,
+        title: out.fileName,
+        text: `${out.label} ${out.documentNumber}`,
+      });
+      if (!shareRes.ok && shareRes.method === "unsupported") {
+        downloadPdfBytes(out.bytes, out.fileName);
+        setMessage({
+          type: "success",
+          text: `Browser direct file sharing is unavailable here; downloaded ${out.fileName}.`,
+        });
+      }
+    } catch (err) {
+      setMessage({
+        type: "error",
+        text: err instanceof Error ? err.message : "Unable to share document.",
+      });
+    } finally {
+      setSharingPdf(false);
     }
   }
 
@@ -187,13 +417,13 @@ export function TransactionDetailView({
     if (!r2Configured) {
       setProofMsg({
         type: "error",
-        text: "Persistent Cloudflare R2 storage is not configured yet. Use 'Generate Payment Voucher' to attach temporary proof images directly to your PDF export without storing them permanently.",
+        text: "Persistent cloud storage is not configured yet. Use 'Generate Payment Voucher / Receipt' to attach temporary proof images directly to your PDF export.",
       });
       return;
     }
 
     setProofUploading(true);
-    const uploadedCount = { ok: 0 };
+    let okCount = 0;
     const failures: string[] = [];
 
     for (const file of files) {
@@ -207,14 +437,14 @@ export function TransactionDetailView({
         projectId: transaction.projectId,
       });
       if (up.ok) {
-        uploadedCount.ok += 1;
+        okCount += 1;
       } else {
         failures.push(`${file.name}: ${up.error ?? "upload failed"}`);
       }
     }
 
     setProofUploading(false);
-    if (uploadedCount.ok > 0) {
+    if (okCount > 0) {
       invalidateModulesForDomain("document");
       invalidateModulesForDomain("transaction");
       router.refresh();
@@ -222,12 +452,12 @@ export function TransactionDetailView({
     if (failures.length > 0) {
       setProofMsg({
         type: "error",
-        text: `Some proof uploads failed (${failures.join("; ")}). The saved transaction remains intact.`,
+        text: `Some proof uploads failed (${failures.join("; ")}).`,
       });
-    } else if (uploadedCount.ok > 0) {
+    } else if (okCount > 0) {
       setProofMsg({
         type: "success",
-        text: `${uploadedCount.ok} payment proof image${uploadedCount.ok === 1 ? "" : "s"} attached.`,
+        text: `${okCount} payment proof image${okCount === 1 ? "" : "s"} attached.`,
       });
     }
   }
@@ -254,382 +484,474 @@ export function TransactionDetailView({
     router.refresh();
   }
 
+  const counterpartyLabel =
+    transaction.personName?.trim() ||
+    (isMoneyOut ? "Beneficiary Not Specified" : "Payer Not Specified");
+
+  const particularItems: { label: string; value: string }[] = [
+    {
+      label: "Payment Method",
+      value: transaction.paymentMethod.replace(/_/g, " ").toUpperCase(),
+    },
+    ...(noteMeta.appName
+      ? [{ label: "UPI Application", value: noteMeta.appName }]
+      : []),
+    ...(noteMeta.bankName
+      ? [{ label: "Bank Name", value: noteMeta.bankName }]
+      : []),
+    ...(transaction.referenceNumber?.trim()
+      ? [
+          {
+            label: "UTR / Bank Reference",
+            value: transaction.referenceNumber.trim(),
+          },
+        ]
+      : []),
+    ...(noteMeta.txnId &&
+    noteMeta.txnId !== transaction.referenceNumber?.trim()
+      ? [{ label: "Transaction ID", value: noteMeta.txnId }]
+      : []),
+    ...(noteMeta.partyUpi
+      ? [
+          {
+            label: isMoneyOut ? "Receiver UPI ID" : "Sender UPI ID",
+            value: noteMeta.partyUpi,
+          },
+        ]
+      : []),
+    ...(noteMeta.ownAccount
+      ? [{ label: "Bank Account Info", value: noteMeta.ownAccount }]
+      : []),
+    { label: "Payment Date", value: parsedDateTime.dateLabel },
+    ...(parsedDateTime.timeLabel
+      ? [{ label: "Payment Time", value: parsedDateTime.timeLabel }]
+      : []),
+    ...(transaction.purpose?.trim()
+      ? [{ label: "Purpose / Description", value: transaction.purpose.trim() }]
+      : []),
+    ...(transaction.projectName?.trim()
+      ? [{ label: "Related Project", value: transaction.projectName.trim() }]
+      : []),
+    {
+      label: "Workspace",
+      value: `${transaction.workspaceName} (${
+        transaction.workspaceKind === "personal" ? "Personal" : "Company"
+      })`,
+    },
+    ...(noteMeta.remainingNotes
+      ? [{ label: "Notes", value: noteMeta.remainingNotes }]
+      : []),
+  ];
+
+  const visibleAuditLogs = showAllAudit ? auditLogs : auditLogs.slice(0, 5);
+
   return (
-    <div className="space-y-5">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <Link
-            href="/money"
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--muted-foreground)] transition-colors hover:text-[var(--foreground)]"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            Money Ledger
-          </Link>
-          <div className="mt-1.5 flex flex-wrap items-center gap-2.5">
-            <h1 className="text-xl sm:text-2xl font-semibold tracking-[-0.02em] text-[var(--foreground)]">
-              {transaction.purpose}
-            </h1>
-            <Badge variant="outline">{transaction.workspaceName}</Badge>
-            <Badge
-              variant={
-                transaction.direction === "in" ? "positive" : "negative"
-              }
-            >
-              {transaction.direction === "in" ? "Money In" : "Money Out"}
-            </Badge>
-            <Badge variant={getTransactionStatusBadgeVariant(status)}>
-              {status.replace("_", " ")}
-            </Badge>
-          </div>
-        </div>
+    <div className="mx-auto max-w-6xl space-y-5">
+      {/* A. TRANSACTION HEADER */}
+      <Card>
+        <CardContent className="p-5 sm:p-6">
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+            <div className="space-y-2.5">
+              <Link
+                href="/money"
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--muted-foreground)] transition-colors hover:text-[var(--foreground)]"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                Back to Money
+              </Link>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          {isMoneyOut && (
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => setVoucherOpen(true)}
-            >
-              <FileDown className="h-4 w-4" />
-              Generate Payment Voucher
-            </Button>
-          )}
-          <div
-            className={cn(
-              "rounded-2xl border px-4 py-2 text-2xl font-semibold tabular-nums",
-              transaction.direction === "in"
-                ? "border-[var(--money-in-border)] bg-[var(--money-in-bg)] text-[var(--money-in-text)]"
-                : "border-[var(--money-out-border)] bg-[var(--money-out-bg)] text-[var(--money-out-text)]",
-            )}
-          >
-            {transaction.direction === "in" ? "+" : "-"}
-            {formatCurrency(transaction.amount)}
-          </div>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-        <Card className="lg:col-span-2">
-          <CardHeader className="border-b border-[var(--border)] pb-3">
-            <CardTitle>Transaction Details</CardTitle>
-            <CardDescription>
-              Edit permitted metadata; updates append to audit history.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="pt-4">
-            <form onSubmit={handleSave} className="space-y-4">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
-                    Purpose
-                  </label>
-                  <Input
-                    required
-                    value={purpose}
-                    onChange={(e) => setPurpose(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
-                    Category
-                  </label>
-                  <Input
-                    required
-                    value={category}
-                    onChange={(e) => setCategory(e.target.value)}
-                  />
-                </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge
+                  variant={isMoneyOut ? "negative" : "positive"}
+                  className="gap-1"
+                >
+                  {isMoneyOut ? (
+                    <ArrowUpRight className="h-3 w-3" />
+                  ) : (
+                    <ArrowDownLeft className="h-3 w-3" />
+                  )}
+                  {isMoneyOut ? "Money Out" : "Money In"}
+                </Badge>
+                <Badge variant={getTransactionStatusBadgeVariant(transaction.status)}>
+                  {formatStatusLabel(transaction.status)}
+                </Badge>
+                <Badge variant="outline">
+                  {transaction.workspaceKind === "personal"
+                    ? "General (Personal)"
+                    : transaction.workspaceName}
+                </Badge>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
-                    Method
-                  </label>
-                  <select
-                    value={method}
-                    onChange={(e) =>
-                      setMethod(e.target.value as PaymentMethod)
-                    }
-                    className={SELECT_CONTROL_CLASS}
-                  >
-                    {PAYMENT_METHODS.map((m) => (
-                      <option key={m} value={m}>
-                        {m.replace("_", " ").toUpperCase()}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
-                    Status
-                  </label>
-                  <select
-                    value={status}
-                    onChange={(e) => setStatus(e.target.value as PaymentStatus)}
-                    className={SELECT_CONTROL_CLASS}
-                  >
-                    {PAYMENT_STATUSES.map((s) => (
-                      <option key={s} value={s}>
-                        {s.replace("_", " ")}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
-                    Date
-                  </label>
-                  <Input
-                    type="date"
-                    value={txDate}
-                    onChange={(e) => setTxDate(e.target.value)}
-                  />
-                </div>
+              <h1 className="text-xl sm:text-2xl font-semibold tracking-[-0.02em] text-[var(--foreground)]">
+                {transaction.purpose}
+              </h1>
+
+              <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+                <span
+                  className={cn(
+                    "text-2xl sm:text-3xl font-bold tabular-nums tracking-tight",
+                    isMoneyOut
+                      ? "text-[var(--money-out-text)]"
+                      : "text-[var(--money-in-text)]",
+                  )}
+                >
+                  {isMoneyOut ? "-" : "+"}
+                  {formatCurrency(transaction.amount)}
+                </span>
+                <span className="text-xs text-[var(--muted-foreground)]">
+                  {parsedDateTime.dateTimeLabel}
+                </span>
               </div>
+              <p className="text-xs text-[var(--muted-foreground)]">
+                {amountToIndianWords(transaction.amount)}
+              </p>
+            </div>
 
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
-                  Reference Number
-                </label>
-                <Input
-                  value={referenceNumber}
-                  onChange={(e) => setReferenceNumber(e.target.value)}
-                  placeholder="Enter transaction reference"
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
-                  Notes
-                </label>
-                <Textarea
-                  rows={3}
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                />
-              </div>
-
-              {message && (
-                <p className="rounded-[12px] border border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-2 text-xs text-[var(--foreground)]">
-                  {message}
-                </p>
-              )}
-
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-3">
-                {!confirmDelete ? (
+            {/* Top-right Actions */}
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setIsEditing(true)}
+              >
+                <Edit3 className="h-3.5 w-3.5" />
+                Edit
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => setVoucherOpen(true)}
+              >
+                <FileDown className="h-3.5 w-3.5" />
+                {isMoneyOut
+                  ? "Generate Payment Voucher"
+                  : "Generate Payment Receipt"}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={sharingPdf}
+                onClick={() => void handleShareDocument()}
+              >
+                {sharingPdf ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Share2 className="h-3.5 w-3.5" />
+                )}
+                Share
+              </Button>
+              {!confirmDelete ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setConfirmDelete(true)}
+                  className="text-[var(--money-out-text)] hover:text-[var(--money-out-text)]"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </Button>
+              ) : (
+                <div className="flex items-center gap-1.5">
                   <Button
                     type="button"
-                    variant="outline"
                     size="sm"
-                    onClick={() => setConfirmDelete(true)}
+                    variant="danger"
+                    disabled={deleting}
+                    onClick={() => void handleDelete()}
                   >
-                    <Trash2 className="h-3.5 w-3.5 text-[var(--money-out-accent)]" />
-                    Move to Recycle Bin
+                    {deleting ? "Deleting..." : "Confirm Delete"}
                   </Button>
-                ) : (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                      type="button"
-                      variant="danger"
-                      size="sm"
-                      disabled={deleting}
-                      onClick={handleDelete}
-                    >
-                      {deleting && (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      )}
-                      Confirm Move to Bin
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setConfirmDelete(false)}
-                    >
-                      Cancel
-                    </Button>
-                  </div>
-                )}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => setConfirmDelete(false)}
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              )}
+            </div>
+          </div>
 
-                <Button type="submit" size="sm" disabled={saving}>
-                  {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  Save Changes
-                </Button>
+          {message && (
+            <p
+              className={cn(
+                "mt-4 rounded-[12px] border px-3 py-2 text-xs",
+                message.type === "error"
+                  ? "border-[var(--money-out-border)] bg-[var(--money-out-bg)] text-[var(--money-out-text)]"
+                  : "border-[var(--money-in-border)] bg-[var(--money-in-bg)] text-[var(--money-in-text)]",
+              )}
+            >
+              {message.text}
+            </p>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* B. PAYMENT PARTIES (Two Separated Cards) */}
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+        <Card>
+          <CardContent className="p-4 sm:p-5">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">
+              {isMoneyOut ? "Paid By" : "Received By"}
+            </div>
+            <div className="mt-2.5 flex items-center gap-3">
+              {resolvedIdentity.mode === "company" &&
+              resolvedIdentity.logoDataUrl ? (
+                /* eslint-disable-next-line @next/next/no-img-element */
+                <img
+                  src={resolvedIdentity.logoDataUrl}
+                  alt={resolvedIdentity.headerTitle}
+                  className="h-11 w-11 shrink-0 rounded-xl border border-[var(--border)] bg-white object-contain p-1"
+                />
+              ) : (
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] text-xs font-bold text-[var(--foreground)]">
+                  {getInitials(resolvedIdentity.headerTitle)}
+                </div>
+              )}
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="truncate text-base font-semibold text-[var(--foreground)]">
+                    {resolvedIdentity.headerTitle}
+                  </span>
+                  <Badge
+                    variant={
+                      resolvedIdentity.mode === "company" ? "yellow" : "info"
+                    }
+                    className="text-[10px]"
+                  >
+                    {resolvedIdentity.mode === "company" ? (
+                      <Building2 className="h-3 w-3" />
+                    ) : (
+                      <User className="h-3 w-3" />
+                    )}
+                    {resolvedIdentity.mode === "company"
+                      ? "Company"
+                      : "Personal"}
+                  </Badge>
+                </div>
+                {resolvedIdentity.subtitle && (
+                  <p className="text-xs text-[var(--muted-foreground)]">
+                    {resolvedIdentity.subtitle}
+                  </p>
+                )}
+                {noteMeta.ownAccount && (
+                  <p className="mt-0.5 text-[11px] text-[var(--muted-foreground)]">
+                    Account: {noteMeta.ownAccount}
+                  </p>
+                )}
               </div>
-            </form>
+            </div>
           </CardContent>
         </Card>
 
-        <div className="space-y-4">
-          <Card>
-            <CardHeader className="border-b border-[var(--border)] pb-3">
-              <div className="flex items-center justify-between gap-2">
-                <CardTitle>Links &amp; Payment Proof</CardTitle>
-                {isMoneyOut && (
-                  <label className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[10px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[11px] font-medium text-[var(--foreground)] hover:bg-[var(--surface-subtle)]">
-                    {proofUploading ? (
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                    ) : (
-                      <ImagePlus className="h-3 w-3" />
-                    )}
-                    Attach Proof
-                    <input
-                      type="file"
-                      multiple
-                      accept=".jpg,.jpeg,.png,.webp"
-                      disabled={proofUploading}
-                      onChange={handleAttachProof}
-                      className="sr-only"
-                    />
-                  </label>
-                )}
+        <Card>
+          <CardContent className="p-4 sm:p-5">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">
+              {isMoneyOut ? "Paid To" : "Received From"}
+            </div>
+            <div className="mt-2.5 flex items-center gap-3">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] text-xs font-bold text-[var(--foreground)]">
+                {getInitials(counterpartyLabel)}
               </div>
-            </CardHeader>
-            <CardContent className="pt-4 space-y-2.5 text-xs">
-              <div className="flex justify-between">
-                <span className="text-[var(--muted-foreground)]">Workspace</span>
-                <span className="font-medium text-[var(--foreground)]">
-                  {transaction.workspaceName}
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-[var(--muted-foreground)]">Person</span>
+              <div className="min-w-0">
                 {transaction.personId ? (
                   <Link
                     href={`/people/${transaction.personId}`}
-                    className="font-medium text-[var(--net-text)] hover:underline"
+                    className="truncate text-base font-semibold text-[var(--foreground)] hover:text-[var(--net-text)] hover:underline"
                   >
-                    {transaction.personName}
+                    {counterpartyLabel}
                   </Link>
                 ) : (
-                  <span className="text-[var(--muted-foreground)]">Unlinked</span>
-                )}
-              </div>
-              {transaction.projectName && (
-                <div className="flex justify-between">
-                  <span className="text-[var(--muted-foreground)]">Project</span>
-                  <span className="font-medium text-[var(--foreground)]">
-                    {transaction.projectName}
-                  </span>
-                </div>
-              )}
-
-              <div className="pt-2 border-t border-[var(--border)] space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="font-medium text-[var(--foreground)]">
-                    Attached Evidence ({documents.length})
-                  </span>
-                  {isMoneyOut && (
-                    <button
-                      type="button"
-                      onClick={() => setVoucherOpen(true)}
-                      className="text-[11px] font-medium text-[var(--net-text)] hover:underline cursor-pointer"
-                    >
-                      Voucher PDF
-                    </button>
-                  )}
-                </div>
-
-                {!r2Configured && isMoneyOut && (
-                  <p className="rounded-xl border border-[var(--pending-border)] bg-[var(--pending-bg)] px-2.5 py-2 text-[11px] leading-relaxed text-[var(--pending-text)]">
-                    Private document storage is not configured yet. To attach proof images onto Page 2 of an exported PDF right now, click{" "}
-                    <strong>Generate Payment Voucher</strong>.
-                  </p>
-                )}
-
-                {proofMsg && (
-                  <p
-                    className={
-                      proofMsg.type === "error"
-                        ? "rounded-xl border border-[var(--money-out-border)] bg-[var(--money-out-bg)] px-2.5 py-2 text-[11px] text-[var(--money-out-text)]"
-                        : "rounded-xl border border-[var(--money-in-border)] bg-[var(--money-in-bg)] px-2.5 py-2 text-[11px] text-[var(--money-in-text)]"
-                    }
-                  >
-                    {proofMsg.text}
-                  </p>
-                )}
-
-                {documents.length === 0 ? (
-                  <p className="text-[var(--muted-foreground)]">
-                    No proof files stored on this transaction yet.
-                  </p>
-                ) : (
-                  <div className="space-y-2">
-                    {documents.map((d) => {
-                      const isImg = isProofImageMimeOrFileName(
-                        d.mimeType,
-                        d.fileName,
-                      );
-                      return (
-                        <div
-                          key={d.id}
-                          className="flex items-center justify-between gap-2 rounded-[12px] border border-[var(--border)] bg-[var(--surface-subtle)]/70 p-2"
-                        >
-                          <div className="flex min-w-0 items-center gap-2.5">
-                            {isImg && r2Configured ? (
-                              /* eslint-disable-next-line @next/next/no-img-element */
-                              <img
-                                src={`/api/documents/${d.id}/content`}
-                                alt={d.title}
-                                className="h-11 w-11 shrink-0 rounded-lg border border-[var(--border)] bg-white object-contain"
-                              />
-                            ) : (
-                              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--muted-foreground)]">
-                                <FileText className="h-4 w-4" />
-                              </div>
-                            )}
-                            <div className="min-w-0">
-                              <div className="truncate font-medium text-[var(--foreground)]">
-                                {d.title}
-                              </div>
-                              <div className="truncate text-[10px] text-[var(--muted-foreground)]">
-                                {d.fileName}
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className="flex shrink-0 items-center gap-1">
-                            {r2Configured && (
-                              <button
-                                type="button"
-                                title={isImg ? "Preview image" : "Open document"}
-                                onClick={() => {
-                                  if (isImg) {
-                                    setPreviewDoc(d);
-                                  } else {
-                                    window.open(
-                                      `/api/documents/${d.id}/content`,
-                                      "_blank",
-                                      "noopener,noreferrer",
-                                    );
-                                  }
-                                }}
-                                className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--foreground)] hover:bg-[var(--surface-subtle)] cursor-pointer"
-                              >
-                                <Eye className="h-3.5 w-3.5" />
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              title="Remove attachment"
-                              disabled={removingDocId === d.id}
-                              onClick={() => handleRemoveProof(d)}
-                              className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--muted-foreground)] hover:text-[var(--money-out-text)] cursor-pointer disabled:opacity-50"
-                            >
-                              {removingDocId === d.id ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              ) : (
-                                <Trash2 className="h-3.5 w-3.5" />
-                              )}
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
+                  <div className="truncate text-base font-semibold text-[var(--foreground)]">
+                    {counterpartyLabel}
                   </div>
                 )}
+                <p className="text-xs text-[var(--muted-foreground)]">
+                  {isMoneyOut
+                    ? "Counterparty / Beneficiary"
+                    : "Counterparty / Payer"}
+                </p>
+                {noteMeta.partyUpi && (
+                  <p className="mt-0.5 text-[11px] font-mono text-[var(--muted-foreground)]">
+                    {noteMeta.partyUpi}
+                  </p>
+                )}
               </div>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Main 2-Column Content: Payment Information + Proofs/Audit */}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+        {/* C. PAYMENT INFORMATION */}
+        <Card className="lg:col-span-7">
+          <CardHeader className="border-b border-[var(--border)] pb-3">
+            <CardTitle>Payment Information</CardTitle>
+            <CardDescription>
+              Saved payment particulars and extracted transaction identifiers.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="p-0">
+            <dl className="divide-y divide-[var(--border)] text-xs">
+              {particularItems.map((item) => (
+                <div
+                  key={item.label}
+                  className="grid grid-cols-1 gap-1 px-5 py-3 sm:grid-cols-3 sm:gap-4"
+                >
+                  <dt className="font-medium text-[var(--muted-foreground)]">
+                    {item.label}
+                  </dt>
+                  <dd className="sm:col-span-2 font-medium text-[var(--foreground)] break-words">
+                    {item.value}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </CardContent>
+        </Card>
+
+        {/* D & E. PAYMENT PROOF + AUDIT HISTORY */}
+        <div className="space-y-5 lg:col-span-5">
+          <Card>
+            <CardHeader className="flex flex-row items-center justify-between gap-2 border-b border-[var(--border)] pb-3">
+              <div>
+                <CardTitle>Payment Proof &amp; Attachments</CardTitle>
+                <CardDescription>
+                  Private workspace-isolated documents ({documents.length})
+                </CardDescription>
+              </div>
+              <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[10px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-xs font-medium text-[var(--foreground)] hover:bg-[var(--surface-subtle)]">
+                {proofUploading ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <ImagePlus className="h-3.5 w-3.5" />
+                )}
+                Attach Proof
+                <input
+                  type="file"
+                  multiple
+                  accept=".jpg,.jpeg,.png,.webp"
+                  disabled={proofUploading}
+                  onChange={handleAttachProof}
+                  className="sr-only"
+                />
+              </label>
+            </CardHeader>
+            <CardContent className="pt-4 space-y-2.5 text-xs">
+              {proofMsg && (
+                <p
+                  className={cn(
+                    "rounded-xl border px-3 py-2 text-[11px]",
+                    proofMsg.type === "error"
+                      ? "border-[var(--money-out-border)] bg-[var(--money-out-bg)] text-[var(--money-out-text)]"
+                      : "border-[var(--money-in-border)] bg-[var(--money-in-bg)] text-[var(--money-in-text)]",
+                  )}
+                >
+                  {proofMsg.text}
+                </p>
+              )}
+
+              {documents.length === 0 ? (
+                <p className="rounded-xl border border-dashed border-[var(--border)] px-3 py-5 text-center text-[var(--muted-foreground)]">
+                  No payment proofs attached yet.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {documents.map((d) => {
+                    const isImg = isProofImageMimeOrFileName(
+                      d.mimeType,
+                      d.fileName,
+                    );
+                    return (
+                      <div
+                        key={d.id}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)]/55 p-2.5"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isImg && r2Configured) {
+                              setPreviewDoc(d);
+                            } else if (r2Configured) {
+                              window.open(
+                                `/api/documents/${encodeURIComponent(d.id)}/content`,
+                                "_blank",
+                                "noopener,noreferrer",
+                              );
+                            }
+                          }}
+                          className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
+                        >
+                          {isImg && r2Configured ? (
+                            /* eslint-disable-next-line @next/next/no-img-element */
+                            <img
+                              src={`/api/documents/${encodeURIComponent(d.id)}/content`}
+                              alt={d.title}
+                              className="h-12 w-12 shrink-0 rounded-lg border border-[var(--border)] bg-white object-contain"
+                            />
+                          ) : (
+                            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--muted-foreground)]">
+                              <FileText className="h-4 w-4" />
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <div className="truncate font-medium text-[var(--foreground)]">
+                              {d.title}
+                            </div>
+                            <div className="truncate text-[11px] text-[var(--muted-foreground)]">
+                              {d.fileName}
+                              {d.createdAt
+                                ? ` · ${formatPaymentDateOnly(d.createdAt)}`
+                                : ""}
+                            </div>
+                          </div>
+                        </button>
+
+                        <div className="flex shrink-0 items-center gap-1">
+                          {r2Configured && (
+                            <button
+                              type="button"
+                              title={isImg ? "Preview image" : "Open document"}
+                              onClick={() => {
+                                if (isImg) {
+                                  setPreviewDoc(d);
+                                } else {
+                                  window.open(
+                                    `/api/documents/${encodeURIComponent(d.id)}/content`,
+                                    "_blank",
+                                    "noopener,noreferrer",
+                                  );
+                                }
+                              }}
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--foreground)] hover:bg-[var(--surface-subtle)] cursor-pointer"
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            title="Remove attachment"
+                            disabled={removingDocId === d.id}
+                            onClick={() => void handleRemoveProof(d)}
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--muted-foreground)] hover:text-[var(--money-out-text)] cursor-pointer disabled:opacity-50"
+                          >
+                            {removingDocId === d.id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Trash2 className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </CardContent>
           </Card>
 
@@ -643,51 +965,196 @@ export function TransactionDetailView({
                 Full Activity Log
               </Link>
             </CardHeader>
-            <CardContent className="pt-3 space-y-2.5 text-xs">
+            <CardContent className="pt-3.5 space-y-2.5 text-xs">
               {auditLogs.length === 0 ? (
-                <p className="text-[var(--muted-foreground)]">No audit entries yet.</p>
+                <p className="text-[var(--muted-foreground)]">
+                  No audit entries yet.
+                </p>
               ) : (
-                auditLogs.map((a) => (
-                  <div
-                    key={a.id}
-                    className="border-b border-[var(--border)] pb-2.5 last:border-0 last:pb-0 space-y-1"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-medium text-[var(--foreground)]">
-                        {a.actionLabel}
-                      </span>
-                      <span className="text-[10px] text-[var(--muted-foreground)]">
-                        {a.actorDisplayName}
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-[var(--muted-foreground)]">
-                      {formatTimestamp(a.createdAt)}
-                    </div>
-                    {a.changes.length > 0 && (
-                      <div className="mt-1 space-y-1 rounded-lg bg-[var(--surface-subtle)] p-2 text-[11px]">
-                        {a.changes.map((c) => (
-                          <div key={c.field} className="flex flex-wrap gap-1">
-                            <span className="font-medium text-[var(--foreground)]">
-                              {c.label}:
-                            </span>
-                            <span className="text-[var(--muted-foreground)] line-through">
-                              {c.previous ?? "—"}
-                            </span>
-                            <span className="text-[var(--muted-foreground)]">→</span>
-                            <span className="font-medium text-[var(--foreground)]">
-                              {c.next ?? "—"}
-                            </span>
-                          </div>
-                        ))}
+                <>
+                  {visibleAuditLogs.map((a) => (
+                    <div
+                      key={a.id}
+                      className="border-b border-[var(--border)] pb-2.5 last:border-0 last:pb-0 space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium text-[var(--foreground)]">
+                          {a.actionLabel}
+                        </span>
+                        <span className="text-[10px] text-[var(--muted-foreground)]">
+                          {a.actorDisplayName}
+                        </span>
                       </div>
-                    )}
-                  </div>
-                ))
+                      <div className="text-[11px] text-[var(--muted-foreground)]">
+                        {formatPaymentDateTime(a.createdAt)}
+                      </div>
+                      {a.changes.length > 0 && (
+                        <div className="mt-1 space-y-1 rounded-lg bg-[var(--surface-subtle)] p-2 text-[11px]">
+                          {a.changes.map((c) => (
+                            <div key={c.field} className="flex flex-wrap gap-1">
+                              <span className="font-medium text-[var(--foreground)]">
+                                {c.label}:
+                              </span>
+                              <span className="text-[var(--muted-foreground)] line-through">
+                                {c.previous ?? "—"}
+                              </span>
+                              <span className="text-[var(--muted-foreground)]">
+                                →
+                              </span>
+                              <span className="font-medium text-[var(--foreground)]">
+                                {c.next ?? "—"}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                  {auditLogs.length > 5 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllAudit((prev) => !prev)}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--net-text)] hover:underline cursor-pointer"
+                    >
+                      {showAllAudit ? (
+                        <>
+                          <ChevronUp className="h-3.5 w-3.5" />
+                          Show recent only
+                        </>
+                      ) : (
+                        <>
+                          <ChevronDown className="h-3.5 w-3.5" />
+                          Show older history ({auditLogs.length - 5} more)
+                        </>
+                      )}
+                    </button>
+                  )}
+                </>
               )}
             </CardContent>
           </Card>
         </div>
       </div>
+
+      {/* F. EDIT TRANSACTION DIALOG (Only when user clicks Edit) */}
+      <Dialog
+        open={isEditing}
+        onOpenChange={(next) => {
+          if (!next) handleCancelEdit();
+        }}
+      >
+        <DialogContent className="max-w-xl">
+          <DialogHeader className="border-b border-[var(--border)] pb-3">
+            <DialogTitle>Edit Transaction</DialogTitle>
+            <DialogDescription>
+              Update permitted ledger fields. All changes are recorded in the
+              Audit History.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleSave} className="space-y-4 p-5 pt-4 text-xs">
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+              <div className="sm:col-span-2">
+                <label className="mb-1 block font-medium text-[var(--foreground)]">
+                  Purpose / Description
+                </label>
+                <Input
+                  value={purpose}
+                  onChange={(e) => setPurpose(e.target.value)}
+                  required
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-medium text-[var(--foreground)]">
+                  Category
+                </label>
+                <Input
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value)}
+                  required
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-medium text-[var(--foreground)]">
+                  Payment Method
+                </label>
+                <select
+                  value={method}
+                  onChange={(e) => setMethod(e.target.value as PaymentMethod)}
+                  className={SELECT_CONTROL_CLASS}
+                >
+                  {PAYMENT_METHODS.map((m) => (
+                    <option key={m} value={m}>
+                      {m.replace(/_/g, " ").toUpperCase()}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block font-medium text-[var(--foreground)]">
+                  Status
+                </label>
+                <select
+                  value={status}
+                  onChange={(e) => setStatus(e.target.value as PaymentStatus)}
+                  className={SELECT_CONTROL_CLASS}
+                >
+                  {PAYMENT_STATUSES.map((s) => (
+                    <option key={s} value={s}>
+                      {formatStatusLabel(s)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block font-medium text-[var(--foreground)]">
+                  Payment Date
+                </label>
+                <Input
+                  type="date"
+                  value={txDate}
+                  onChange={(e) => setTxDate(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="mb-1 block font-medium text-[var(--foreground)]">
+                  UTR / Reference Number
+                </label>
+                <Input
+                  value={referenceNumber}
+                  onChange={(e) => setReferenceNumber(e.target.value)}
+                  placeholder="Optional UTR or transaction ID"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="mb-1 block font-medium text-[var(--foreground)]">
+                  Notes
+                </label>
+                <Textarea
+                  rows={3}
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 border-t border-[var(--border)] pt-3">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={handleCancelEdit}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" size="sm" disabled={saving || !editDirty}>
+                {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                Save Changes
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       {/* Proof Lightbox Preview */}
       <Dialog
@@ -707,14 +1174,14 @@ export function TransactionDetailView({
               <div className="flex max-h-[70dvh] items-center justify-center overflow-auto rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-2">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
-                  src={`/api/documents/${previewDoc.id}/content`}
+                  src={`/api/documents/${encodeURIComponent(previewDoc.id)}/content`}
                   alt={previewDoc.title}
                   className="max-h-[65dvh] w-auto object-contain"
                 />
               </div>
               <div className="flex justify-end gap-2">
                 <a
-                  href={`/api/documents/${previewDoc.id}/content`}
+                  href={`/api/documents/${encodeURIComponent(previewDoc.id)}/content`}
                   download={previewDoc.fileName}
                   className="inline-flex h-8 items-center gap-1.5 rounded-[10px] border border-[var(--border)] bg-[var(--surface)] px-3 text-xs font-medium text-[var(--foreground)] hover:bg-[var(--surface-subtle)]"
                 >
@@ -727,8 +1194,8 @@ export function TransactionDetailView({
         </DialogContent>
       </Dialog>
 
-      {/* Payment Voucher Modal */}
-      {isMoneyOut && voucherOpen && (
+      {/* Payment Receipt / Voucher Modal */}
+      {voucherOpen && (
         <PaymentVoucherDialog
           open={voucherOpen}
           onClose={() => setVoucherOpen(false)}

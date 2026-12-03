@@ -275,7 +275,9 @@ export interface WorkspaceVoucherBranding {
   address: string | null;
   phone: string | null;
   email: string | null;
+  website?: string | null;
   gstin: string | null;
+  signatoryName?: string | null;
   logoDataUrl: string | null;
 }
 

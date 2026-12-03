@@ -1,11 +1,13 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import {
   Building2,
   Calendar,
   Check,
   Edit3,
+  ImagePlus,
   Loader2,
   Lock,
   Plus,
@@ -13,7 +15,7 @@ import {
 } from "lucide-react";
 import { EmptyState } from "@/components/feedback/status-states";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Card,
   CardContent,
@@ -128,6 +130,15 @@ export function CompaniesManager() {
               .
             </p>
           </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/settings?tab=branding"
+            className={buttonVariants({ variant: "outline", size: "sm" })}
+          >
+            <ImagePlus className="h-3.5 w-3.5" />
+            Company Branding &amp; Logos
+          </Link>
         </div>
       </div>
 

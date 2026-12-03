@@ -11,9 +11,11 @@ import {
   Mic,
   MicOff,
   Receipt,
+  Sparkles,
   StickyNote,
   Target,
 } from "lucide-react";
+import { QuickCaptureAiPayment } from "@/components/quick-capture/quick-capture-ai-payment";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -94,55 +96,46 @@ function getSpeechRecognitionCtor(): BrowserSpeechRecognitionConstructor | null 
   return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 }
 
-const RECORD_TYPES: {
+const PRIMARY_TABS: {
   id: QuickCaptureRecordType;
   label: string;
   icon: typeof StickyNote;
   activeClass: string;
 }[] = [
-    {
-      id: "money_out",
-      label: "Money Out",
-      icon: ArrowUpRight,
-      activeClass:
-        "border-[var(--money-out-border)] bg-[var(--money-out-bg)] text-[var(--money-out-text)]",
-    },
-    {
-      id: "money_in",
-      label: "Money In",
-      icon: ArrowDownLeft,
-      activeClass:
-        "border-[var(--money-in-border)] bg-[var(--money-in-bg)] text-[var(--money-in-text)]",
-    },
-    {
-      id: "expense",
-      label: "Expense",
-      icon: Receipt,
-      activeClass:
-        "border-[#F4C39B] bg-[#FDEEE1] text-[#7D471F]",
-    },
-    {
-      id: "lead",
-      label: "Lead",
-      icon: Target,
-      activeClass:
-        "border-[#F1B6D2] bg-[#FCEBF3] text-[#6E2E4E]",
-    },
-    {
-      id: "task",
-      label: "Task",
-      icon: CheckSquare,
-      activeClass:
-        "border-[var(--receivable-border)] bg-[var(--receivable-bg)] text-[var(--receivable-text)]",
-    },
-    {
-      id: "note",
-      label: "Note",
-      icon: StickyNote,
-      activeClass:
-        "border-[var(--payable-border)] bg-[var(--payable-bg)] text-[var(--payable-text)]",
-    },
-  ];
+  {
+    id: "money_out",
+    label: "Payment",
+    icon: Sparkles,
+    activeClass:
+      "border-[var(--primary)]/40 bg-[var(--primary)]/12 text-[var(--primary)]",
+  },
+  {
+    id: "expense",
+    label: "Expense",
+    icon: Receipt,
+    activeClass: "border-[#F4C39B] bg-[#FDEEE1] text-[#7D471F]",
+  },
+  {
+    id: "lead",
+    label: "Lead",
+    icon: Target,
+    activeClass: "border-[#F1B6D2] bg-[#FCEBF3] text-[#6E2E4E]",
+  },
+  {
+    id: "task",
+    label: "Task",
+    icon: CheckSquare,
+    activeClass:
+      "border-[var(--receivable-border)] bg-[var(--receivable-bg)] text-[var(--receivable-text)]",
+  },
+  {
+    id: "note",
+    label: "Note",
+    icon: StickyNote,
+    activeClass:
+      "border-[var(--payable-border)] bg-[var(--payable-bg)] text-[var(--payable-text)]",
+  },
+];
 
 export function QuickCaptureDialog() {
   const router = useRouter();
@@ -210,6 +203,12 @@ export function QuickCaptureDialog() {
   const [saving, setSaving] = React.useState(false);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
   const [successMsg, setSuccessMsg] = React.useState<string | null>(null);
+  const [paymentEntryMode, setPaymentEntryMode] = React.useState<
+    "ai" | "manual"
+  >("ai");
+  const isPaymentTab =
+    quickCaptureType === "money_out" || quickCaptureType === "money_in";
+  const showAiPaymentView = isPaymentTab && paymentEntryMode === "ai";
 
   // Browser Web Speech API dictation (populates text field for manual review — never auto-submits)
   const recognitionRef = React.useRef<BrowserSpeechRecognition | null>(null);
@@ -514,27 +513,32 @@ export function QuickCaptureDialog() {
           stopVoiceCapture();
           setVoiceMessage(null);
           setWorkspaceOverride(null);
+          setPaymentEntryMode("ai");
           setErrorMsg(null);
           setSuccessMsg(null);
           closeQuickCapture();
         }
       }}
     >
-      <DialogContent className="max-w-xl">
-        <DialogHeader className="border-b border-[var(--border)] bg-[var(--surface-subtle)]/60 pb-3.5">
+      <DialogContent className="max-w-xl max-h-[92dvh] overflow-y-auto">
+        <DialogHeader className="pb-2">
           <DialogTitle>Quick Capture</DialogTitle>
           <DialogDescription>
-            Record a payment, expense, lead, task, or note directly to your
-            workspace.
+            {showAiPaymentView
+              ? "Upload a payment screenshot or switch to Expense, Lead, Task, or Note."
+              : "Record a payment, expense, lead, task, or note directly to your workspace."}
           </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={handleSubmit} className="space-y-4 p-5 pt-4">
-          {/* Type Tabs with Pastel Semantic Accents */}
+        <div className="space-y-4 px-5 pb-5">
+          {/* Type Tabs */}
           <div className="flex flex-wrap gap-1.5" role="tablist">
-            {RECORD_TYPES.map((type) => {
+            {PRIMARY_TABS.map((type) => {
               const Icon = type.icon;
-              const selected = type.id === quickCaptureType;
+              const selected =
+                type.id === "money_out"
+                  ? isPaymentTab
+                  : type.id === quickCaptureType;
               return (
                 <button
                   key={type.id}
@@ -545,6 +549,7 @@ export function QuickCaptureDialog() {
                     stopVoiceCapture();
                     setVoiceMessage(null);
                     setQuickCaptureType(type.id);
+                    if (type.id === "money_out") setPaymentEntryMode("ai");
                     setErrorMsg(null);
                     setSuccessMsg(null);
                   }}
@@ -562,7 +567,7 @@ export function QuickCaptureDialog() {
             })}
           </div>
 
-          {/* Destination Workspace Selector (Never All Companies) */}
+          {/* Destination Workspace Selector (Preserves active selected workspace) */}
           <WorkspaceDestinationField
             id="qc-workspace"
             value={targetWorkspaceId}
@@ -572,6 +577,70 @@ export function QuickCaptureDialog() {
               setPeopleOptions([]);
             }}
           />
+
+          {/* Primary AI Screenshot Payment Experience */}
+          {showAiPaymentView ? (
+            <QuickCaptureAiPayment
+              workspaceId={targetWorkspaceId}
+              workspaces={workspaces}
+              r2Configured={r2Configured}
+              peopleOptions={peopleOptions}
+              onSwitchToManual={() => setPaymentEntryMode("manual")}
+              onTransactionCreated={(wsId) => {
+                window.dispatchEvent(
+                  new CustomEvent("business-os:notifications-updated"),
+                );
+                const event = new CustomEvent("business-os:record-mutated", {
+                  cancelable: true,
+                  detail: { type: "transaction", workspaceId: wsId },
+                });
+                if (window.dispatchEvent(event)) {
+                  router.refresh();
+                }
+              }}
+              onClose={closeQuickCapture}
+            />
+          ) : (
+            <form onSubmit={handleSubmit} className="space-y-4">
+              {isPaymentTab && paymentEntryMode === "manual" && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setQuickCaptureType("money_in")}
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold cursor-pointer",
+                        quickCaptureType === "money_in"
+                          ? "bg-[var(--money-in-bg)] text-[var(--money-in-text)]"
+                          : "bg-[var(--surface-subtle)] text-[var(--muted-foreground)]",
+                      )}
+                    >
+                      <ArrowDownLeft className="h-3.5 w-3.5" />
+                      Money In
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setQuickCaptureType("money_out")}
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold cursor-pointer",
+                        quickCaptureType === "money_out"
+                          ? "bg-[var(--money-out-bg)] text-[var(--money-out-text)]"
+                          : "bg-[var(--surface-subtle)] text-[var(--muted-foreground)]",
+                      )}
+                    >
+                      <ArrowUpRight className="h-3.5 w-3.5" />
+                      Money Out
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPaymentEntryMode("ai")}
+                    className="text-xs font-medium text-[var(--primary)] hover:underline cursor-pointer"
+                  >
+                    ← Back to Screenshot Scan
+                  </button>
+                </div>
+              )}
 
           {/* Money Out / Money In / Expense Fields */}
           {(quickCaptureType === "money_out" ||
@@ -988,6 +1057,8 @@ export function QuickCaptureDialog() {
             </Button>
           </div>
         </form>
+          )}
+        </div>
       </DialogContent>
     </Dialog>
   );

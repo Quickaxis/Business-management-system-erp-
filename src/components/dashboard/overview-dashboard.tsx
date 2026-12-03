@@ -48,6 +48,10 @@ import {
   updateTaskStatusAction,
 } from "@/lib/actions/business-actions";
 import {
+  formatPaymentDateOnly,
+  formatPaymentDateTime,
+} from "@/lib/date/payment-datetime";
+import {
   invalidateModulesForDomain,
   readModuleCache,
   writeModuleCache,
@@ -279,7 +283,7 @@ function OverviewRecentPaymentsCard({
                   </div>
                   <div className="truncate text-[11px] text-[var(--muted-foreground)]">
                     {tx.personName ? `${tx.purpose} · ` : ""}
-                    {tx.workspaceName} · {formatShortTimestamp(tx.transactionDate)}
+                    {tx.workspaceName} · {formatPaymentDateTime(tx.transactionDate, tx.notes)}
                   </div>
                 </div>
                 <span
@@ -305,12 +309,7 @@ function OverviewRecentPaymentsCard({
 const emptySubscribe = () => () => {};
 
 function formatShortTimestamp(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  return new Intl.DateTimeFormat("en-IN", {
-    day: "numeric",
-    month: "short",
-  }).format(d);
+  return formatPaymentDateOnly(iso);
 }
 
 export function OverviewDashboard({

@@ -1,0 +1,1035 @@
+"use client";
+
+import * as React from "react";
+import Link from "next/link";
+import {
+  AlertCircle,
+  AlertTriangle,
+  ArrowDownLeft,
+  ArrowUpRight,
+  Camera,
+  CheckCircle2,
+  Download,
+  Eye,
+  FileText,
+  Loader2,
+  RotateCcw,
+  Share2,
+  Sparkles,
+  UploadCloud,
+} from "lucide-react";
+import { useWorkspace } from "@/context/workspace-context";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import {
+  checkPaymentDuplicateAction,
+  recordTransactionAction,
+} from "@/lib/actions/business-actions";
+import { invalidateModulesForDomain } from "@/lib/cache/module-data-cache";
+import {
+  shareFileWithSystemSheet,
+  triggerBrowserFileDownload,
+} from "@/lib/documents/share-utils";
+import { toPaise } from "@/lib/finance/financial-rules";
+import { combineIstDateAndTime } from "@/lib/date/payment-datetime";
+import { buildBrandedTransactionPdf } from "@/lib/finance/voucher-client-builder";
+import { normalizeProofBlobToPdfImage } from "@/lib/finance/voucher-image-client";
+import { formatCurrency } from "@/lib/format";
+import {
+  ALLOWED_SCAN_IMAGE_MIME_TYPES,
+  buildAiReviewDefaults,
+  evaluateAutoRecordEligibility,
+  MAX_SCAN_IMAGE_BYTES,
+  normalizeExtractedDateForInput,
+  resolveCounterpartyFromExtraction,
+  type PaymentScreenshotExtraction,
+} from "@/lib/money/scan-payment-schema";
+import { uploadDocumentToR2Client } from "@/lib/r2/upload-proof-client";
+import { cn } from "@/lib/utils";
+import { PAYMENT_METHODS } from "@/lib/validation/business-constants";
+import type {
+  PaymentMethod,
+  TransactionRecord,
+  Workspace,
+} from "@/types/workspace";
+
+type AiPhase = "idle" | "scanning" | "duplicate" | "auto_saved" | "needs_review" | "error";
+
+export function QuickCaptureAiPayment({
+  workspaceId,
+  workspaces,
+  r2Configured,
+  peopleOptions,
+  onSwitchToManual,
+  onTransactionCreated,
+  onClose,
+}: {
+  workspaceId: string;
+  workspaces: Workspace[];
+  r2Configured: boolean;
+  peopleOptions: { id: string; fullName: string; mobile: string | null }[];
+  onSwitchToManual: () => void;
+  onTransactionCreated: (workspaceId: string) => void;
+  onClose: () => void;
+}) {
+  const { user } = useWorkspace();
+  const fileInputRef = React.useRef<HTMLInputElement>(null);
+  const cameraInputRef = React.useRef<HTMLInputElement>(null);
+
+  const [phase, setPhase] = React.useState<AiPhase>("idle");
+  const [isDragging, setIsDragging] = React.useState(false);
+  const [screenshotFile, setScreenshotFile] = React.useState<File | null>(null);
+  const [previewUrl, setPreviewUrl] = React.useState<string | null>(null);
+
+  const [errorText, setErrorText] = React.useState<string | null>(null);
+  const [extraction, setExtraction] =
+    React.useState<PaymentScreenshotExtraction | null>(null);
+  const [reviewReasons, setReviewReasons] = React.useState<string[]>([]);
+
+  const [duplicateInfo, setDuplicateInfo] = React.useState<{
+    txId?: string;
+    purpose?: string;
+    amount?: number;
+    referenceNumber?: string;
+    docTitle?: string;
+  } | null>(null);
+
+  const [savedTx, setSavedTx] = React.useState<TransactionRecord | null>(null);
+  const [savedPartyLabel, setSavedPartyLabel] = React.useState("");
+  const [savedUpiId, setSavedUpiId] = React.useState("");
+  const [savedAppLabel, setSavedAppLabel] = React.useState("");
+  const [generatingPdf, setGeneratingPdf] = React.useState(false);
+
+  // Compact correction state (only shown when uncertain / pending / failed)
+  const [revDirection, setRevDirection] = React.useState<"in" | "out">("out");
+  const [revAmount, setRevAmount] = React.useState("");
+  const [revCounterparty, setRevCounterparty] = React.useState("");
+  const [revUpiId, setRevUpiId] = React.useState("");
+  const [revRef, setRevRef] = React.useState("");
+  const [revDate, setRevDate] = React.useState(() =>
+    new Date().toISOString().slice(0, 10),
+  );
+  const [revMethod, setRevMethod] = React.useState<PaymentMethod>("upi");
+  const [revDescription, setRevDescription] = React.useState("");
+  const [revStatus, setRevStatus] = React.useState<"recorded" | "pending">(
+    "recorded",
+  );
+  const [savingReview, setSavingReview] = React.useState(false);
+
+  React.useEffect(() => {
+    return () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+    };
+  }, [previewUrl]);
+
+  function resetAiFlow() {
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    setPreviewUrl(null);
+    setScreenshotFile(null);
+    setExtraction(null);
+    setReviewReasons([]);
+    setDuplicateInfo(null);
+    setSavedTx(null);
+    setErrorText(null);
+    setPhase("idle");
+  }
+
+  async function saveTransactionAndAttachProof(params: {
+    file: File;
+    ext: PaymentScreenshotExtraction;
+    direction: "in" | "out";
+    amountInr: number;
+    partyName: string;
+    partyUpi: string;
+    ownAccountNote: string;
+    referenceNumber: string;
+    txDate: string;
+    status: "recorded" | "pending";
+  }): Promise<{ ok: boolean; error?: string; tx?: TransactionRecord }> {
+    const matched = params.partyName
+      ? peopleOptions.find(
+          (p) =>
+            p.fullName.trim().toLowerCase() ===
+            params.partyName.trim().toLowerCase(),
+        )
+      : undefined;
+
+    const purpose =
+      params.ext.description ||
+      (params.partyName
+        ? `${params.direction === "in" ? "Received from" : "Paid to"} ${params.partyName}`
+        : params.direction === "in"
+          ? "Payment Received"
+          : "Payment Paid");
+
+    const noteParts = [
+      params.ownAccountNote,
+      params.ext.payment_application
+        ? `App: ${params.ext.payment_application}`
+        : "",
+      params.ext.bank_name ? `Bank: ${params.ext.bank_name}` : "",
+      params.partyUpi ? `Party UPI: ${params.partyUpi}` : "",
+      params.ext.transaction_id &&
+      params.ext.bank_reference_number &&
+      params.ext.transaction_id !== params.ext.bank_reference_number
+        ? `Txn ID: ${params.ext.transaction_id}`
+        : "",
+      params.ext.transaction_time
+        ? `Time: ${params.ext.transaction_time}`
+        : "",
+    ].filter(Boolean);
+
+    const structuredTransactionDate = combineIstDateAndTime(
+      params.txDate,
+      params.ext.transaction_time,
+    );
+
+    const method: PaymentMethod = params.ext.payment_method ?? "upi";
+    const res = await recordTransactionAction({
+      workspaceId,
+      direction: params.direction,
+      personId: matched?.id ?? null,
+      newPersonName: !matched && params.partyName ? params.partyName : null,
+      amount: params.amountInr,
+      transactionDate: structuredTransactionDate,
+      purpose,
+      category:
+        params.direction === "in" ? "Customer Payment" : "Vendor Payment",
+      paymentMethod: method,
+      referenceNumber: params.referenceNumber || null,
+      status:
+        params.status === "pending"
+          ? "pending"
+          : r2Configured
+            ? "proof_attached"
+            : "recorded",
+      notes: noteParts.join(" · ") || null,
+    });
+
+    if (res.status !== "success" || !res.data?.id) {
+      return { ok: false, error: res.message ?? "Unable to save transaction." };
+    }
+
+    if (r2Configured) {
+      await uploadDocumentToR2Client({
+        workspaceId,
+        category: "payment_proofs",
+        title: `${params.direction === "in" ? "Receipt" : "Payment"} Proof — ${purpose}`,
+        file: params.file,
+        personId: res.data.personId ?? matched?.id ?? null,
+        transactionId: res.data.id,
+      });
+    }
+
+    invalidateModulesForDomain("transaction");
+    invalidateModulesForDomain("document");
+    onTransactionCreated(workspaceId);
+
+    const ws = workspaces.find((w) => w.id === workspaceId);
+    const created: TransactionRecord = {
+      id: res.data.id,
+      workspaceId,
+      workspaceName: ws?.name ?? "Workspace",
+      workspaceKind: ws?.kind === "company" ? "company" : "personal",
+      personId: res.data.personId ?? matched?.id ?? null,
+      personName: params.partyName || null,
+      projectId: null,
+      projectName: null,
+      obligationId: null,
+      direction: params.direction,
+      amount: params.amountInr,
+      currency: "INR",
+      transactionDate: structuredTransactionDate,
+      purpose,
+      category:
+        params.direction === "in" ? "Customer Payment" : "Vendor Payment",
+      paymentMethod: method,
+      referenceNumber: params.referenceNumber || null,
+      status: params.status === "pending" ? "pending" : "recorded",
+      notes: noteParts.join(" · ") || null,
+      createdAt: new Date().toISOString(),
+    };
+
+    return { ok: true, tx: created };
+  }
+
+  async function processScreenshot(file: File | null) {
+    if (!file) return;
+    if (!workspaceId) {
+      setErrorText("Select a General or Company workspace first.");
+      setPhase("error");
+      return;
+    }
+
+    const mime =
+      file.type.toLowerCase() === "image/jpg"
+        ? "image/jpeg"
+        : file.type.toLowerCase();
+    if (!ALLOWED_SCAN_IMAGE_MIME_TYPES.has(mime)) {
+      setErrorText("Unsupported format. Upload a PNG, JPG, JPEG, or WebP screenshot.");
+      setPhase("error");
+      return;
+    }
+    if (file.size <= 0 || file.size > MAX_SCAN_IMAGE_BYTES) {
+      setErrorText("Screenshot must be between 1 byte and 10 MB.");
+      setPhase("error");
+      return;
+    }
+
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    setPreviewUrl(URL.createObjectURL(file));
+    setScreenshotFile(file);
+    setErrorText(null);
+    setPhase("scanning");
+
+    try {
+      const fd = new FormData();
+      fd.set("file", file);
+      fd.set("workspaceId", workspaceId);
+
+      const scanRes = await fetch("/api/money/scan-payment", {
+        method: "POST",
+        body: fd,
+      });
+      const json = (await scanRes.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        contentHash?: string;
+        extraction?: PaymentScreenshotExtraction;
+      };
+
+      if (!scanRes.ok || !json.ok || !json.extraction) {
+        setErrorText(
+          json.error ??
+            "Could not read payment details. Try again or enter manually.",
+        );
+        setPhase("error");
+        return;
+      }
+
+      const ext = json.extraction;
+      const hash = json.contentHash ?? null;
+      setExtraction(ext);
+
+      const bestRef = (
+        ext.bank_reference_number ||
+        ext.transaction_id ||
+        ""
+      ).trim();
+
+      // Check duplicate UTR/Ref or SHA-256 screenshot hash
+      const dupRes = await checkPaymentDuplicateAction({
+        workspaceId,
+        referenceNumber: bestRef || null,
+        contentHash: hash,
+      });
+
+      if (
+        dupRes.status === "success" &&
+        dupRes.data &&
+        (dupRes.data.duplicateTransaction || dupRes.data.duplicateDocument)
+      ) {
+        setDuplicateInfo({
+          txId: dupRes.data.duplicateTransaction?.id,
+          purpose: dupRes.data.duplicateTransaction?.purpose,
+          amount: dupRes.data.duplicateTransaction?.amount,
+          referenceNumber:
+            dupRes.data.duplicateTransaction?.referenceNumber ?? bestRef,
+          docTitle: dupRes.data.duplicateDocument?.title,
+        });
+        setPhase("duplicate");
+        return;
+      }
+
+      const { counterpartyName, counterpartyUpiId, ownAccountNote } =
+        resolveCounterpartyFromExtraction(ext);
+      const txDate =
+        normalizeExtractedDateForInput(ext.transaction_date) ||
+        new Date().toISOString().slice(0, 10);
+
+      const eligibility = evaluateAutoRecordEligibility(ext);
+
+      if (eligibility.autoRecord && ext.amount_paise) {
+        const dir = ext.transaction_direction === "money_in" ? "in" : "out";
+        const amountInr = ext.amount_paise / 100;
+        const saveOut = await saveTransactionAndAttachProof({
+          file,
+          ext,
+          direction: dir,
+          amountInr,
+          partyName: counterpartyName,
+          partyUpi: counterpartyUpiId,
+          ownAccountNote,
+          referenceNumber: bestRef,
+          txDate,
+          status: "recorded",
+        });
+
+        if (!saveOut.ok || !saveOut.tx) {
+          setErrorText(saveOut.error ?? "Failed to record transaction.");
+          setPhase("error");
+          return;
+        }
+
+        setSavedTx(saveOut.tx);
+        setSavedPartyLabel(counterpartyName || counterpartyUpiId || "Counterparty");
+        setSavedUpiId(counterpartyUpiId);
+        setSavedAppLabel(ext.payment_application || ext.bank_name || "");
+        setPhase("auto_saved");
+        return;
+      }
+
+      // Uncertain / Pending / Failed -> pre-fill ALL extracted values into compact review
+      const defaults = buildAiReviewDefaults(ext);
+      setReviewReasons(eligibility.reasons);
+      setRevDirection(defaults.direction);
+      setRevAmount(defaults.amountInrInput);
+      setRevCounterparty(defaults.counterpartyName);
+      setRevUpiId(defaults.counterpartyUpiId);
+      setRevRef(defaults.referenceNumber);
+      setRevDate(defaults.transactionDate);
+      setRevMethod(defaults.paymentMethod);
+      setRevDescription(defaults.description);
+      setRevStatus(defaults.status);
+      setPhase("needs_review");
+    } catch {
+      setErrorText("Network error while reading payment screenshot.");
+      setPhase("error");
+    }
+  }
+
+  async function handleSaveCorrection(e: React.FormEvent) {
+    e.preventDefault();
+    if (!screenshotFile || !extraction || savingReview) return;
+    const parsedAmt = Number(revAmount);
+    if (!Number.isFinite(parsedAmt) || parsedAmt <= 0 || toPaise(parsedAmt) <= 0) {
+      setErrorText("Enter a valid positive amount.");
+      return;
+    }
+
+    setSavingReview(true);
+    setErrorText(null);
+    try {
+      const { ownAccountNote } = resolveCounterpartyFromExtraction(extraction);
+      const patchedExt: PaymentScreenshotExtraction = {
+        ...extraction,
+        payment_method: revMethod,
+        description: revDescription.trim() || extraction.description,
+      };
+      const out = await saveTransactionAndAttachProof({
+        file: screenshotFile,
+        ext: patchedExt,
+        direction: revDirection,
+        amountInr: parsedAmt,
+        partyName: revCounterparty.trim(),
+        partyUpi: revUpiId.trim(),
+        ownAccountNote,
+        referenceNumber: revRef.trim(),
+        txDate: revDate,
+        status: revStatus,
+      });
+
+      if (!out.ok || !out.tx) {
+        setErrorText(out.error ?? "Unable to save transaction.");
+        return;
+      }
+
+      setSavedTx(out.tx);
+      setSavedPartyLabel(revCounterparty.trim() || revUpiId.trim() || "Counterparty");
+      setSavedUpiId(revUpiId.trim());
+      setSavedAppLabel(extraction.payment_application || extraction.bank_name || "");
+      setPhase("auto_saved");
+    } finally {
+      setSavingReview(false);
+    }
+  }
+
+  const [generatedPdf, setGeneratedPdf] = React.useState<{
+    file: File;
+    objectUrl: string;
+    label: string;
+    documentNumber: string;
+  } | null>(null);
+  const [showPdfPreview, setShowPdfPreview] = React.useState(false);
+
+  React.useEffect(() => {
+    return () => {
+      if (generatedPdf?.objectUrl) {
+        URL.revokeObjectURL(generatedPdf.objectUrl);
+      }
+    };
+  }, [generatedPdf]);
+
+  async function ensureGeneratedPdf() {
+    if (!savedTx) return null;
+    if (generatedPdf) return generatedPdf;
+    const proofImages = screenshotFile
+      ? [
+          await normalizeProofBlobToPdfImage({
+            blob: screenshotFile,
+            fileName: screenshotFile.name,
+            title: `${savedTx.direction === "in" ? "Receipt" : "Payment"} Screenshot`,
+          }),
+        ]
+      : undefined;
+
+    const out = await buildBrandedTransactionPdf({
+      transaction: savedTx,
+      workspaces,
+      user,
+      proofImages,
+    });
+    const nextDoc = {
+      file: out.file,
+      objectUrl: URL.createObjectURL(out.file),
+      label: out.label,
+      documentNumber: out.documentNumber,
+    };
+    setGeneratedPdf(nextDoc);
+    return nextDoc;
+  }
+
+  async function handleDownloadReceiptOrVoucher() {
+    if (!savedTx || generatingPdf) return;
+    setGeneratingPdf(true);
+    try {
+      const doc = await ensureGeneratedPdf();
+      if (doc) {
+        triggerBrowserFileDownload(doc.file, doc.file.name);
+      }
+    } finally {
+      setGeneratingPdf(false);
+    }
+  }
+
+  async function handlePreviewReceiptOrVoucher() {
+    if (!savedTx || generatingPdf) return;
+    if (showPdfPreview && generatedPdf) {
+      setShowPdfPreview(false);
+      return;
+    }
+    setGeneratingPdf(true);
+    try {
+      const doc = await ensureGeneratedPdf();
+      if (doc) {
+        setShowPdfPreview(true);
+      }
+    } finally {
+      setGeneratingPdf(false);
+    }
+  }
+
+  async function handleShareReceiptOrVoucher() {
+    if (!savedTx || generatingPdf) return;
+    setGeneratingPdf(true);
+    try {
+      const doc = await ensureGeneratedPdf();
+      if (!doc) return;
+      const res = await shareFileWithSystemSheet({
+        file: doc.file,
+        title: doc.file.name,
+        text: `${doc.label} ${doc.documentNumber}`,
+      });
+      if (!res.ok && res.method === "unsupported") {
+        triggerBrowserFileDownload(doc.file, doc.file.name);
+      }
+    } finally {
+      setGeneratingPdf(false);
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+        onChange={(e) => {
+          void processScreenshot(e.target.files?.[0] ?? null);
+          e.target.value = "";
+        }}
+        className="hidden"
+      />
+      <input
+        ref={cameraInputRef}
+        type="file"
+        accept="image/jpeg,image/png,image/webp"
+        capture="environment"
+        onChange={(e) => {
+          void processScreenshot(e.target.files?.[0] ?? null);
+          e.target.value = "";
+        }}
+        className="hidden"
+      />
+
+      {/* IDLE: Big Upload Dropzone */}
+      {phase === "idle" && (
+        <div className="space-y-3">
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsDragging(true);
+            }}
+            onDragLeave={(e) => {
+              e.preventDefault();
+              setIsDragging(false);
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              setIsDragging(false);
+              void processScreenshot(e.dataTransfer.files?.[0] ?? null);
+            }}
+            className={cn(
+              "flex flex-col items-center justify-center gap-3 rounded-2xl px-5 py-9 text-center transition-colors",
+              isDragging
+                ? "bg-[var(--primary)]/10 ring-2 ring-[var(--primary)]"
+                : "bg-[var(--surface-subtle)]/80",
+            )}
+          >
+            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--surface)] shadow-xs">
+              <UploadCloud className="h-5 w-5 text-[var(--primary)]" />
+            </div>
+
+            <div className="space-y-1">
+              <p className="text-sm font-semibold text-[var(--foreground)]">
+                Upload Payment Screenshot
+              </p>
+              <p className="mx-auto max-w-sm text-xs text-[var(--muted-foreground)]">
+                Upload a UPI or bank payment screenshot. AI will automatically
+                read and record the transaction.
+              </p>
+              <p className="text-[11px] text-[var(--muted-foreground)]">
+                UPI · Google Pay · PhonePe · Bank Transfer · IMPS · NEFT · RTGS
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                Upload Payment Screenshot
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="sm:hidden"
+                onClick={() => cameraInputRef.current?.click()}
+              >
+                <Camera className="h-3.5 w-3.5" />
+                Camera
+              </Button>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
+            <span>PNG, JPG, JPEG, WebP · Auto-attaches private proof</span>
+            <button
+              type="button"
+              onClick={onSwitchToManual}
+              className="font-medium text-[var(--primary)] hover:underline cursor-pointer"
+            >
+              Enter manually instead
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* SCANNING ANIMATION */}
+      {phase === "scanning" && (
+        <div className="flex flex-col items-center justify-center gap-3 rounded-2xl bg-[var(--surface-subtle)]/80 px-6 py-10 text-center">
+          <Loader2 className="h-7 w-7 animate-spin text-[var(--primary)]" />
+          <div className="space-y-1">
+            <p className="text-sm font-semibold text-[var(--foreground)]">
+              Reading payment details...
+            </p>
+            <p className="text-xs text-[var(--muted-foreground)]">
+              Detecting Money In / Out, counterparty, amount, and UTR
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* DUPLICATE DETECTED */}
+      {phase === "duplicate" && duplicateInfo && (
+        <div className="space-y-4 rounded-2xl bg-[var(--pending-bg)]/80 p-4 text-xs text-[var(--pending-text)]">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <div className="space-y-1">
+              <p className="text-sm font-semibold">
+                This transaction has already been recorded.
+              </p>
+              {duplicateInfo.txId && (
+                <p>
+                  Existing record:{" "}
+                  <strong>
+                    {duplicateInfo.purpose}{" "}
+                    {duplicateInfo.amount
+                      ? `(${formatCurrency(duplicateInfo.amount)})`
+                      : ""}
+                  </strong>
+                  {duplicateInfo.referenceNumber
+                    ? ` · Ref ${duplicateInfo.referenceNumber}`
+                    : ""}
+                </p>
+              )}
+              {!duplicateInfo.txId && duplicateInfo.docTitle && (
+                <p>
+                  Identical screenshot already exists:{" "}
+                  <strong>{duplicateInfo.docTitle}</strong>
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {duplicateInfo.txId && (
+              <Link
+                href={`/money/${duplicateInfo.txId}`}
+                onClick={onClose}
+                className="inline-flex h-8 items-center rounded-xl bg-[var(--surface)] px-3 text-xs font-semibold text-[var(--foreground)] shadow-2xs hover:bg-[var(--surface-subtle)]"
+              >
+                View Existing Transaction
+              </Link>
+            )}
+            <Button type="button" size="sm" variant="outline" onClick={resetAiFlow}>
+              <RotateCcw className="h-3.5 w-3.5" />
+              Scan Another
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* AUTO-SAVED SUCCESS STATE */}
+      {phase === "auto_saved" && savedTx && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div className="rounded-xl bg-[var(--surface-subtle)]/85 p-3">
+              <p className="text-[11px] text-[var(--muted-foreground)]">
+                Direction
+              </p>
+              <p className="mt-0.5 flex items-center gap-1.5 text-sm font-semibold text-[var(--foreground)]">
+                {savedTx.direction === "in" ? (
+                  <ArrowDownLeft className="h-4 w-4 text-[var(--money-in-accent)]" />
+                ) : (
+                  <ArrowUpRight className="h-4 w-4 text-[var(--money-out-accent)]" />
+                )}
+                {savedTx.direction === "in" ? "Money In" : "Money Out"}
+              </p>
+              <p
+                className={cn(
+                  "text-xs font-semibold tabular-nums",
+                  savedTx.direction === "in"
+                    ? "text-[var(--money-in-text)]"
+                    : "text-[var(--money-out-text)]",
+                )}
+              >
+                {formatCurrency(savedTx.amount)}
+              </p>
+            </div>
+
+            <div className="rounded-xl bg-[var(--surface-subtle)]/85 p-3">
+              <p className="text-[11px] text-[var(--muted-foreground)]">
+                Payment method
+              </p>
+              <p className="mt-0.5 text-sm font-semibold text-[var(--foreground)] uppercase">
+                {savedTx.paymentMethod.replace("_", " ")}
+              </p>
+              <p className="text-xs text-[var(--muted-foreground)]">
+                {savedAppLabel || "Captured from screenshot"}
+              </p>
+            </div>
+
+            <div className="rounded-xl bg-[var(--surface-subtle)]/85 p-3">
+              <p className="text-[11px] text-[var(--muted-foreground)]">
+                {savedTx.direction === "in" ? "Paid by" : "Paid to"}
+              </p>
+              <p className="mt-0.5 truncate text-sm font-semibold text-[var(--foreground)]">
+                {savedPartyLabel}
+              </p>
+              <p className="truncate text-xs text-[var(--muted-foreground)]">
+                {savedUpiId || savedTx.workspaceName}
+              </p>
+            </div>
+
+            <div className="rounded-xl bg-[var(--surface-subtle)]/85 p-3">
+              <p className="text-[11px] text-[var(--muted-foreground)]">
+                UTR / Reference
+              </p>
+              <p className="mt-0.5 truncate text-sm font-semibold text-[var(--foreground)]">
+                {savedTx.referenceNumber || "—"}
+              </p>
+              <p className="text-xs text-[var(--muted-foreground)]">
+                Automatically extracted
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 rounded-xl bg-[var(--money-in-bg)] px-3.5 py-2.5 text-xs font-semibold text-[var(--money-in-text)]">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--money-in-accent)]" />
+            <span>
+              {savedTx.direction === "in"
+                ? `${formatCurrency(savedTx.amount)} received from ${savedPartyLabel}. Transaction recorded.`
+                : `${formatCurrency(savedTx.amount)} paid to ${savedPartyLabel}. Transaction recorded.`}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Link
+                href={`/money/${savedTx.id}`}
+                onClick={onClose}
+                className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-[var(--primary)] px-3 text-xs font-semibold text-[var(--primary-foreground)]"
+              >
+                <FileText className="h-3.5 w-3.5" />
+                Open in Money
+              </Link>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={generatingPdf}
+                onClick={() => void handlePreviewReceiptOrVoucher()}
+              >
+                <Eye className="h-3.5 w-3.5" />
+                {showPdfPreview ? "Hide Preview" : "Preview PDF"}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={generatingPdf}
+                onClick={() => void handleDownloadReceiptOrVoucher()}
+              >
+                {generatingPdf ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Download className="h-3.5 w-3.5" />
+                )}
+                {savedTx.direction === "in"
+                  ? "Download Receipt"
+                  : "Download Voucher"}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={generatingPdf}
+                onClick={() => void handleShareReceiptOrVoucher()}
+              >
+                <Share2 className="h-3.5 w-3.5" />
+                Share
+              </Button>
+            </div>
+
+            <Button type="button" size="sm" variant="ghost" onClick={resetAiFlow}>
+              <RotateCcw className="h-3.5 w-3.5" />
+              Scan Another
+            </Button>
+          </div>
+
+          {showPdfPreview && generatedPdf && (
+            <div className="overflow-hidden rounded-xl border border-[var(--border)] bg-white">
+              <iframe
+                src={generatedPdf.objectUrl}
+                title={`${generatedPdf.label} ${generatedPdf.documentNumber}`}
+                className="h-[420px] w-full"
+              />
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* NEEDS COMPACT REVIEW (uncertain / pending / failed / missing fields) */}
+      {phase === "needs_review" && extraction && (
+        <form onSubmit={handleSaveCorrection} className="space-y-3">
+          <div className="rounded-xl bg-[var(--pending-bg)]/80 px-3.5 py-2.5 text-xs text-[var(--pending-text)] space-y-1">
+            <p className="font-semibold">
+              Quick confirmation needed before recording:
+            </p>
+            <ul className="list-disc pl-4 text-[11px]">
+              {reviewReasons.map((r, idx) => (
+                <li key={idx}>{r}</li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setRevDirection("in")}
+              className={cn(
+                "flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-semibold cursor-pointer",
+                revDirection === "in"
+                  ? "bg-[var(--money-in-bg)] text-[var(--money-in-text)] ring-1 ring-[var(--money-in-border)]"
+                  : "bg-[var(--surface-subtle)] text-[var(--muted-foreground)]",
+              )}
+            >
+              <ArrowDownLeft className="h-3.5 w-3.5" />
+              Money In
+            </button>
+            <button
+              type="button"
+              onClick={() => setRevDirection("out")}
+              className={cn(
+                "flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-semibold cursor-pointer",
+                revDirection === "out"
+                  ? "bg-[var(--money-out-bg)] text-[var(--money-out-text)] ring-1 ring-[var(--money-out-border)]"
+                  : "bg-[var(--surface-subtle)] text-[var(--muted-foreground)]",
+              )}
+            >
+              <ArrowUpRight className="h-3.5 w-3.5" />
+              Money Out
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-medium">
+                Amount (₹) *
+              </label>
+              <Input
+                type="number"
+                step="0.01"
+                min="0.01"
+                required
+                value={revAmount}
+                onChange={(e) => setRevAmount(e.target.value)}
+                placeholder="0.00"
+                className={!revAmount ? "ring-1 ring-[var(--pending-border)]" : ""}
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium">
+                {revDirection === "in" ? "Paid by" : "Paid to"}
+              </label>
+              <Input
+                value={revCounterparty}
+                onChange={(e) => setRevCounterparty(e.target.value)}
+                placeholder="Counterparty name"
+                className={!revCounterparty ? "ring-1 ring-[var(--pending-border)]" : ""}
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium">
+                Counterparty UPI ID
+              </label>
+              <Input
+                value={revUpiId}
+                onChange={(e) => setRevUpiId(e.target.value)}
+                placeholder="name@bank"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium">
+                UTR / Reference
+              </label>
+              <Input
+                value={revRef}
+                onChange={(e) => setRevRef(e.target.value)}
+                placeholder="Transaction ID / UTR"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium">Date *</label>
+              <Input
+                type="date"
+                required
+                value={revDate}
+                onChange={(e) => setRevDate(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium">
+                Payment Method
+              </label>
+              <select
+                value={revMethod}
+                onChange={(e) => setRevMethod(e.target.value as PaymentMethod)}
+                className="h-9 w-full rounded-[10px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-xs uppercase"
+              >
+                {PAYMENT_METHODS.map((m) => (
+                  <option key={m} value={m}>
+                    {m.replace("_", " ").toUpperCase()}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium">
+                Description
+              </label>
+              <Input
+                value={revDescription}
+                onChange={(e) => setRevDescription(e.target.value)}
+                placeholder="Payment description"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium">Status</label>
+              <select
+                value={revStatus}
+                onChange={(e) =>
+                  setRevStatus(e.target.value as "recorded" | "pending")
+                }
+                className="h-9 w-full rounded-[10px] border border-[var(--border)] bg-[var(--surface)] px-2.5 text-xs"
+              >
+                <option value="pending">Pending (Not settled yet)</option>
+                <option value="recorded">Completed / Recorded</option>
+              </select>
+            </div>
+          </div>
+
+          {errorText && (
+            <p className="rounded-xl bg-[var(--money-out-bg)] px-3 py-2 text-xs text-[var(--money-out-text)]">
+              {errorText}
+            </p>
+          )}
+
+          <div className="flex items-center justify-between gap-2">
+            <Button type="button" size="sm" variant="ghost" onClick={resetAiFlow}>
+              Scan Another
+            </Button>
+            <Button type="submit" size="sm" disabled={savingReview}>
+              {savingReview ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  Saving...
+                </>
+              ) : (
+                "Confirm & Save"
+              )}
+            </Button>
+          </div>
+        </form>
+      )}
+
+      {/* ERROR STATE */}
+      {phase === "error" && (
+        <div className="space-y-3 rounded-2xl bg-[var(--money-out-bg)] p-4 text-xs text-[var(--money-out-text)]">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{errorText}</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" size="sm" variant="outline" onClick={resetAiFlow}>
+              Try Another Screenshot
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={onSwitchToManual}
+            >
+              Enter manually instead
+            </Button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+

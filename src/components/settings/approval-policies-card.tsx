@@ -5,6 +5,8 @@ import Link from "next/link";
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Loader2,
   Plus,
   ShieldCheck,
@@ -91,11 +93,13 @@ export function ApprovalPoliciesCard({
   rolesByWorkspace = {},
   activeMemberCountsByWorkspace = {},
   schemaPending = false,
+  onDirtyChange,
 }: {
   initialPolicies?: ApprovalPolicyRecord[];
   rolesByWorkspace?: Record<string, WorkspaceMemberRole>;
   activeMemberCountsByWorkspace?: Record<string, number>;
   schemaPending?: boolean;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const { user, workspaces, activeWorkspace } = useWorkspace();
   const realWorkspaces = React.useMemo(
@@ -148,6 +152,23 @@ export function ApprovalPoliciesCard({
     toFormState(existingBudgetChange),
   );
   const [customCategoryInput, setCustomCategoryInput] = React.useState("");
+
+  const moneyOutDirty = React.useMemo(
+    () =>
+      JSON.stringify(moneyOutState) !==
+      JSON.stringify(toFormState(existingMoneyOut)),
+    [moneyOutState, existingMoneyOut],
+  );
+  const budgetDirty = React.useMemo(
+    () =>
+      JSON.stringify(budgetState) !==
+      JSON.stringify(toFormState(existingBudgetChange)),
+    [budgetState, existingBudgetChange],
+  );
+
+  React.useEffect(() => {
+    onDirtyChange?.(moneyOutDirty || budgetDirty);
+  }, [moneyOutDirty, budgetDirty, onDirtyChange]);
   const [savingOp, setSavingOp] =
     React.useState<ApprovalPolicyOperationType | null>(null);
   const [feedback, setFeedback] = React.useState<{
@@ -348,6 +369,7 @@ export function ApprovalPoliciesCard({
         description="Require secondary approval before outbound payments above threshold or in controlled categories hit ledger transactions."
         operationType="money_out"
         state={moneyOutState}
+        isDirty={moneyOutDirty}
         onChange={setMoneyOutState}
         onSave={() => void savePolicy("money_out", moneyOutState)}
         saving={savingOp === "money_out"}
@@ -362,6 +384,7 @@ export function ApprovalPoliciesCard({
         description="Protect spending caps and income targets against unreviewed creation or material amount/scope changes."
         operationType="budget_change"
         state={budgetState}
+        isDirty={budgetDirty}
         onChange={setBudgetState}
         onSave={() => void savePolicy("budget_change", budgetState)}
         saving={savingOp === "budget_change"}
@@ -379,6 +402,7 @@ function PolicyEditorSection({
   description,
   operationType,
   state,
+  isDirty,
   onChange,
   onSave,
   saving,
@@ -391,6 +415,7 @@ function PolicyEditorSection({
   description: string;
   operationType: ApprovalPolicyOperationType;
   state: PolicyFormState;
+  isDirty: boolean;
   onChange: React.Dispatch<React.SetStateAction<PolicyFormState>>;
   onSave: () => void;
   saving: boolean;
@@ -399,6 +424,13 @@ function PolicyEditorSection({
   customCategoryInput: string;
   onCustomCategoryInputChange: (val: string) => void;
 }) {
+  const [showAdvanced, setShowAdvanced] = React.useState(false);
+
+  const summaryText = !state.isEnabled
+    ? "Approval gate is currently disabled."
+    : state.requireAllOperations
+      ? `Enabled · All requests require ${state.requiredApprovals} approver${state.requiredApprovals === 1 ? "" : "s"}`
+      : `Enabled · >= ₹${Number(state.minAmount || 0).toLocaleString("en-IN")} requires ${state.requiredApprovals} approver${state.requiredApprovals === 1 ? "" : "s"}${state.amountTiers.length > 0 ? ` · ${state.amountTiers.length} tier(s)` : ""}${state.categoryRules.length > 0 ? ` · ${state.categoryRules.length} category rule(s)` : ""}`;
   function toggleRole(role: EligibleApproverRole) {
     onChange((prev) => {
       const exists = prev.eligibleRoles.includes(role);
@@ -447,8 +479,16 @@ function PolicyEditorSection({
             <Badge variant={state.isEnabled ? "positive" : "outline"}>
               {state.isEnabled ? "Enabled" : "Disabled"}
             </Badge>
+            {isDirty && (
+              <Badge variant="warning" className="text-[10px]">
+                Unsaved changes
+              </Badge>
+            )}
           </CardTitle>
           <CardDescription>{description}</CardDescription>
+          <p className="mt-1 text-[11px] font-medium text-[var(--foreground)]/80">
+            {summaryText}
+          </p>
         </div>
 
         <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-1.5 text-xs font-medium">
@@ -566,143 +606,178 @@ function PolicyEditorSection({
           </div>
         </div>
 
-        <div className="space-y-2 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-3">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <div className="text-xs font-semibold text-[var(--foreground)]">
-                Escalation Amount Tiers
-              </div>
-              <div className="text-[11px] text-[var(--muted-foreground)]">
-                Optionally require more approvals for higher value requests.
-              </div>
-            </div>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={disabled || state.amountTiers.length >= 5}
-              onClick={() =>
-                onChange((prev) => ({
-                  ...prev,
-                  amountTiers: [
-                    ...prev.amountTiers,
-                    { minAmount: "50000", requiredApprovals: 2 },
-                  ],
-                }))
-              }
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Add Tier
-            </Button>
-          </div>
-          {state.amountTiers.map((tier, idx) => (
-            <div key={idx} className="flex flex-wrap items-center gap-2">
-              <Input
-                type="number"
-                min="0"
-                disabled={disabled}
-                value={tier.minAmount}
-                onChange={(e) =>
-                  onChange((prev) => ({
-                    ...prev,
-                    amountTiers: prev.amountTiers.map((item, i) =>
-                      i === idx ? { ...item, minAmount: e.target.value } : item,
-                    ),
-                  }))
-                }
-                placeholder="Min ₹"
-                className="w-36"
-              />
-              <span className="text-xs text-[var(--muted-foreground)]">→</span>
-              <select
-                disabled={disabled}
-                value={tier.requiredApprovals}
-                onChange={(e) =>
-                  onChange((prev) => ({
-                    ...prev,
-                    amountTiers: prev.amountTiers.map((item, i) =>
-                      i === idx
-                        ? { ...item, requiredApprovals: Number(e.target.value) }
-                        : item,
-                    ),
-                  }))
-                }
-                className={cn(SELECT_CONTROL_CLASS, "w-44")}
-              >
-                {[1, 2, 3, 4, 5].map((n) => (
-                  <option key={n} value={n}>
-                    {n} approver{n === 1 ? "" : "s"}
-                  </option>
+        <div className="border-t border-[var(--border)] pt-3">
+          <button
+            type="button"
+            onClick={() => setShowAdvanced((prev) => !prev)}
+            className="flex w-full items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)]/40 px-3.5 py-2.5 text-left text-xs font-semibold text-[var(--foreground)] hover:bg-[var(--surface-subtle)] cursor-pointer"
+          >
+            <span>
+              Advanced Rules (Escalation Tiers
+              {state.amountTiers.length > 0
+                ? `: ${state.amountTiers.length}`
+                : ""}
+              {showCategories && state.categoryRules.length > 0
+                ? ` · Category Rules: ${state.categoryRules.length}`
+                : ""}
+              )
+            </span>
+            {showAdvanced ? (
+              <ChevronDown className="h-4 w-4 text-[var(--muted-foreground)]" />
+            ) : (
+              <ChevronRight className="h-4 w-4 text-[var(--muted-foreground)]" />
+            )}
+          </button>
+
+          {showAdvanced && (
+            <div className="mt-3 space-y-3">
+              <div className="space-y-2 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold text-[var(--foreground)]">
+                      Escalation Amount Tiers
+                    </div>
+                    <div className="text-[11px] text-[var(--muted-foreground)]">
+                      Optionally require more approvals for higher value requests.
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={disabled || state.amountTiers.length >= 5}
+                    onClick={() =>
+                      onChange((prev) => ({
+                        ...prev,
+                        amountTiers: [
+                          ...prev.amountTiers,
+                          { minAmount: "50000", requiredApprovals: 2 },
+                        ],
+                      }))
+                    }
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Add Tier
+                  </Button>
+                </div>
+                {state.amountTiers.map((tier, idx) => (
+                  <div key={idx} className="flex flex-wrap items-center gap-2">
+                    <Input
+                      type="number"
+                      min="0"
+                      disabled={disabled}
+                      value={tier.minAmount}
+                      onChange={(e) =>
+                        onChange((prev) => ({
+                          ...prev,
+                          amountTiers: prev.amountTiers.map((item, i) =>
+                            i === idx ? { ...item, minAmount: e.target.value } : item,
+                          ),
+                        }))
+                      }
+                      placeholder="Min ₹"
+                      className="w-36"
+                    />
+                    <span className="text-xs text-[var(--muted-foreground)]">→</span>
+                    <select
+                      disabled={disabled}
+                      value={tier.requiredApprovals}
+                      onChange={(e) =>
+                        onChange((prev) => ({
+                          ...prev,
+                          amountTiers: prev.amountTiers.map((item, i) =>
+                            i === idx
+                              ? { ...item, requiredApprovals: Number(e.target.value) }
+                              : item,
+                          ),
+                        }))
+                      }
+                      className={cn(SELECT_CONTROL_CLASS, "w-44")}
+                    >
+                      {[1, 2, 3, 4, 5].map((n) => (
+                        <option key={n} value={n}>
+                          {n} approver{n === 1 ? "" : "s"}
+                        </option>
+                      ))}
+                    </select>
+                    <Button
+                      type="button"
+                      size="icon-sm"
+                      variant="ghost"
+                      disabled={disabled}
+                      onClick={() =>
+                        onChange((prev) => ({
+                          ...prev,
+                          amountTiers: prev.amountTiers.filter((_, i) => i !== idx),
+                        }))
+                      }
+                      aria-label="Remove tier"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
                 ))}
-              </select>
-              <Button
-                type="button"
-                size="icon-sm"
-                variant="ghost"
-                disabled={disabled}
-                onClick={() =>
-                  onChange((prev) => ({
-                    ...prev,
-                    amountTiers: prev.amountTiers.filter((_, i) => i !== idx),
-                  }))
-                }
-                aria-label="Remove tier"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </Button>
+              </div>
+
+              {showCategories && (
+                <div className="space-y-2 rounded-xl border border-[var(--border)] p-3">
+                  <div className="text-xs font-semibold text-[var(--foreground)]">
+                    Always Require Approval for Categories (even below ₹ threshold)
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {QUICK_MONEY_OUT_CATEGORIES.map((cat) => {
+                      const active = state.categoryRules.includes(cat);
+                      return (
+                        <button
+                          key={cat}
+                          type="button"
+                          disabled={disabled}
+                          onClick={() => toggleCategory(cat)}
+                          className={cn(
+                            "rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer",
+                            active
+                              ? "border-[var(--primary)] bg-[var(--primary)]/10 text-[var(--primary)]"
+                              : "border-[var(--border)] bg-[var(--surface)] text-[var(--muted-foreground)]",
+                          )}
+                        >
+                          {cat}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="flex items-center gap-2 pt-1">
+                    <Input
+                      value={customCategoryInput}
+                      disabled={disabled}
+                      onChange={(e) => onCustomCategoryInputChange(e.target.value)}
+                      placeholder="Add custom category rule..."
+                      className="max-w-xs"
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={disabled || !customCategoryInput.trim()}
+                      onClick={addCustomCategory}
+                    >
+                      Add Category Rule
+                    </Button>
+                  </div>
+                </div>
+              )}
             </div>
-          ))}
+          )}
         </div>
 
-        {showCategories && (
-          <div className="space-y-2 rounded-xl border border-[var(--border)] p-3">
-            <div className="text-xs font-semibold text-[var(--foreground)]">
-              Always Require Approval for Categories (even below ₹ threshold)
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {QUICK_MONEY_OUT_CATEGORIES.map((cat) => {
-                const active = state.categoryRules.includes(cat);
-                return (
-                  <button
-                    key={cat}
-                    type="button"
-                    disabled={disabled}
-                    onClick={() => toggleCategory(cat)}
-                    className={cn(
-                      "rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer",
-                      active
-                        ? "border-[var(--primary)] bg-[var(--primary)]/10 text-[var(--primary)]"
-                        : "border-[var(--border)] bg-[var(--surface)] text-[var(--muted-foreground)]",
-                    )}
-                  >
-                    {cat}
-                  </button>
-                );
-              })}
-            </div>
-            <div className="flex items-center gap-2 pt-1">
-              <Input
-                value={customCategoryInput}
-                disabled={disabled}
-                onChange={(e) => onCustomCategoryInputChange(e.target.value)}
-                placeholder="Add custom category rule..."
-                className="max-w-xs"
-              />
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={disabled || !customCategoryInput.trim()}
-                onClick={addCustomCategory}
-              >
-                Add Category Rule
-              </Button>
-            </div>
-          </div>
-        )}
-
-        <div className="flex justify-end border-t border-[var(--border)] pt-3">
-          <Button type="button" disabled={disabled || saving} onClick={onSave}>
+        <div className="flex items-center justify-between gap-2 border-t border-[var(--border)] pt-3">
+          <span className="text-[11px] text-[var(--muted-foreground)]">
+            {isDirty ? "You have unsaved rule changes." : "All policy changes saved."}
+          </span>
+          <Button
+            type="button"
+            disabled={disabled || saving || !isDirty}
+            onClick={onSave}
+          >
             {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
             Save Policy Rules
           </Button>
