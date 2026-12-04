@@ -863,6 +863,14 @@ test("19. verifies ownership transfer RPC migration and server action integratio
     migrationSql,
     /Workspace ownership cannot be modified through standard updates/,
   );
+  assert.match(migrationSql, /business_os\.platform_admin_op/);
+  assert.match(migrationSql, /'workspace\.updated'/);
+  assert.match(migrationSql, /previous_business_type/);
+  assert.match(migrationSql, /coalesce\(auth\.uid\(\), new\.owner_user_id\)/);
+  assert.doesNotMatch(
+    migrationSql,
+    /public\.workspace_members[^;]*updated_at/i,
+  );
 
   const actionsSrc = fs.readFileSync(
     path.resolve("src/lib/actions/super-admin-actions.ts"),

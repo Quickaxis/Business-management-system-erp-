@@ -1,15 +1,17 @@
 -- ============================================================================
 -- Migration: Platform Super Admin Workspace Ownership Transfer RPC
 -- Purpose:
---   1. Allow narrowly scoped, transaction-local ownership transfers ONLY via
---      SECURITY DEFINER Platform Super Admin RPCs while keeping standard updates
---      to workspaces.owner_user_id and workspaces.type strictly blocked.
+--   1. Preserve all existing private.handle_workspace_updated() protections and
+--      audit behavior from 20261128000016_platform_super_admin.sql while
+--      allowing narrowly scoped ownership/type transfers ONLY when BOTH
+--      app.platform_ownership_transfer = 'on' AND private.is_platform_super_admin().
 --   2. Provide atomic forward transfer (platform_transfer_workspace_ownership)
 --      and compensating rollback (platform_rollback_workspace_ownership).
 --   3. Handle personal workspaces safely when the receiving Super Admin already
 --      owns a personal workspace (workspaces_one_personal_per_owner_idx).
 -- ============================================================================
 
+-- Preserve all 016 workspace checks while allowing narrowly scoped Super Admin ownership transfers
 create or replace function private.handle_workspace_updated()
 returns trigger
 language plpgsql
@@ -17,9 +19,6 @@ security definer
 set search_path = ''
 as $$
 declare
-  resolved_actor uuid := auth.uid();
-  actor_label text := private.resolve_audit_actor_name(auth.uid());
-  diff_items jsonb := '[]'::jsonb;
   allow_platform_transfer boolean :=
     coalesce(current_setting('app.platform_ownership_transfer', true), '') = 'on'
     and private.is_platform_super_admin();
@@ -34,19 +33,18 @@ begin
     raise exception 'Workspace type cannot be changed after creation';
   end if;
 
-  if new.name is distinct from old.name then
-    diff_items := diff_items || jsonb_build_array(
-      jsonb_build_object('field', 'name', 'label', 'Workspace Name', 'previous', old.name, 'next', new.name)
-    );
+  if (
+    new.status is distinct from old.status
+    or new.suspended_at is distinct from old.suspended_at
+    or new.suspended_by is distinct from old.suspended_by
+    or new.suspended_reason is distinct from old.suspended_reason
+  )
+  and auth.uid() is not null
+  and coalesce(current_setting('business_os.platform_admin_op', true), '') <> 'on' then
+    raise exception 'Workspace suspension state can only be modified by a Platform Super Admin';
   end if;
 
-  if new.business_type is distinct from old.business_type then
-    diff_items := diff_items || jsonb_build_array(
-      jsonb_build_object('field', 'business_type', 'label', 'Business Type', 'previous', old.business_type, 'next', new.business_type)
-    );
-  end if;
-
-  if jsonb_array_length(diff_items) > 0 then
+  if new.name is distinct from old.name or new.business_type is distinct from old.business_type then
     insert into public.audit_logs (
       workspace_id,
       actor_user_id,
@@ -57,14 +55,15 @@ begin
     )
     values (
       new.id,
-      resolved_actor,
-      'workspace_updated',
+      coalesce(auth.uid(), new.owner_user_id),
+      'workspace.updated',
       'workspace',
       new.id,
       jsonb_build_object(
-        'actor_name', actor_label,
-        'entity_label', new.name,
-        'diff', diff_items
+        'previous_name', old.name,
+        'new_name', new.name,
+        'previous_business_type', old.business_type,
+        'new_business_type', new.business_type
       )
     );
   end if;
@@ -72,6 +71,8 @@ begin
   return new;
 end;
 $$;
+
+revoke all on function private.handle_workspace_updated() from public, anon, authenticated;
 
 create or replace function public.platform_transfer_workspace_ownership(
   p_workspace_id uuid,
@@ -127,10 +128,10 @@ begin
       insert into public.workspace_members (workspace_id, user_id, role, status)
       values (p_workspace_id, p_to_user_id, 'owner', 'active')
       on conflict (workspace_id, user_id) do update
-        set role = 'owner', status = 'active', updated_at = now();
+        set role = 'owner', status = 'active';
     elsif v_actor_mem.role <> 'owner' or v_actor_mem.status <> 'active' then
       update public.workspace_members
-         set role = 'owner', status = 'active', updated_at = now()
+         set role = 'owner', status = 'active'
        where workspace_id = p_workspace_id
          and user_id = p_to_user_id;
     end if;
@@ -171,10 +172,10 @@ begin
     insert into public.workspace_members (workspace_id, user_id, role, status)
     values (p_workspace_id, p_to_user_id, 'owner', 'active')
     on conflict (workspace_id, user_id) do update
-      set role = 'owner', status = 'active', updated_at = now();
+      set role = 'owner', status = 'active';
   else
     update public.workspace_members
-       set role = 'owner', status = 'active', updated_at = now()
+       set role = 'owner', status = 'active'
      where workspace_id = p_workspace_id
        and user_id = p_to_user_id;
   end if;
@@ -290,8 +291,7 @@ begin
   if p_previous_actor_role is not null and p_previous_actor_status is not null then
     update public.workspace_members
        set role = p_previous_actor_role,
-           status = p_previous_actor_status,
-           updated_at = now()
+           status = p_previous_actor_status
      where workspace_id = p_workspace_id
        and user_id = v_actor_id;
   else
