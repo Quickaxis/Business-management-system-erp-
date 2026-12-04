@@ -1,0 +1,681 @@
+import { z } from "zod";
+
+export const deletePlatformUserSchema = z.object({
+  userId: z.string().uuid("Invalid target user ID."),
+  confirmEmail: z
+    .string()
+    .trim()
+    .min(1, "Confirmation email is required.")
+    .max(320, "Confirmation email is too long."),
+  reason: z
+    .string()
+    .trim()
+    .min(5, "Deletion reason must be at least 5 characters.")
+    .max(500, "Deletion reason must be 500 characters or fewer."),
+});
+
+export type DeletePlatformUserInput = z.infer<typeof deletePlatformUserSchema>;
+
+export interface UserDeletionWorkspaceRef {
+  workspaceId: string;
+  workspaceName: string;
+}
+
+export interface UserDeletionMembershipRow {
+  id?: string;
+  workspace_id: string;
+  user_id: string;
+  role: string;
+  status: string;
+}
+
+export interface UserDeletionTargetState {
+  exists: boolean;
+  userId: string;
+  email: string;
+  fullName: string;
+  accountStatus: "active" | "suspended" | "missing_profile";
+  isPlatformAdmin: boolean;
+  ownedWorkspaces: UserDeletionWorkspaceRef[];
+  lastOwnerWorkspaces: UserDeletionWorkspaceRef[];
+  approvalRequestCount: number;
+  approvalDecisionCount: number;
+  memberships: UserDeletionMembershipRow[];
+}
+
+export interface UserDeletionEligibilityInput {
+  actorUserId: string;
+  target: UserDeletionTargetState;
+  confirmEmail: string;
+  reason: string;
+}
+
+export interface UserDeletionEligibilityResult {
+  allowed: boolean;
+  code?:
+    | "SELF_DELETE_FORBIDDEN"
+    | "USER_NOT_FOUND"
+    | "PLATFORM_ADMIN_PROTECTED"
+    | "WORKSPACE_OWNER_BLOCKED"
+    | "LAST_OWNER_BLOCKED"
+    | "APPROVAL_HISTORY_RESTRICTED"
+    | "EMAIL_MISMATCH"
+    | "INVALID_REASON";
+  reason?: string;
+}
+
+export interface SupabaseAuthErrorLike {
+  message?: string;
+  status?: number;
+  code?: string;
+}
+
+export function isAuthUserNotFoundError(
+  error: SupabaseAuthErrorLike | null | undefined,
+): boolean {
+  if (!error) return false;
+  if (error.status === 404) return true;
+  if (error.code === "user_not_found") return true;
+  const msg = (error.message ?? "").toLowerCase();
+  return msg.includes("user not found") || msg.includes("user_not_found");
+}
+
+export interface TargetStateQueryAdapter {
+  getAuthUser: (userId: string) => Promise<{
+    user: {
+      id: string;
+      email?: string | null;
+      user_metadata?: Record<string, unknown> | null;
+    } | null;
+    error: SupabaseAuthErrorLike | null;
+  }>;
+  getProfile: (userId: string) => Promise<{
+    data: { full_name?: string; account_status?: string } | null;
+    error: { message?: string } | null;
+  }>;
+  getPlatformAdmin: (userId: string) => Promise<{
+    data: { status?: string } | null;
+    error: { message?: string } | null;
+  }>;
+  getOwnedWorkspaces: (userId: string) => Promise<{
+    data: Array<{ id: string; name: string }> | null;
+    error: { message?: string } | null;
+  }>;
+  getWorkspaceMemberships: (userId: string) => Promise<{
+    data: UserDeletionMembershipRow[] | null;
+    error: { message?: string } | null;
+  }>;
+  getApprovalRequestCount: (userId: string) => Promise<{
+    count: number | null;
+    error: { message?: string } | null;
+  }>;
+  getApprovalDecisionCount: (userId: string) => Promise<{
+    count: number | null;
+    error: { message?: string } | null;
+  }>;
+  getOtherActiveOwnerCount: (
+    workspaceId: string,
+    excludeUserId: string,
+  ) => Promise<{
+    count: number | null;
+    error: { message?: string } | null;
+  }>;
+  getWorkspaceName: (workspaceId: string) => Promise<{
+    data: { name?: string } | null;
+    error: { message?: string } | null;
+  }>;
+}
+
+export class EligibilityCheckFailedError extends Error {
+  readonly code = "ELIGIBILITY_CHECK_FAILED" as const;
+  constructor(message: string) {
+    super(message);
+    this.name = "EligibilityCheckFailedError";
+  }
+}
+
+/**
+ * Loads target user state with strict fail-closed error checking on every
+ * safety-critical query. Any query error throws EligibilityCheckFailedError
+ * instead of defaulting to empty/zero values.
+ */
+export async function loadUserDeletionTargetState(
+  userId: string,
+  adapter: TargetStateQueryAdapter,
+): Promise<UserDeletionTargetState> {
+  const { user: authUser, error: authErr } = await adapter.getAuthUser(userId);
+
+  if (authErr) {
+    if (isAuthUserNotFoundError(authErr)) {
+      return {
+        exists: false,
+        userId,
+        email: "",
+        fullName: "",
+        accountStatus: "missing_profile",
+        isPlatformAdmin: false,
+        ownedWorkspaces: [],
+        lastOwnerWorkspaces: [],
+        approvalRequestCount: 0,
+        approvalDecisionCount: 0,
+        memberships: [],
+      };
+    }
+    throw new EligibilityCheckFailedError(
+      `ELIGIBILITY_CHECK_FAILED: Unable to verify Auth user state (${authErr.message || "Auth API error"}).`,
+    );
+  }
+
+  if (!authUser) {
+    return {
+      exists: false,
+      userId,
+      email: "",
+      fullName: "",
+      accountStatus: "missing_profile",
+      isPlatformAdmin: false,
+      ownedWorkspaces: [],
+      lastOwnerWorkspaces: [],
+      approvalRequestCount: 0,
+      approvalDecisionCount: 0,
+      memberships: [],
+    };
+  }
+
+  const [
+    profileRes,
+    adminRes,
+    ownedWsRes,
+    membershipRes,
+    approvalReqRes,
+    approvalDecRes,
+  ] = await Promise.all([
+    adapter.getProfile(userId),
+    adapter.getPlatformAdmin(userId),
+    adapter.getOwnedWorkspaces(userId),
+    adapter.getWorkspaceMemberships(userId),
+    adapter.getApprovalRequestCount(userId),
+    adapter.getApprovalDecisionCount(userId),
+  ]);
+
+  if (profileRes.error) {
+    throw new EligibilityCheckFailedError(
+      `ELIGIBILITY_CHECK_FAILED: Unable to verify profile state (${profileRes.error.message || "DB error"}).`,
+    );
+  }
+  if (adminRes.error) {
+    throw new EligibilityCheckFailedError(
+      `ELIGIBILITY_CHECK_FAILED: Unable to verify platform_admins state (${adminRes.error.message || "DB error"}).`,
+    );
+  }
+  if (ownedWsRes.error) {
+    throw new EligibilityCheckFailedError(
+      `ELIGIBILITY_CHECK_FAILED: Unable to verify workspaces ownership (${ownedWsRes.error.message || "DB error"}).`,
+    );
+  }
+  if (membershipRes.error) {
+    throw new EligibilityCheckFailedError(
+      `ELIGIBILITY_CHECK_FAILED: Unable to verify workspace_members state (${membershipRes.error.message || "DB error"}).`,
+    );
+  }
+  if (approvalReqRes.error) {
+    throw new EligibilityCheckFailedError(
+      `ELIGIBILITY_CHECK_FAILED: Unable to verify approval_requests history (${approvalReqRes.error.message || "DB error"}).`,
+    );
+  }
+  if (approvalDecRes.error) {
+    throw new EligibilityCheckFailedError(
+      `ELIGIBILITY_CHECK_FAILED: Unable to verify approval_decisions history (${approvalDecRes.error.message || "DB error"}).`,
+    );
+  }
+
+  const memberships = membershipRes.data ?? [];
+  const ownedWorkspaces: UserDeletionWorkspaceRef[] = (
+    ownedWsRes.data ?? []
+  ).map((w) => ({
+    workspaceId: w.id,
+    workspaceName: w.name,
+  }));
+
+  const activeOwnerMemberships = memberships.filter(
+    (m) => m.role === "owner" && m.status === "active",
+  );
+
+  const lastOwnerWorkspaces: UserDeletionWorkspaceRef[] = [];
+  for (const m of activeOwnerMemberships) {
+    const [otherOwnersRes, wsRowRes] = await Promise.all([
+      adapter.getOtherActiveOwnerCount(m.workspace_id, userId),
+      adapter.getWorkspaceName(m.workspace_id),
+    ]);
+
+    if (otherOwnersRes.error) {
+      throw new EligibilityCheckFailedError(
+        `ELIGIBILITY_CHECK_FAILED: Unable to verify remaining owners for workspace (${otherOwnersRes.error.message || "DB error"}).`,
+      );
+    }
+    if (wsRowRes.error) {
+      throw new EligibilityCheckFailedError(
+        `ELIGIBILITY_CHECK_FAILED: Unable to verify workspace details (${wsRowRes.error.message || "DB error"}).`,
+      );
+    }
+
+    if ((otherOwnersRes.count ?? 0) === 0) {
+      lastOwnerWorkspaces.push({
+        workspaceId: m.workspace_id,
+        workspaceName: wsRowRes.data?.name ?? m.workspace_id,
+      });
+    }
+  }
+
+  const profile = profileRes.data;
+  const accountStatus: UserDeletionTargetState["accountStatus"] = !profile
+    ? "missing_profile"
+    : profile.account_status === "suspended"
+      ? "suspended"
+      : "active";
+
+  return {
+    exists: true,
+    userId: authUser.id,
+    email: authUser.email ?? "",
+    fullName:
+      profile?.full_name?.trim() ||
+      (typeof authUser.user_metadata?.full_name === "string"
+        ? authUser.user_metadata.full_name.trim()
+        : "") ||
+      authUser.email?.split("@")[0] ||
+      "User",
+    accountStatus,
+    isPlatformAdmin: adminRes.data?.status === "active",
+    ownedWorkspaces,
+    lastOwnerWorkspaces,
+    approvalRequestCount: approvalReqRes.count ?? 0,
+    approvalDecisionCount: approvalDecRes.count ?? 0,
+    memberships,
+  };
+}
+
+export function normalizeEmailForMatch(email: string): string {
+  return email.trim().toLowerCase();
+}
+
+export function evaluateUserDeletionEligibility(
+  input: UserDeletionEligibilityInput,
+): UserDeletionEligibilityResult {
+  const { actorUserId, target, confirmEmail, reason } = input;
+
+  if (actorUserId === target.userId) {
+    return {
+      allowed: false,
+      code: "SELF_DELETE_FORBIDDEN",
+      reason:
+        "Self-deletion is prohibited. Another Super Admin must manage your account.",
+    };
+  }
+
+  if (!target.exists) {
+    return {
+      allowed: false,
+      code: "USER_NOT_FOUND",
+      reason: "Target user account was not found or has already been deleted.",
+    };
+  }
+
+  if (target.isPlatformAdmin) {
+    return {
+      allowed: false,
+      code: "PLATFORM_ADMIN_PROTECTED",
+      reason:
+        "Protected Platform Super Admin accounts cannot be deleted. Revoke platform admin access first.",
+    };
+  }
+
+  if (target.ownedWorkspaces.length > 0) {
+    const names = target.ownedWorkspaces
+      .slice(0, 3)
+      .map((w) => w.workspaceName)
+      .join(", ");
+    return {
+      allowed: false,
+      code: "WORKSPACE_OWNER_BLOCKED",
+      reason: `Cannot delete user because they own ${target.ownedWorkspaces.length} workspace(s) (${names}). Transfer workspace ownership first.`,
+    };
+  }
+
+  if (target.lastOwnerWorkspaces.length > 0) {
+    const names = target.lastOwnerWorkspaces
+      .slice(0, 3)
+      .map((w) => w.workspaceName)
+      .join(", ");
+    return {
+      allowed: false,
+      code: "LAST_OWNER_BLOCKED",
+      reason: `Cannot delete user because they are the last active owner of ${names}. Assign another active owner first.`,
+    };
+  }
+
+  if (target.approvalRequestCount > 0 || target.approvalDecisionCount > 0) {
+    return {
+      allowed: false,
+      code: "APPROVAL_HISTORY_RESTRICTED",
+      reason:
+        "Cannot delete user because they have retained approval requests or decisions in workspace audit history. Suspend the account instead.",
+    };
+  }
+
+  if (
+    normalizeEmailForMatch(confirmEmail) !==
+    normalizeEmailForMatch(target.email)
+  ) {
+    return {
+      allowed: false,
+      code: "EMAIL_MISMATCH",
+      reason:
+        "Confirmation email does not match the target user's login email.",
+    };
+  }
+
+  if (reason.trim().length < 5) {
+    return {
+      allowed: false,
+      code: "INVALID_REASON",
+      reason: "Deletion reason must be at least 5 characters.",
+    };
+  }
+
+  return { allowed: true };
+}
+
+export interface UserDeletionAuditEntry {
+  actorUserId: string;
+  actorName: string;
+  action:
+    | "user_permanent_delete_initiated"
+    | "user_permanent_delete_completed"
+    | "user_permanent_delete_failed";
+  targetUserId: string;
+  targetLabel: string;
+  reason: string;
+  metadata: Record<string, unknown>;
+}
+
+export interface UserDeletionDeps {
+  requireSuperAdmin: () => Promise<
+    | { ok: true; actorUserId: string; actorName: string }
+    | { ok: false; error: string }
+  >;
+  loadTargetUserState: (userId: string) => Promise<UserDeletionTargetState>;
+  recordAudit: (entry: UserDeletionAuditEntry) => Promise<void>;
+  removeWorkspaceMemberships: (userId: string) => Promise<void>;
+  restoreWorkspaceMemberships: (
+    rows: UserDeletionMembershipRow[],
+  ) => Promise<void>;
+  deleteAuthUser: (
+    userId: string,
+  ) => Promise<
+    { ok: true } | { ok: false; error: string; notFound?: boolean }
+  >;
+  verifyAuthUserAbsent?: (userId: string) => Promise<boolean>;
+  cleanupOrphanedProfileIfPresent: (userId: string) => Promise<void>;
+  logDiagnostic?: (message: string, details: Record<string, unknown>) => void;
+}
+
+export interface ExecuteUserDeletionResult {
+  status: "success" | "error";
+  code?: string;
+  message: string;
+  data?: {
+    userId: string;
+    email: string;
+    alreadyDeleted?: boolean;
+    cleanupWarning?: string;
+    auditWarning?: boolean;
+  };
+}
+
+// Single-isolate in-memory lock only; does NOT provide cross-instance distributed locking.
+const inFlightUserDeletions = new Set<string>();
+
+export async function executePermanentUserDeletion(
+  rawInput: unknown,
+  deps: UserDeletionDeps,
+): Promise<ExecuteUserDeletionResult> {
+  const parsed = deletePlatformUserSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return {
+      status: "error",
+      message: parsed.error.issues[0]?.message ?? "Invalid input.",
+    };
+  }
+
+  const auth = await deps.requireSuperAdmin();
+  if (!auth.ok) {
+    return {
+      status: "error",
+      message: auth.error,
+    };
+  }
+
+  const { userId, confirmEmail, reason } = parsed.data;
+
+  if (inFlightUserDeletions.has(userId)) {
+    return {
+      status: "error",
+      message: "A deletion request for this user is already in progress.",
+    };
+  }
+
+  inFlightUserDeletions.add(userId);
+  try {
+    let target: UserDeletionTargetState;
+    try {
+      target = await deps.loadTargetUserState(userId);
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "ELIGIBILITY_CHECK_FAILED: Unable to verify account deletion eligibility.";
+      return {
+        status: "error",
+        code: "ELIGIBILITY_CHECK_FAILED",
+        message: msg,
+      };
+    }
+
+    const eligibility = evaluateUserDeletionEligibility({
+      actorUserId: auth.actorUserId,
+      target,
+      confirmEmail,
+      reason,
+    });
+
+    if (!eligibility.allowed) {
+      return {
+        status: "error",
+        code: eligibility.code,
+        message: eligibility.reason ?? "User deletion is not permitted.",
+      };
+    }
+
+    const targetLabel = target.email || target.fullName || target.userId;
+    const workspaceSummary = target.memberships.map((m) => ({
+      workspaceId: m.workspace_id,
+      role: m.role,
+      status: m.status,
+    }));
+
+    // Record intent in immutable platform audit logs BEFORE destructive action.
+    await deps.recordAudit({
+      actorUserId: auth.actorUserId,
+      actorName: auth.actorName,
+      action: "user_permanent_delete_initiated",
+      targetUserId: target.userId,
+      targetLabel,
+      reason,
+      metadata: {
+        targetEmail: target.email,
+        targetFullName: target.fullName,
+        previousAccountStatus: target.accountStatus,
+        membershipCount: target.memberships.length,
+        memberships: workspaceSummary,
+      },
+    });
+
+    let membershipsRemoved = false;
+    let authDeletionConfirmed = false;
+    let idempotentAlreadyDeleted = false;
+
+    try {
+      if (target.memberships.length > 0) {
+        await deps.removeWorkspaceMemberships(target.userId);
+        membershipsRemoved = true;
+      }
+
+      const deleteRes = await deps.deleteAuthUser(target.userId);
+      if (deleteRes.ok) {
+        authDeletionConfirmed = true;
+      } else {
+        const looksNotFound =
+          Boolean(deleteRes.notFound) ||
+          isAuthUserNotFoundError({ message: deleteRes.error });
+
+        if (looksNotFound && deps.verifyAuthUserAbsent) {
+          const confirmedAbsent = await deps
+            .verifyAuthUserAbsent(target.userId)
+            .catch(() => false);
+          if (confirmedAbsent) {
+            authDeletionConfirmed = true;
+            idempotentAlreadyDeleted = true;
+          }
+        }
+
+        if (!authDeletionConfirmed) {
+          // Auth deletion definitely did not happen (or user still exists): safe to restore memberships.
+          if (membershipsRemoved) {
+            await deps
+              .restoreWorkspaceMemberships(target.memberships)
+              .catch(() => undefined);
+          }
+
+          await deps
+            .recordAudit({
+              actorUserId: auth.actorUserId,
+              actorName: auth.actorName,
+              action: "user_permanent_delete_failed",
+              targetUserId: target.userId,
+              targetLabel,
+              reason,
+              metadata: {
+                targetEmail: target.email,
+                error: deleteRes.error,
+                membershipsRestored: membershipsRemoved,
+              },
+            })
+            .catch(() => undefined);
+
+          return {
+            status: "error",
+            message:
+              deleteRes.error ||
+              "Failed to delete user from authentication service.",
+          };
+        }
+      }
+    } catch (preAuthErr) {
+      // Only pre-Auth failures reach here; restore memberships safely.
+      if (membershipsRemoved) {
+        await deps
+          .restoreWorkspaceMemberships(target.memberships)
+          .catch(() => undefined);
+      }
+
+      const errorMessage =
+        preAuthErr instanceof Error
+          ? preAuthErr.message
+          : "Unexpected error deleting user.";
+
+      await deps
+        .recordAudit({
+          actorUserId: auth.actorUserId,
+          actorName: auth.actorName,
+          action: "user_permanent_delete_failed",
+          targetUserId: target.userId,
+          targetLabel,
+          reason,
+          metadata: {
+            targetEmail: target.email,
+            error: errorMessage,
+            membershipsRestored: membershipsRemoved,
+          },
+        })
+        .catch(() => undefined);
+
+      return {
+        status: "error",
+        message: errorMessage,
+      };
+    }
+
+    // --- Point of no return: Auth account is permanently deleted/absent. ---
+    // Never restore memberships or report Auth deletion failure from here onward.
+    let cleanupWarning: string | undefined;
+    try {
+      await deps.cleanupOrphanedProfileIfPresent(target.userId);
+    } catch (cleanupErr) {
+      cleanupWarning =
+        cleanupErr instanceof Error
+          ? cleanupErr.message
+          : "Profile cleanup encountered a non-fatal error.";
+    }
+
+    let auditWarning = false;
+    try {
+      await deps.recordAudit({
+        actorUserId: auth.actorUserId,
+        actorName: auth.actorName,
+        action: "user_permanent_delete_completed",
+        targetUserId: target.userId,
+        targetLabel,
+        reason,
+        metadata: {
+          targetEmail: target.email,
+          targetFullName: target.fullName,
+          removedMembershipCount: target.memberships.length,
+          idempotentAlreadyDeleted,
+          ...(cleanupWarning ? { profileCleanupWarning: cleanupWarning } : {}),
+        },
+      });
+    } catch (auditErr) {
+      auditWarning = true;
+      const diag = deps.logDiagnostic ?? ((msg, details) => console.error(msg, details));
+      diag("[super-admin/user-deletion] Completion audit failed after Auth deletion", {
+        targetUserId: target.userId,
+        actorUserId: auth.actorUserId,
+        idempotentAlreadyDeleted,
+        error: auditErr instanceof Error ? auditErr.message : "Audit insert error",
+      });
+    }
+
+    const baseMsg = idempotentAlreadyDeleted
+      ? `User ${target.email || target.userId} was already removed from authentication. Remaining workspace memberships were cleaned up and records preserved.`
+      : `Permanently deleted user ${target.email || target.userId}. Workspaces and business records were preserved.`;
+
+    const message = auditWarning
+      ? `${baseMsg} Notice: completion audit logging failed and needs attention.`
+      : baseMsg;
+
+    return {
+      status: "success",
+      message,
+      data: {
+        userId: target.userId,
+        email: target.email,
+        ...(idempotentAlreadyDeleted ? { alreadyDeleted: true } : {}),
+        ...(cleanupWarning ? { cleanupWarning } : {}),
+        ...(auditWarning ? { auditWarning: true } : {}),
+      },
+    };
+  } finally {
+    inFlightUserDeletions.delete(userId);
+  }
+}

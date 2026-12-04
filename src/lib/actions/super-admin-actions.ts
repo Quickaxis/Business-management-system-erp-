@@ -14,6 +14,15 @@ import {
   findWorkspaceMemberByEmail,
   SUPPORT_TOKEN_COOKIE_NAME,
 } from "@/lib/super-admin/super-admin-utils";
+import {
+  executePermanentUserDeletion,
+  isAuthUserNotFoundError,
+  loadUserDeletionTargetState,
+  type SupabaseAuthErrorLike,
+  type UserDeletionAuditEntry,
+  type UserDeletionMembershipRow,
+  type UserDeletionTargetState,
+} from "@/lib/super-admin/user-deletion";
 import { requirePlatformSuperAdminMutation } from "@/lib/auth/super-admin";
 import { getSupabasePublicConfig } from "@/lib/supabase/config";
 import {
@@ -148,6 +157,212 @@ export async function setUserPlatformAccountStatusAction(
       authBanSynced,
     },
   };
+}
+
+export async function deletePlatformUserAction(
+  input: unknown,
+): Promise<ActionResult<{ userId: string; email: string }>> {
+  const publicCfg = getSupabasePublicConfig();
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+
+  if (!publicCfg || !serviceRoleKey) {
+    return {
+      status: "error",
+      message:
+        "Server service-role configuration (SUPABASE_SERVICE_ROLE_KEY) is required to permanently delete user accounts.",
+    };
+  }
+
+  const adminClient = createClient(publicCfg.url, serviceRoleKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+
+  const result = await executePermanentUserDeletion(input, {
+    requireSuperAdmin: async () => {
+      const auth = await requirePlatformSuperAdminMutation("action");
+      if (!auth.ok) {
+        return { ok: false, error: auth.error };
+      }
+      const { data: actorProfile } = await adminClient
+        .from("profiles")
+        .select("full_name")
+        .eq("id", auth.userId)
+        .maybeSingle();
+
+      const actorName =
+        (actorProfile as { full_name?: string } | null)?.full_name?.trim() ||
+        auth.email ||
+        "Super Admin";
+
+      return {
+        ok: true,
+        actorUserId: auth.userId,
+        actorName,
+      };
+    },
+
+    loadTargetUserState: async (
+      userId: string,
+    ): Promise<UserDeletionTargetState> => {
+      return loadUserDeletionTargetState(userId, {
+        getAuthUser: async (id) => {
+          const { data, error } = await adminClient.auth.admin.getUserById(id);
+          return {
+            user: data?.user ?? null,
+            error: (error as SupabaseAuthErrorLike | null) ?? null,
+          };
+        },
+        getProfile: async (id) => {
+          const { data, error } = await adminClient
+            .from("profiles")
+            .select("full_name, account_status")
+            .eq("id", id)
+            .maybeSingle();
+          return {
+            data: data as { full_name?: string; account_status?: string } | null,
+            error,
+          };
+        },
+        getPlatformAdmin: async (id) => {
+          const { data, error } = await adminClient
+            .from("platform_admins")
+            .select("status")
+            .eq("user_id", id)
+            .maybeSingle();
+          return {
+            data: data as { status?: string } | null,
+            error,
+          };
+        },
+        getOwnedWorkspaces: async (id) => {
+          const { data, error } = await adminClient
+            .from("workspaces")
+            .select("id, name")
+            .eq("owner_user_id", id);
+          return {
+            data: data as Array<{ id: string; name: string }> | null,
+            error,
+          };
+        },
+        getWorkspaceMemberships: async (id) => {
+          const { data, error } = await adminClient
+            .from("workspace_members")
+            .select("id, workspace_id, user_id, role, status")
+            .eq("user_id", id);
+          return {
+            data: data as UserDeletionMembershipRow[] | null,
+            error,
+          };
+        },
+        getApprovalRequestCount: async (id) => {
+          const { count, error } = await adminClient
+            .from("approval_requests")
+            .select("id", { count: "exact", head: true })
+            .eq("requester_user_id", id);
+          return { count, error };
+        },
+        getApprovalDecisionCount: async (id) => {
+          const { count, error } = await adminClient
+            .from("approval_decisions")
+            .select("id", { count: "exact", head: true })
+            .eq("actor_user_id", id);
+          return { count, error };
+        },
+        getOtherActiveOwnerCount: async (workspaceId, excludeUserId) => {
+          const { count, error } = await adminClient
+            .from("workspace_members")
+            .select("id", { count: "exact", head: true })
+            .eq("workspace_id", workspaceId)
+            .eq("role", "owner")
+            .eq("status", "active")
+            .neq("user_id", excludeUserId);
+          return { count, error };
+        },
+        getWorkspaceName: async (workspaceId) => {
+          const { data, error } = await adminClient
+            .from("workspaces")
+            .select("name")
+            .eq("id", workspaceId)
+            .maybeSingle();
+          return {
+            data: data as { name?: string } | null,
+            error,
+          };
+        },
+      });
+    },
+
+    recordAudit: async (entry: UserDeletionAuditEntry) => {
+      const { error } = await adminClient.from("platform_audit_logs").insert({
+        actor_user_id: entry.actorUserId,
+        actor_name_snapshot: entry.actorName,
+        action: entry.action,
+        target_type: "user",
+        target_id: entry.targetUserId,
+        target_label: entry.targetLabel,
+        reason: entry.reason,
+        metadata: entry.metadata,
+      });
+      if (error) {
+        throw new Error(`Unable to record audit log: ${error.message}`);
+      }
+    },
+
+    removeWorkspaceMemberships: async (userId: string) => {
+      const { error } = await adminClient
+        .from("workspace_members")
+        .delete()
+        .eq("user_id", userId);
+      if (error) {
+        throw new Error(
+          `Failed to revoke workspace memberships: ${error.message}`,
+        );
+      }
+    },
+
+    restoreWorkspaceMemberships: async (
+      rows: UserDeletionMembershipRow[],
+    ) => {
+      if (rows.length === 0) return;
+      const payload = rows.map((r) => ({
+        workspace_id: r.workspace_id,
+        user_id: r.user_id,
+        role: r.role,
+        status: r.status,
+      }));
+      await adminClient.from("workspace_members").insert(payload);
+    },
+
+    deleteAuthUser: async (userId: string) => {
+      const { error } = await adminClient.auth.admin.deleteUser(userId);
+      if (error) {
+        return {
+          ok: false,
+          error: error.message,
+          notFound: isAuthUserNotFoundError(
+            error as SupabaseAuthErrorLike,
+          ),
+        };
+      }
+      return { ok: true };
+    },
+
+    verifyAuthUserAbsent: async (userId: string) => {
+      const { data, error } = await adminClient.auth.admin.getUserById(userId);
+      if (data?.user) return false;
+      return isAuthUserNotFoundError(error as SupabaseAuthErrorLike | null);
+    },
+
+    cleanupOrphanedProfileIfPresent: async (userId: string) => {
+      await adminClient.from("profiles").delete().eq("id", userId);
+    },
+  });
+
+  if (result.status === "success") {
+    revalidatePath("/super-admin");
+  }
+
+  return result;
 }
 
 export async function grantPlatformAdminAction(

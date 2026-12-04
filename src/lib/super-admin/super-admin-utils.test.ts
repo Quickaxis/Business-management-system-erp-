@@ -942,7 +942,11 @@ describe("P2 Server-Side Pagination, Storage Usage, Workspace Members & Error Bo
       "utf8",
     );
     assert.match(actionsSrc, /platform_list_workspace_members/);
-    assert.doesNotMatch(actionsSrc, /deleteUser\(/);
+    const removeMemberFnMatch = actionsSrc.match(
+      /export async function removeWorkspaceMemberAction[\s\S]*?(?=\nexport async function |\n*$)/,
+    );
+    assert.ok(removeMemberFnMatch, "removeWorkspaceMemberAction must exist");
+    assert.doesNotMatch(removeMemberFnMatch[0], /deleteUser\(/);
   });
 
   it("enforces final Option C security hardening across locking, post-lock revalidation, invitation delivery, exit reporting, and 29-table classification", () => {

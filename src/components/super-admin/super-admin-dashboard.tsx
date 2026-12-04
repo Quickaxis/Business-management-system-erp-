@@ -22,6 +22,7 @@ import {
   Server,
   ShieldAlert,
   ShieldCheck,
+  Trash2,
   UserCheck,
   UserPlus,
   UserX,
@@ -48,6 +49,7 @@ import { Input } from "@/components/ui/input";
 import {
   createPlatformUserAction,
   createPlatformWorkspaceAction,
+  deletePlatformUserAction,
   enterPlatformSupportWorkspaceAction,
   listWorkspaceInvitationDeliveriesAction,
   resendWorkspaceInvitationInSupportAction,
@@ -249,6 +251,17 @@ export function SuperAdminDashboard({
   const [userReason, setUserReason] = React.useState("");
   const [userConfirmed, setUserConfirmed] = React.useState(false);
   const [userBusy, setUserBusy] = React.useState(false);
+
+  // Permanent delete user dialog
+  const [deleteUserTarget, setDeleteUserTarget] =
+    React.useState<PlatformUserDirectoryItem | null>(null);
+  const [deleteUserReason, setDeleteUserReason] = React.useState("");
+  const [deleteUserConfirmEmail, setDeleteUserConfirmEmail] =
+    React.useState("");
+  const [deleteUserBusy, setDeleteUserBusy] = React.useState(false);
+  const [deleteUserError, setDeleteUserError] = React.useState<string | null>(
+    null,
+  );
 
   // Revoke super admin dialog (UI promotion intentionally removed)
   const [revokeTarget, setRevokeTarget] =
@@ -699,6 +712,66 @@ export function SuperAdminDashboard({
     setBanner({
       type: "success",
       text: res.message ?? "User status updated.",
+    });
+    void fetchUsersPage(userPageData.page, userSearch, userFilter);
+    void fetchAuditPage(1, auditSearch, auditTargetFilter);
+    router.refresh();
+  }
+
+  async function handleDeleteUserSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!deleteUserTarget || deleteUserBusy) return;
+
+    const trimmedReason = deleteUserReason.trim();
+    const trimmedEmail = deleteUserConfirmEmail.trim();
+    if (trimmedReason.length < 5) {
+      setDeleteUserError("Deletion reason must be at least 5 characters.");
+      return;
+    }
+    if (
+      trimmedEmail.toLowerCase() !==
+      deleteUserTarget.email.trim().toLowerCase()
+    ) {
+      setDeleteUserError(
+        "Confirmation email does not match the user's login email.",
+      );
+      return;
+    }
+
+    setDeleteUserBusy(true);
+    setDeleteUserError(null);
+    setBanner(null);
+
+    const targetId = deleteUserTarget.userId;
+    const res = await deletePlatformUserAction({
+      userId: targetId,
+      confirmEmail: trimmedEmail,
+      reason: trimmedReason,
+    });
+
+    setDeleteUserBusy(false);
+    if (res.status === "error") {
+      const msg = res.message ?? "Unable to delete user account.";
+      setDeleteUserError(msg);
+      setBanner({
+        type: "error",
+        text: msg,
+      });
+      return;
+    }
+
+    setDeleteUserTarget(null);
+    setDeleteUserReason("");
+    setDeleteUserConfirmEmail("");
+    setDeleteUserError(null);
+    setUserPageData((prev) => ({
+      ...prev,
+      items: prev.items.filter((item) => item.userId !== targetId),
+      totalCount: Math.max(0, prev.totalCount - 1),
+    }));
+    setBanner({
+      type: "success",
+      text: res.message ?? "User account permanently deleted.",
     });
     void fetchUsersPage(userPageData.page, userSearch, userFilter);
     void fetchAuditPage(1, auditSearch, auditTargetFilter);
@@ -1753,43 +1826,62 @@ export function SuperAdminDashboard({
                           )}
                         </div>
 
-                        <div className="shrink-0">
+                        <div className="flex shrink-0 flex-wrap items-center gap-2">
                           {isSelf ? (
                             <span className="text-[11px] text-slate-500">
                               Self-action protected
                             </span>
                           ) : u.isPlatformAdmin ? (
                             <span className="text-[11px] text-violet-700/80">
-                              Revoke admin before suspending
+                              Revoke admin before suspending or deleting
                             </span>
                           ) : (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              onClick={() => {
-                                setUserActionTarget(u);
-                                setUserReason("");
-                                setUserConfirmed(false);
-                              }}
-                              className={
-                                u.accountStatus === "suspended"
-                                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20"
-                                  : "border-rose-500/40 bg-rose-500/10 text-rose-700 hover:bg-rose-500/20"
-                              }
-                            >
-                              {u.accountStatus === "suspended" ? (
-                                <>
-                                  <UserCheck className="h-3.5 w-3.5" />
-                                  Reactivate User
-                                </>
-                              ) : (
-                                <>
-                                  <UserX className="h-3.5 w-3.5" />
-                                  Suspend User
-                                </>
+                            <>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() => {
+                                  setUserActionTarget(u);
+                                  setUserReason("");
+                                  setUserConfirmed(false);
+                                }}
+                                className={
+                                  u.accountStatus === "suspended"
+                                    ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20"
+                                    : "border-rose-500/40 bg-rose-500/10 text-rose-700 hover:bg-rose-500/20"
+                                }
+                              >
+                                {u.accountStatus === "suspended" ? (
+                                  <>
+                                    <UserCheck className="h-3.5 w-3.5" />
+                                    Reactivate User
+                                  </>
+                                ) : (
+                                  <>
+                                    <UserX className="h-3.5 w-3.5" />
+                                    Suspend User
+                                  </>
+                                )}
+                              </Button>
+                              {Boolean(currentAdminId) && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => {
+                                    setDeleteUserTarget(u);
+                                    setDeleteUserReason("");
+                                    setDeleteUserConfirmEmail("");
+                                    setDeleteUserError(null);
+                                  }}
+                                  className="border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100 hover:text-rose-800"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                  Delete User
+                                </Button>
                               )}
-                            </Button>
+                            </>
                           )}
                         </div>
                       </div>
@@ -2711,6 +2803,172 @@ export function SuperAdminDashboard({
               </Button>
             </div>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Permanent Delete User Confirmation Dialog */}
+      <Dialog
+        open={Boolean(deleteUserTarget)}
+        onOpenChange={(o) => {
+          if (!o && !deleteUserBusy) {
+            setDeleteUserTarget(null);
+            setDeleteUserReason("");
+            setDeleteUserConfirmEmail("");
+            setDeleteUserError(null);
+          }
+        }}
+      >
+        <DialogContent className="max-w-lg border-rose-200 bg-white text-slate-900 shadow-xs">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-rose-700">
+              <AlertTriangle className="h-5 w-5 shrink-0" />
+              Permanently Delete User Account
+            </DialogTitle>
+            <DialogDescription className="text-slate-600">
+              This action permanently deletes the user&apos;s authentication
+              account and revokes all workspace access. It cannot be undone.
+            </DialogDescription>
+          </DialogHeader>
+          {deleteUserTarget && (
+            <form onSubmit={handleDeleteUserSubmit} className="space-y-4">
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="font-semibold text-slate-900 text-sm">
+                      {deleteUserTarget.fullName}
+                    </div>
+                    <div className="text-slate-600">
+                      {deleteUserTarget.email}
+                    </div>
+                  </div>
+                  <Badge
+                    variant="outline"
+                    className={
+                      deleteUserTarget.accountStatus === "suspended"
+                        ? "border-rose-200 bg-rose-50 text-rose-700"
+                        : deleteUserTarget.accountStatus === "missing_profile"
+                          ? "border-amber-200 bg-amber-50 text-amber-700"
+                          : "border-emerald-200 bg-emerald-50 text-emerald-700"
+                    }
+                  >
+                    {deleteUserTarget.accountStatus.replace("_", " ")}
+                  </Badge>
+                </div>
+                <div className="border-t border-slate-200 pt-2">
+                  <div className="font-medium text-slate-700 mb-1">
+                    Associated Workspaces &amp; Roles
+                  </div>
+                  {deleteUserTarget.memberships.length === 0 ? (
+                    <div className="text-slate-500">
+                      No workspace memberships
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5">
+                      {deleteUserTarget.memberships.map((m) => (
+                        <Badge
+                          key={`${deleteUserTarget.userId}-${m.workspaceId}`}
+                          variant="outline"
+                          className="border-slate-200 bg-white text-slate-700 text-[11px]"
+                        >
+                          {m.workspaceName} · {m.role} ({m.memberStatus})
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800 space-y-1">
+                <div className="font-semibold">
+                  Permanent deletion warning
+                </div>
+                <p>
+                  Workspaces, other members, leads, transactions, documents,
+                  activities, and platform audit logs will be preserved. If this
+                  user owns a workspace or has retained approval history,
+                  deletion will be blocked safely.
+                </p>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="delete-user-reason"
+                  className="mb-1 block text-xs font-medium text-slate-700"
+                >
+                  Required Deletion Reason
+                </label>
+                <Input
+                  id="delete-user-reason"
+                  required
+                  minLength={5}
+                  value={deleteUserReason}
+                  onChange={(e) => setDeleteUserReason(e.target.value)}
+                  placeholder="Offboarding completed, duplicate test user, or user erasure request..."
+                  className="border-slate-200 bg-white text-slate-900"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="delete-user-confirm-email"
+                  className="mb-1 block text-xs font-medium text-slate-700"
+                >
+                  Type{" "}
+                  <span className="font-semibold text-slate-900">
+                    {deleteUserTarget.email}
+                  </span>{" "}
+                  to confirm
+                </label>
+                <Input
+                  id="delete-user-confirm-email"
+                  required
+                  type="email"
+                  value={deleteUserConfirmEmail}
+                  onChange={(e) => setDeleteUserConfirmEmail(e.target.value)}
+                  placeholder={deleteUserTarget.email}
+                  className="border-slate-200 bg-white text-slate-900"
+                />
+              </div>
+
+              {deleteUserError && (
+                <div className="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                  {deleteUserError}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={deleteUserBusy}
+                  onClick={() => {
+                    setDeleteUserTarget(null);
+                    setDeleteUserReason("");
+                    setDeleteUserConfirmEmail("");
+                    setDeleteUserError(null);
+                  }}
+                  className="border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  disabled={
+                    deleteUserBusy ||
+                    deleteUserReason.trim().length < 5 ||
+                    deleteUserConfirmEmail.trim().toLowerCase() !==
+                      deleteUserTarget.email.trim().toLowerCase()
+                  }
+                  className="bg-rose-600 text-white hover:bg-rose-700"
+                >
+                  {deleteUserBusy && (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  )}
+                  Delete Account
+                </Button>
+              </div>
+            </form>
+          )}
         </DialogContent>
       </Dialog>
 

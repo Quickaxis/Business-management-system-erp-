@@ -1,0 +1,694 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  evaluateUserDeletionEligibility,
+  executePermanentUserDeletion,
+  loadUserDeletionTargetState,
+  type TargetStateQueryAdapter,
+  type UserDeletionAuditEntry,
+  type UserDeletionDeps,
+  type UserDeletionMembershipRow,
+  type UserDeletionTargetState,
+} from "./user-deletion.ts";
+
+const ACTOR_ID = "11111111-1111-4111-8111-111111111111";
+const TARGET_ID = "22222222-2222-4222-8222-222222222222";
+const WORKSPACE_ID = "33333333-3333-4333-8333-333333333333";
+
+function makeTargetState(
+  overrides: Partial<UserDeletionTargetState> = {},
+): UserDeletionTargetState {
+  return {
+    exists: true,
+    userId: TARGET_ID,
+    email: "member@example.com",
+    fullName: "Test Member",
+    accountStatus: "active",
+    isPlatformAdmin: false,
+    ownedWorkspaces: [],
+    lastOwnerWorkspaces: [],
+    approvalRequestCount: 0,
+    approvalDecisionCount: 0,
+    memberships: [
+      {
+        id: "mem-1",
+        workspace_id: WORKSPACE_ID,
+        user_id: TARGET_ID,
+        role: "member",
+        status: "active",
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function makeQueryAdapter(
+  overrides: Partial<TargetStateQueryAdapter> = {},
+): TargetStateQueryAdapter {
+  return {
+    getAuthUser: async (id) => ({
+      user: {
+        id,
+        email: "member@example.com",
+        user_metadata: { full_name: "Test Member" },
+      },
+      error: null,
+    }),
+    getProfile: async () => ({
+      data: { full_name: "Test Member", account_status: "active" },
+      error: null,
+    }),
+    getPlatformAdmin: async () => ({
+      data: null,
+      error: null,
+    }),
+    getOwnedWorkspaces: async () => ({
+      data: [],
+      error: null,
+    }),
+    getWorkspaceMemberships: async () => ({
+      data: [
+        {
+          id: "mem-1",
+          workspace_id: WORKSPACE_ID,
+          user_id: TARGET_ID,
+          role: "owner",
+          status: "active",
+        },
+      ],
+      error: null,
+    }),
+    getApprovalRequestCount: async () => ({
+      count: 0,
+      error: null,
+    }),
+    getApprovalDecisionCount: async () => ({
+      count: 0,
+      error: null,
+    }),
+    getOtherActiveOwnerCount: async () => ({
+      count: 1,
+      error: null,
+    }),
+    getWorkspaceName: async () => ({
+      data: { name: "Acme ERP" },
+      error: null,
+    }),
+    ...overrides,
+  };
+}
+
+function makeHarness(
+  targetOverrides: Partial<UserDeletionTargetState> = {},
+  depOverrides: Partial<UserDeletionDeps> = {},
+) {
+  const calls: string[] = [];
+  const audits: UserDeletionAuditEntry[] = [];
+  const diagnostics: Array<{ message: string; details: Record<string, unknown> }> = [];
+  let membershipsRestored: UserDeletionMembershipRow[] = [];
+
+  const targetState = makeTargetState(targetOverrides);
+
+  const deps: UserDeletionDeps = {
+    requireSuperAdmin: async () => ({
+      ok: true,
+      actorUserId: ACTOR_ID,
+      actorName: "Root Admin",
+    }),
+    loadTargetUserState: async () => targetState,
+    recordAudit: async (entry) => {
+      calls.push(`audit:${entry.action}`);
+      audits.push(entry);
+    },
+    removeWorkspaceMemberships: async () => {
+      calls.push("removeMemberships");
+    },
+    restoreWorkspaceMemberships: async (rows) => {
+      calls.push("restoreMemberships");
+      membershipsRestored = rows;
+    },
+    deleteAuthUser: async () => {
+      calls.push("deleteAuthUser");
+      return { ok: true };
+    },
+    verifyAuthUserAbsent: async () => false,
+    cleanupOrphanedProfileIfPresent: async () => {
+      calls.push("cleanupProfile");
+    },
+    logDiagnostic: (message, details) => {
+      diagnostics.push({ message, details });
+    },
+    ...depOverrides,
+  };
+
+  return {
+    deps,
+    calls,
+    audits,
+    diagnostics,
+    getMembershipsRestored: () => membershipsRestored,
+  };
+}
+
+test("1. blocks unauthorized / non-super-admin caller", async () => {
+  const { deps, calls } = makeHarness(
+    {},
+    {
+      requireSuperAdmin: async () => ({
+        ok: false,
+        error: "Platform Super Admin privileges required.",
+      }),
+    },
+  );
+
+  const res = await executePermanentUserDeletion(
+    {
+      userId: TARGET_ID,
+      confirmEmail: "member@example.com",
+      reason: "User requested permanent erasure",
+    },
+    deps,
+  );
+
+  assert.equal(res.status, "error");
+  assert.match(res.message, /Super Admin/i);
+  assert.deepEqual(calls, []);
+});
+
+test("2. blocks self-deletion", async () => {
+  const { deps, calls } = makeHarness({ userId: ACTOR_ID });
+
+  const res = await executePermanentUserDeletion(
+    {
+      userId: ACTOR_ID,
+      confirmEmail: "member@example.com",
+      reason: "Attempt self delete",
+    },
+    deps,
+  );
+
+  assert.equal(res.status, "error");
+  assert.match(res.message, /Self-deletion/i);
+  assert.deepEqual(calls, []);
+});
+
+test("3. blocks deletion of protected Platform Super Admin", async () => {
+  const { deps, calls } = makeHarness({ isPlatformAdmin: true });
+
+  const res = await executePermanentUserDeletion(
+    {
+      userId: TARGET_ID,
+      confirmEmail: "member@example.com",
+      reason: "Offboarding admin",
+    },
+    deps,
+  );
+
+  assert.equal(res.status, "error");
+  assert.match(res.message, /Super Admin/i);
+  assert.deepEqual(calls, []);
+});
+
+test("4. blocks deletion when user owns a workspace (workspaces.owner_user_id)", async () => {
+  const { deps, calls } = makeHarness({
+    ownedWorkspaces: [{ workspaceId: WORKSPACE_ID, workspaceName: "Acme ERP" }],
+  });
+
+  const res = await executePermanentUserDeletion(
+    {
+      userId: TARGET_ID,
+      confirmEmail: "member@example.com",
+      reason: "Offboarding owner",
+    },
+    deps,
+  );
+
+  assert.equal(res.status, "error");
+  assert.match(res.message, /Transfer workspace ownership first/i);
+  assert.deepEqual(calls, []);
+});
+
+test("5. blocks deletion when user is the last active owner in workspace_members", async () => {
+  const { deps, calls } = makeHarness({
+    lastOwnerWorkspaces: [
+      { workspaceId: WORKSPACE_ID, workspaceName: "Acme ERP" },
+    ],
+  });
+
+  const res = await executePermanentUserDeletion(
+    {
+      userId: TARGET_ID,
+      confirmEmail: "member@example.com",
+      reason: "Offboarding last owner",
+    },
+    deps,
+  );
+
+  assert.equal(res.status, "error");
+  assert.match(res.message, /last active owner/i);
+  assert.deepEqual(calls, []);
+});
+
+test("6. blocks deletion when user has retained approval_requests or approval_decisions", async () => {
+  const { deps, calls } = makeHarness({
+    approvalRequestCount: 2,
+    approvalDecisionCount: 1,
+  });
+
+  const res = await executePermanentUserDeletion(
+    {
+      userId: TARGET_ID,
+      confirmEmail: "member@example.com",
+      reason: "Offboarding approver",
+    },
+    deps,
+  );
+
+  assert.equal(res.status, "error");
+  assert.match(res.message, /approval requests or decisions/i);
+  assert.deepEqual(calls, []);
+});
+
+test("7. rejects mismatched confirmation email", async () => {
+  const { deps, calls } = makeHarness();
+
+  const res = await executePermanentUserDeletion(
+    {
+      userId: TARGET_ID,
+      confirmEmail: "wrong@example.com",
+      reason: "Valid deletion reason",
+    },
+    deps,
+  );
+
+  assert.equal(res.status, "error");
+  assert.match(res.message, /Confirmation email does not match/i);
+  assert.deepEqual(calls, []);
+});
+
+test("8. rejects missing or short deletion reason", async () => {
+  const { deps, calls } = makeHarness();
+
+  const res = await executePermanentUserDeletion(
+    {
+      userId: TARGET_ID,
+      confirmEmail: "member@example.com",
+      reason: "no",
+    },
+    deps,
+  );
+
+  assert.equal(res.status, "error");
+  assert.match(res.message, /at least 5 characters/i);
+  assert.deepEqual(calls, []);
+});
+
+test("9. handles missing or already-deleted user cleanly", async () => {
+  const { deps, calls } = makeHarness({ exists: false });
+
+  const res = await executePermanentUserDeletion(
+    {
+      userId: TARGET_ID,
+      confirmEmail: "member@example.com",
+      reason: "Duplicate deletion click",
+    },
+    deps,
+  );
+
+  assert.equal(res.status, "error");
+  assert.match(res.message, /not found or has already been deleted/i);
+  assert.deepEqual(calls, []);
+});
+
+test("10. permanently deletes eligible user, records pre/post audit logs, and cleans up memberships", async () => {
+  const { deps, calls, audits } = makeHarness();
+
+  const res = await executePermanentUserDeletion(
+    {
+      userId: TARGET_ID,
+      confirmEmail: "member@example.com",
+      reason: "User offboarded and requested erasure",
+    },
+    deps,
+  );
+
+  assert.equal(res.status, "success");
+  assert.equal(res.data?.userId, TARGET_ID);
+  assert.equal(res.data?.email, "member@example.com");
+  assert.deepEqual(calls, [
+    "audit:user_permanent_delete_initiated",
+    "removeMemberships",
+    "deleteAuthUser",
+    "cleanupProfile",
+    "audit:user_permanent_delete_completed",
+  ]);
+  assert.equal(audits[0].reason, "User offboarded and requested erasure");
+  assert.equal(audits[1].metadata.removedMembershipCount, 1);
+});
+
+test("11. restores memberships and records failure audit when Auth delete fails (pre-Auth failure)", async () => {
+  const { deps, calls, audits, getMembershipsRestored } = makeHarness(
+    {},
+    {
+      deleteAuthUser: async () => {
+        calls.push("deleteAuthUser:fail");
+        return { ok: false, error: "Supabase Auth unavailable" };
+      },
+    },
+  );
+
+  const res = await executePermanentUserDeletion(
+    {
+      userId: TARGET_ID,
+      confirmEmail: "member@example.com",
+      reason: "Offboarding user",
+    },
+    deps,
+  );
+
+  assert.equal(res.status, "error");
+  assert.match(res.message, /Supabase Auth unavailable/);
+  assert.deepEqual(calls, [
+    "audit:user_permanent_delete_initiated",
+    "removeMemberships",
+    "deleteAuthUser:fail",
+    "restoreMemberships",
+    "audit:user_permanent_delete_failed",
+  ]);
+  assert.equal(getMembershipsRestored().length, 1);
+  assert.equal(audits[1].metadata.membershipsRestored, true);
+});
+
+test("12. prevents concurrent duplicate deletion requests for the same user", async () => {
+  let releaseFirst!: () => void;
+  const firstHold = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+
+  const { deps } = makeHarness(
+    {},
+    {
+      loadTargetUserState: async () => {
+        await firstHold;
+        return makeTargetState();
+      },
+    },
+  );
+
+  const p1 = executePermanentUserDeletion(
+    {
+      userId: TARGET_ID,
+      confirmEmail: "member@example.com",
+      reason: "First delete request",
+    },
+    deps,
+  );
+
+  await Promise.resolve();
+
+  const res2 = await executePermanentUserDeletion(
+    {
+      userId: TARGET_ID,
+      confirmEmail: "member@example.com",
+      reason: "Duplicate concurrent request",
+    },
+    deps,
+  );
+
+  assert.equal(res2.status, "error");
+  assert.match(res2.message, /already in progress/i);
+
+  releaseFirst();
+  const res1 = await p1;
+  assert.equal(res1.status, "success");
+});
+
+test("13. matches confirmation email case-insensitively with whitespace trimmed", () => {
+  const result = evaluateUserDeletionEligibility({
+    actorUserId: ACTOR_ID,
+    target: makeTargetState({ email: "User.Name@Example.COM" }),
+    confirmEmail: "  user.name@example.com ",
+    reason: "Confirmed offboarding",
+  });
+
+  assert.equal(result.allowed, true);
+});
+
+const failingQueryCases: Array<{
+  name: string;
+  override: Partial<TargetStateQueryAdapter>;
+}> = [
+  {
+    name: "getAuthUser (non-404 error)",
+    override: {
+      getAuthUser: async () => ({
+        user: null,
+        error: { message: "Auth gateway timeout", status: 504 },
+      }),
+    },
+  },
+  {
+    name: "getProfile",
+    override: {
+      getProfile: async () => ({
+        data: null,
+        error: { message: "profiles read failed" },
+      }),
+    },
+  },
+  {
+    name: "getPlatformAdmin",
+    override: {
+      getPlatformAdmin: async () => ({
+        data: null,
+        error: { message: "platform_admins read failed" },
+      }),
+    },
+  },
+  {
+    name: "getOwnedWorkspaces",
+    override: {
+      getOwnedWorkspaces: async () => ({
+        data: null,
+        error: { message: "workspaces read failed" },
+      }),
+    },
+  },
+  {
+    name: "getWorkspaceMemberships",
+    override: {
+      getWorkspaceMemberships: async () => ({
+        data: null,
+        error: { message: "workspace_members read failed" },
+      }),
+    },
+  },
+  {
+    name: "getApprovalRequestCount",
+    override: {
+      getApprovalRequestCount: async () => ({
+        count: null,
+        error: { message: "approval_requests count failed" },
+      }),
+    },
+  },
+  {
+    name: "getApprovalDecisionCount",
+    override: {
+      getApprovalDecisionCount: async () => ({
+        count: null,
+        error: { message: "approval_decisions count failed" },
+      }),
+    },
+  },
+  {
+    name: "getOtherActiveOwnerCount",
+    override: {
+      getOtherActiveOwnerCount: async () => ({
+        count: null,
+        error: { message: "owner count query failed" },
+      }),
+    },
+  },
+  {
+    name: "getWorkspaceName",
+    override: {
+      getWorkspaceName: async () => ({
+        data: null,
+        error: { message: "workspace name query failed" },
+      }),
+    },
+  },
+];
+
+for (const tc of failingQueryCases) {
+  test(`14. fail-closed ELIGIBILITY_CHECK_FAILED when ${tc.name} errors`, async () => {
+    const adapter = makeQueryAdapter(tc.override);
+    const { deps, calls } = makeHarness(
+      {},
+      {
+        loadTargetUserState: (id) => loadUserDeletionTargetState(id, adapter),
+      },
+    );
+
+    const res = await executePermanentUserDeletion(
+      {
+        userId: TARGET_ID,
+        confirmEmail: "member@example.com",
+        reason: "Offboarding user",
+      },
+      deps,
+    );
+
+    assert.equal(res.status, "error");
+    assert.equal(res.code, "ELIGIBILITY_CHECK_FAILED");
+    assert.match(res.message, /ELIGIBILITY_CHECK_FAILED/);
+    assert.deepEqual(calls, []);
+  });
+}
+
+test("15. profile cleanup error after successful Auth deletion is non-fatal and never restores memberships", async () => {
+  const { deps, calls, audits } = makeHarness(
+    {},
+    {
+      cleanupOrphanedProfileIfPresent: async () => {
+        calls.push("cleanupProfile:throw");
+        throw new Error("profiles row locked");
+      },
+    },
+  );
+
+  const res = await executePermanentUserDeletion(
+    {
+      userId: TARGET_ID,
+      confirmEmail: "member@example.com",
+      reason: "Offboarding user",
+    },
+    deps,
+  );
+
+  assert.equal(res.status, "success");
+  assert.equal(res.data?.cleanupWarning, "profiles row locked");
+  assert.deepEqual(calls, [
+    "audit:user_permanent_delete_initiated",
+    "removeMemberships",
+    "deleteAuthUser",
+    "cleanupProfile:throw",
+    "audit:user_permanent_delete_completed",
+  ]);
+  assert.equal(
+    audits[1].metadata.profileCleanupWarning,
+    "profiles row locked",
+  );
+});
+
+test("16. completion audit failure after successful Auth deletion never restores memberships or reports Auth failure", async () => {
+  const { deps, calls, diagnostics } = makeHarness(
+    {},
+    {
+      recordAudit: async (entry) => {
+        if (entry.action === "user_permanent_delete_completed") {
+          calls.push("audit:completed:throw");
+          throw new Error("audit_logs write timeout");
+        }
+        calls.push(`audit:${entry.action}`);
+      },
+    },
+  );
+
+  const res = await executePermanentUserDeletion(
+    {
+      userId: TARGET_ID,
+      confirmEmail: "member@example.com",
+      reason: "Offboarding user",
+    },
+    deps,
+  );
+
+  assert.equal(res.status, "success");
+  assert.equal(res.data?.auditWarning, true);
+  assert.match(res.message, /completion audit logging failed/i);
+  assert.deepEqual(calls, [
+    "audit:user_permanent_delete_initiated",
+    "removeMemberships",
+    "deleteAuthUser",
+    "cleanupProfile",
+    "audit:completed:throw",
+  ]);
+  assert.equal(diagnostics.length, 1);
+  assert.equal(diagnostics[0].details.targetUserId, TARGET_ID);
+  assert.equal("targetEmail" in diagnostics[0].details, false);
+});
+
+test("17. idempotent terminal handling when Auth returns user_not_found and absence is verified", async () => {
+  const { deps, calls, audits } = makeHarness(
+    {},
+    {
+      deleteAuthUser: async () => {
+        calls.push("deleteAuthUser:notFound");
+        return { ok: false, error: "User not found", notFound: true };
+      },
+      verifyAuthUserAbsent: async () => {
+        calls.push("verifyAuthUserAbsent:true");
+        return true;
+      },
+    },
+  );
+
+  const res = await executePermanentUserDeletion(
+    {
+      userId: TARGET_ID,
+      confirmEmail: "member@example.com",
+      reason: "Concurrent deletion cleanup",
+    },
+    deps,
+  );
+
+  assert.equal(res.status, "success");
+  assert.equal(res.data?.alreadyDeleted, true);
+  assert.deepEqual(calls, [
+    "audit:user_permanent_delete_initiated",
+    "removeMemberships",
+    "deleteAuthUser:notFound",
+    "verifyAuthUserAbsent:true",
+    "cleanupProfile",
+    "audit:user_permanent_delete_completed",
+  ]);
+  assert.equal(audits[1].metadata.idempotentAlreadyDeleted, true);
+});
+
+test("18. restores memberships if Auth reports not-found but verification shows user still exists", async () => {
+  const { deps, calls, getMembershipsRestored } = makeHarness(
+    {},
+    {
+      deleteAuthUser: async () => {
+        calls.push("deleteAuthUser:notFound");
+        return { ok: false, error: "User not found", notFound: true };
+      },
+      verifyAuthUserAbsent: async () => {
+        calls.push("verifyAuthUserAbsent:false");
+        return false;
+      },
+    },
+  );
+
+  const res = await executePermanentUserDeletion(
+    {
+      userId: TARGET_ID,
+      confirmEmail: "member@example.com",
+      reason: "Offboarding user",
+    },
+    deps,
+  );
+
+  assert.equal(res.status, "error");
+  assert.equal(getMembershipsRestored().length, 1);
+  assert.deepEqual(calls, [
+    "audit:user_permanent_delete_initiated",
+    "removeMemberships",
+    "deleteAuthUser:notFound",
+    "verifyAuthUserAbsent:false",
+    "restoreMemberships",
+    "audit:user_permanent_delete_failed",
+  ]);
+});

@@ -331,6 +331,9 @@ export const PLATFORM_AUDIT_ACTION_LABELS: Record<string, string> = {
   "workspace.reactivated": "Reactivated Workspace",
   "user.suspended": "Suspended User Account",
   "user.reactivated": "Reactivated User Account",
+  user_permanent_delete_initiated: "Initiated Permanent User Deletion",
+  user_permanent_delete_completed: "Permanently Deleted User Account",
+  user_permanent_delete_failed: "Failed Permanent User Deletion",
 };
 
 /**
