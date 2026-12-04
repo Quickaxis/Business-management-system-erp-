@@ -22,6 +22,7 @@ import {
   type UserDeletionAuditEntry,
   type UserDeletionMembershipRow,
   type UserDeletionTargetState,
+  type WorkspaceTransferSnapshot,
 } from "@/lib/super-admin/user-deletion";
 import { requirePlatformSuperAdminMutation } from "@/lib/auth/super-admin";
 import { getSupabasePublicConfig } from "@/lib/supabase/config";
@@ -305,6 +306,154 @@ export async function deletePlatformUserAction(
       });
       if (error) {
         throw new Error(`Unable to record audit log: ${error.message}`);
+      }
+    },
+
+    transferWorkspaceOwnership: async ({
+      workspaceId,
+      workspaceName,
+      fromUserId,
+      toUserId,
+    }): Promise<WorkspaceTransferSnapshot> => {
+      const [{ data: wsRow, error: wsErr }, { data: actorMem, error: memErr }] =
+        await Promise.all([
+          adminClient
+            .from("workspaces")
+            .select("owner_user_id")
+            .eq("id", workspaceId)
+            .maybeSingle(),
+          adminClient
+            .from("workspace_members")
+            .select("role, status")
+            .eq("workspace_id", workspaceId)
+            .eq("user_id", toUserId)
+            .maybeSingle(),
+        ]);
+
+      if (wsErr || !wsRow) {
+        throw new Error(
+          `Failed to load workspace ${workspaceName} for ownership transfer: ${wsErr?.message || "Workspace not found"}`,
+        );
+      }
+      if (memErr) {
+        throw new Error(
+          `Failed to check Super Admin membership in ${workspaceName}: ${memErr.message}`,
+        );
+      }
+
+      const previousOwnerUserId =
+        (wsRow as { owner_user_id?: string }).owner_user_id === fromUserId
+          ? fromUserId
+          : null;
+      const actorMemRow = actorMem as { role: string; status: string } | null;
+
+      if (actorMemRow) {
+        const { error: updateMemErr } = await adminClient
+          .from("workspace_members")
+          .update({ role: "owner", status: "active" })
+          .eq("workspace_id", workspaceId)
+          .eq("user_id", toUserId);
+        if (updateMemErr) {
+          throw new Error(
+            `Failed to grant owner membership in ${workspaceName}: ${updateMemErr.message}`,
+          );
+        }
+      } else {
+        const { error: insertMemErr } = await adminClient
+          .from("workspace_members")
+          .insert({
+            workspace_id: workspaceId,
+            user_id: toUserId,
+            role: "owner",
+            status: "active",
+          });
+        if (insertMemErr) {
+          throw new Error(
+            `Failed to add Super Admin as owner of ${workspaceName}: ${insertMemErr.message}`,
+          );
+        }
+      }
+
+      if (previousOwnerUserId) {
+        const { error: updateWsErr } = await adminClient
+          .from("workspaces")
+          .update({ owner_user_id: toUserId })
+          .eq("id", workspaceId);
+        if (updateWsErr) {
+          throw new Error(
+            `Failed to transfer ownership of ${workspaceName}: ${updateWsErr.message}`,
+          );
+        }
+      }
+
+      return {
+        workspaceId,
+        workspaceName,
+        previousOwnerUserId,
+        previousActorMembership: actorMemRow
+          ? { role: actorMemRow.role, status: actorMemRow.status }
+          : null,
+      };
+    },
+
+    verifyWorkspaceOwnershipTransfer: async ({
+      workspaceId,
+      expectedOwnerUserId,
+      requireOwnerRowUpdate,
+    }) => {
+      const [{ data: wsRow, error: wsErr }, { data: memRow, error: memErr }] =
+        await Promise.all([
+          adminClient
+            .from("workspaces")
+            .select("owner_user_id")
+            .eq("id", workspaceId)
+            .maybeSingle(),
+          adminClient
+            .from("workspace_members")
+            .select("role, status")
+            .eq("workspace_id", workspaceId)
+            .eq("user_id", expectedOwnerUserId)
+            .maybeSingle(),
+        ]);
+
+      if (wsErr || memErr) return false;
+      if (
+        requireOwnerRowUpdate &&
+        (wsRow as { owner_user_id?: string } | null)?.owner_user_id !==
+          expectedOwnerUserId
+      ) {
+        return false;
+      }
+
+      const mem = memRow as { role?: string; status?: string } | null;
+      return mem?.role === "owner" && mem?.status === "active";
+    },
+
+    rollbackWorkspaceTransfers: async (snapshots, actorUserId) => {
+      for (let i = snapshots.length - 1; i >= 0; i--) {
+        const snap = snapshots[i];
+        if (snap.previousOwnerUserId) {
+          await adminClient
+            .from("workspaces")
+            .update({ owner_user_id: snap.previousOwnerUserId })
+            .eq("id", snap.workspaceId);
+        }
+        if (snap.previousActorMembership) {
+          await adminClient
+            .from("workspace_members")
+            .update({
+              role: snap.previousActorMembership.role,
+              status: snap.previousActorMembership.status,
+            })
+            .eq("workspace_id", snap.workspaceId)
+            .eq("user_id", actorUserId);
+        } else {
+          await adminClient
+            .from("workspace_members")
+            .delete()
+            .eq("workspace_id", snap.workspaceId)
+            .eq("user_id", actorUserId);
+        }
       }
     },
 

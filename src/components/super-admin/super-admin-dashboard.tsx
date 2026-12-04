@@ -245,6 +245,15 @@ export function SuperAdminDashboard({
     router.refresh();
   }
 
+  const currentAdminRecord = React.useMemo(
+    () => initialData.admins.find((a) => a.userId === currentAdminId) ?? null,
+    [initialData.admins, currentAdminId],
+  );
+  const currentAdminDisplayName =
+    currentAdminRecord?.fullName?.trim() ||
+    currentAdminRecord?.email ||
+    "Super Admin";
+
   // User suspend/reactivate dialog
   const [userActionTarget, setUserActionTarget] =
     React.useState<PlatformUserDirectoryItem | null>(null);
@@ -2878,6 +2887,41 @@ export function SuperAdminDashboard({
                 </div>
               </div>
 
+              {(() => {
+                const ownedWorkspaces = deleteUserTarget.memberships.filter(
+                  (m) => m.role === "owner",
+                );
+                if (ownedWorkspaces.length === 0) return null;
+                return (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 space-y-1.5">
+                    <div className="font-semibold">
+                      {ownedWorkspaces.length}{" "}
+                      {ownedWorkspaces.length === 1
+                        ? "workspace"
+                        : "workspaces"}{" "}
+                      will be transferred to your Super Admin account before
+                      this user is deleted. All workspace data will be
+                      preserved.
+                    </div>
+                    <div className="text-amber-800">
+                      <span className="font-medium">Receiving Super Admin:</span>{" "}
+                      {currentAdminDisplayName}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 pt-0.5">
+                      {ownedWorkspaces.map((w) => (
+                        <Badge
+                          key={`transfer-${w.workspaceId}`}
+                          variant="outline"
+                          className="border-amber-300 bg-white text-amber-900 text-[11px]"
+                        >
+                          {w.workspaceName}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
+
               <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800 space-y-1">
                 <div className="font-semibold">
                   Permanent deletion warning
@@ -2885,8 +2929,8 @@ export function SuperAdminDashboard({
                 <p>
                   Workspaces, other members, leads, transactions, documents,
                   activities, and platform audit logs will be preserved. If this
-                  user owns a workspace or has retained approval history,
-                  deletion will be blocked safely.
+                  user has retained approval history, deletion will be blocked
+                  safely.
                 </p>
               </div>
 

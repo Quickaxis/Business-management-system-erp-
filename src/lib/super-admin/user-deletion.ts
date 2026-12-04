@@ -50,14 +50,22 @@ export interface UserDeletionEligibilityInput {
   reason: string;
 }
 
+export interface WorkspaceTransferSnapshot {
+  workspaceId: string;
+  workspaceName: string;
+  previousOwnerUserId: string | null;
+  previousActorMembership: {
+    role: string;
+    status: string;
+  } | null;
+}
+
 export interface UserDeletionEligibilityResult {
   allowed: boolean;
   code?:
     | "SELF_DELETE_FORBIDDEN"
     | "USER_NOT_FOUND"
     | "PLATFORM_ADMIN_PROTECTED"
-    | "WORKSPACE_OWNER_BLOCKED"
-    | "LAST_OWNER_BLOCKED"
     | "APPROVAL_HISTORY_RESTRICTED"
     | "EMAIL_MISMATCH"
     | "INVALID_REASON";
@@ -330,30 +338,6 @@ export function evaluateUserDeletionEligibility(
     };
   }
 
-  if (target.ownedWorkspaces.length > 0) {
-    const names = target.ownedWorkspaces
-      .slice(0, 3)
-      .map((w) => w.workspaceName)
-      .join(", ");
-    return {
-      allowed: false,
-      code: "WORKSPACE_OWNER_BLOCKED",
-      reason: `Cannot delete user because they own ${target.ownedWorkspaces.length} workspace(s) (${names}). Transfer workspace ownership first.`,
-    };
-  }
-
-  if (target.lastOwnerWorkspaces.length > 0) {
-    const names = target.lastOwnerWorkspaces
-      .slice(0, 3)
-      .map((w) => w.workspaceName)
-      .join(", ");
-    return {
-      allowed: false,
-      code: "LAST_OWNER_BLOCKED",
-      reason: `Cannot delete user because they are the last active owner of ${names}. Assign another active owner first.`,
-    };
-  }
-
   if (target.approvalRequestCount > 0 || target.approvalDecisionCount > 0) {
     return {
       allowed: false,
@@ -386,6 +370,21 @@ export function evaluateUserDeletionEligibility(
   return { allowed: true };
 }
 
+export function collectWorkspacesNeedingOwnershipTransfer(
+  target: UserDeletionTargetState,
+): UserDeletionWorkspaceRef[] {
+  const byId = new Map<string, UserDeletionWorkspaceRef>();
+  for (const w of target.ownedWorkspaces) {
+    byId.set(w.workspaceId, w);
+  }
+  for (const w of target.lastOwnerWorkspaces) {
+    if (!byId.has(w.workspaceId)) {
+      byId.set(w.workspaceId, w);
+    }
+  }
+  return Array.from(byId.values());
+}
+
 export interface UserDeletionAuditEntry {
   actorUserId: string;
   actorName: string;
@@ -406,6 +405,21 @@ export interface UserDeletionDeps {
   >;
   loadTargetUserState: (userId: string) => Promise<UserDeletionTargetState>;
   recordAudit: (entry: UserDeletionAuditEntry) => Promise<void>;
+  transferWorkspaceOwnership: (params: {
+    workspaceId: string;
+    workspaceName: string;
+    fromUserId: string;
+    toUserId: string;
+  }) => Promise<WorkspaceTransferSnapshot>;
+  verifyWorkspaceOwnershipTransfer: (params: {
+    workspaceId: string;
+    expectedOwnerUserId: string;
+    requireOwnerRowUpdate: boolean;
+  }) => Promise<boolean>;
+  rollbackWorkspaceTransfers: (
+    snapshots: WorkspaceTransferSnapshot[],
+    actorUserId: string,
+  ) => Promise<void>;
   removeWorkspaceMemberships: (userId: string) => Promise<void>;
   restoreWorkspaceMemberships: (
     rows: UserDeletionMembershipRow[],
@@ -427,6 +441,7 @@ export interface ExecuteUserDeletionResult {
   data?: {
     userId: string;
     email: string;
+    transferredWorkspaceCount?: number;
     alreadyDeleted?: boolean;
     cleanupWarning?: string;
     auditWarning?: boolean;
@@ -503,6 +518,11 @@ export async function executePermanentUserDeletion(
       role: m.role,
       status: m.status,
     }));
+    const workspacesToTransfer =
+      collectWorkspacesNeedingOwnershipTransfer(target);
+    const ownedWorkspaceIds = new Set(
+      target.ownedWorkspaces.map((w) => w.workspaceId),
+    );
 
     // Record intent in immutable platform audit logs BEFORE destructive action.
     await deps.recordAudit({
@@ -518,14 +538,40 @@ export async function executePermanentUserDeletion(
         previousAccountStatus: target.accountStatus,
         membershipCount: target.memberships.length,
         memberships: workspaceSummary,
+        workspacesToTransfer: workspacesToTransfer.map((w) => ({
+          workspaceId: w.workspaceId,
+          workspaceName: w.workspaceName,
+        })),
       },
     });
 
     let membershipsRemoved = false;
     let authDeletionConfirmed = false;
     let idempotentAlreadyDeleted = false;
+    const transferSnapshots: WorkspaceTransferSnapshot[] = [];
 
     try {
+      for (const ws of workspacesToTransfer) {
+        const snap = await deps.transferWorkspaceOwnership({
+          workspaceId: ws.workspaceId,
+          workspaceName: ws.workspaceName,
+          fromUserId: target.userId,
+          toUserId: auth.actorUserId,
+        });
+        transferSnapshots.push(snap);
+
+        const verified = await deps.verifyWorkspaceOwnershipTransfer({
+          workspaceId: ws.workspaceId,
+          expectedOwnerUserId: auth.actorUserId,
+          requireOwnerRowUpdate: ownedWorkspaceIds.has(ws.workspaceId),
+        });
+        if (!verified) {
+          throw new Error(
+            `Ownership transfer verification failed for workspace ${ws.workspaceName}.`,
+          );
+        }
+      }
+
       if (target.memberships.length > 0) {
         await deps.removeWorkspaceMemberships(target.userId);
         membershipsRemoved = true;
@@ -550,10 +596,15 @@ export async function executePermanentUserDeletion(
         }
 
         if (!authDeletionConfirmed) {
-          // Auth deletion definitely did not happen (or user still exists): safe to restore memberships.
+          // Auth deletion definitely did not happen (or user still exists): safe to restore memberships and transfers.
           if (membershipsRemoved) {
             await deps
               .restoreWorkspaceMemberships(target.memberships)
+              .catch(() => undefined);
+          }
+          if (transferSnapshots.length > 0) {
+            await deps
+              .rollbackWorkspaceTransfers(transferSnapshots, auth.actorUserId)
               .catch(() => undefined);
           }
 
@@ -569,6 +620,7 @@ export async function executePermanentUserDeletion(
                 targetEmail: target.email,
                 error: deleteRes.error,
                 membershipsRestored: membershipsRemoved,
+                transfersRolledBack: transferSnapshots.length,
               },
             })
             .catch(() => undefined);
@@ -582,10 +634,15 @@ export async function executePermanentUserDeletion(
         }
       }
     } catch (preAuthErr) {
-      // Only pre-Auth failures reach here; restore memberships safely.
+      // Only pre-Auth failures reach here; restore memberships and roll back transfers safely.
       if (membershipsRemoved) {
         await deps
           .restoreWorkspaceMemberships(target.memberships)
+          .catch(() => undefined);
+      }
+      if (transferSnapshots.length > 0) {
+        await deps
+          .rollbackWorkspaceTransfers(transferSnapshots, auth.actorUserId)
           .catch(() => undefined);
       }
 
@@ -606,6 +663,7 @@ export async function executePermanentUserDeletion(
             targetEmail: target.email,
             error: errorMessage,
             membershipsRestored: membershipsRemoved,
+            transfersRolledBack: transferSnapshots.length,
           },
         })
         .catch(() => undefined);
@@ -617,7 +675,7 @@ export async function executePermanentUserDeletion(
     }
 
     // --- Point of no return: Auth account is permanently deleted/absent. ---
-    // Never restore memberships or report Auth deletion failure from here onward.
+    // Never restore memberships, roll back transfers, or report Auth deletion failure from here onward.
     let cleanupWarning: string | undefined;
     try {
       await deps.cleanupOrphanedProfileIfPresent(target.userId);
@@ -641,6 +699,11 @@ export async function executePermanentUserDeletion(
           targetEmail: target.email,
           targetFullName: target.fullName,
           removedMembershipCount: target.memberships.length,
+          transferredWorkspaceCount: transferSnapshots.length,
+          transferredWorkspaces: transferSnapshots.map((s) => ({
+            workspaceId: s.workspaceId,
+            workspaceName: s.workspaceName,
+          })),
           idempotentAlreadyDeleted,
           ...(cleanupWarning ? { profileCleanupWarning: cleanupWarning } : {}),
         },
@@ -656,9 +719,14 @@ export async function executePermanentUserDeletion(
       });
     }
 
+    const transferSuffix =
+      transferSnapshots.length > 0
+        ? ` ${transferSnapshots.length} workspace${transferSnapshots.length === 1 ? "" : "s"} transferred to your Super Admin account.`
+        : "";
+
     const baseMsg = idempotentAlreadyDeleted
-      ? `User ${target.email || target.userId} was already removed from authentication. Remaining workspace memberships were cleaned up and records preserved.`
-      : `Permanently deleted user ${target.email || target.userId}. Workspaces and business records were preserved.`;
+      ? `User ${target.email || target.userId} was already removed from authentication. Remaining workspace memberships were cleaned up and records preserved.${transferSuffix}`
+      : `Permanently deleted user ${target.email || target.userId}.${transferSuffix} Workspaces and business records were preserved.`;
 
     const message = auditWarning
       ? `${baseMsg} Notice: completion audit logging failed and needs attention.`
@@ -670,6 +738,7 @@ export async function executePermanentUserDeletion(
       data: {
         userId: target.userId,
         email: target.email,
+        transferredWorkspaceCount: transferSnapshots.length,
         ...(idempotentAlreadyDeleted ? { alreadyDeleted: true } : {}),
         ...(cleanupWarning ? { cleanupWarning } : {}),
         ...(auditWarning ? { auditWarning: true } : {}),

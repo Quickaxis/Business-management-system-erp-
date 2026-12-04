@@ -9,11 +9,13 @@ import {
   type UserDeletionDeps,
   type UserDeletionMembershipRow,
   type UserDeletionTargetState,
+  type WorkspaceTransferSnapshot,
 } from "./user-deletion.ts";
 
 const ACTOR_ID = "11111111-1111-4111-8111-111111111111";
 const TARGET_ID = "22222222-2222-4222-8222-222222222222";
 const WORKSPACE_ID = "33333333-3333-4333-8333-333333333333";
+const WORKSPACE_ID_2 = "44444444-4444-4444-8444-444444444444";
 
 function makeTargetState(
   overrides: Partial<UserDeletionTargetState> = {},
@@ -106,6 +108,7 @@ function makeHarness(
   const audits: UserDeletionAuditEntry[] = [];
   const diagnostics: Array<{ message: string; details: Record<string, unknown> }> = [];
   let membershipsRestored: UserDeletionMembershipRow[] = [];
+  let rolledBackTransfers: WorkspaceTransferSnapshot[] = [];
 
   const targetState = makeTargetState(targetOverrides);
 
@@ -119,6 +122,27 @@ function makeHarness(
     recordAudit: async (entry) => {
       calls.push(`audit:${entry.action}`);
       audits.push(entry);
+    },
+    transferWorkspaceOwnership: async ({
+      workspaceId,
+      workspaceName,
+      fromUserId,
+    }) => {
+      calls.push(`transfer:${workspaceId}`);
+      return {
+        workspaceId,
+        workspaceName,
+        previousOwnerUserId: fromUserId,
+        previousActorMembership: null,
+      };
+    },
+    verifyWorkspaceOwnershipTransfer: async ({ workspaceId }) => {
+      calls.push(`verifyTransfer:${workspaceId}`);
+      return true;
+    },
+    rollbackWorkspaceTransfers: async (snapshots) => {
+      calls.push(`rollbackTransfers:${snapshots.length}`);
+      rolledBackTransfers = snapshots;
     },
     removeWorkspaceMemberships: async () => {
       calls.push("removeMemberships");
@@ -147,6 +171,7 @@ function makeHarness(
     audits,
     diagnostics,
     getMembershipsRestored: () => membershipsRestored,
+    getRolledBackTransfers: () => rolledBackTransfers,
   };
 }
 
@@ -209,10 +234,68 @@ test("3. blocks deletion of protected Platform Super Admin", async () => {
   assert.deepEqual(calls, []);
 });
 
-test("4. blocks deletion when user owns a workspace (workspaces.owner_user_id)", async () => {
-  const { deps, calls } = makeHarness({
-    ownedWorkspaces: [{ workspaceId: WORKSPACE_ID, workspaceName: "Acme ERP" }],
+test("4. automatically transfers multiple owned workspaces (deduplicated) and deletes user", async () => {
+  const { deps, calls, audits, getRolledBackTransfers } = makeHarness({
+    ownedWorkspaces: [
+      { workspaceId: WORKSPACE_ID, workspaceName: "Acme ERP" },
+      { workspaceId: WORKSPACE_ID_2, workspaceName: "Beta Ops" },
+    ],
+    lastOwnerWorkspaces: [
+      { workspaceId: WORKSPACE_ID, workspaceName: "Acme ERP" },
+    ],
   });
+
+  const res = await executePermanentUserDeletion(
+    {
+      userId: TARGET_ID,
+      confirmEmail: "member@example.com",
+      reason: "Offboarding multi-workspace owner",
+    },
+    deps,
+  );
+
+  assert.equal(res.status, "success");
+  assert.equal(res.data?.transferredWorkspaceCount, 2);
+  assert.match(res.message, /2 workspaces transferred/i);
+  assert.deepEqual(calls, [
+    "audit:user_permanent_delete_initiated",
+    `transfer:${WORKSPACE_ID}`,
+    `verifyTransfer:${WORKSPACE_ID}`,
+    `transfer:${WORKSPACE_ID_2}`,
+    `verifyTransfer:${WORKSPACE_ID_2}`,
+    "removeMemberships",
+    "deleteAuthUser",
+    "cleanupProfile",
+    "audit:user_permanent_delete_completed",
+  ]);
+  assert.equal(getRolledBackTransfers().length, 0);
+  assert.equal(audits[1].metadata.transferredWorkspaceCount, 2);
+});
+
+test("5. rolls back partial workspace transfers if a subsequent transfer fails and never calls Auth delete", async () => {
+  const { deps, calls, audits, getRolledBackTransfers } = makeHarness(
+    {
+      ownedWorkspaces: [
+        { workspaceId: WORKSPACE_ID, workspaceName: "Acme ERP" },
+        { workspaceId: WORKSPACE_ID_2, workspaceName: "Beta Ops" },
+      ],
+    },
+    {
+      transferWorkspaceOwnership: async ({ workspaceId, workspaceName, fromUserId }) => {
+        if (workspaceId === WORKSPACE_ID_2) {
+          calls.push(`transfer:fail:${workspaceId}`);
+          throw new Error("DB write failed on Beta Ops");
+        }
+        calls.push(`transfer:${workspaceId}`);
+        return {
+          workspaceId,
+          workspaceName,
+          previousOwnerUserId: fromUserId,
+          previousActorMembership: null,
+        };
+      },
+    },
+  );
 
   const res = await executePermanentUserDeletion(
     {
@@ -224,29 +307,91 @@ test("4. blocks deletion when user owns a workspace (workspaces.owner_user_id)",
   );
 
   assert.equal(res.status, "error");
-  assert.match(res.message, /Transfer workspace ownership first/i);
-  assert.deepEqual(calls, []);
+  assert.match(res.message, /DB write failed on Beta Ops/);
+  assert.deepEqual(calls, [
+    "audit:user_permanent_delete_initiated",
+    `transfer:${WORKSPACE_ID}`,
+    `verifyTransfer:${WORKSPACE_ID}`,
+    `transfer:fail:${WORKSPACE_ID_2}`,
+    "rollbackTransfers:1",
+    "audit:user_permanent_delete_failed",
+  ]);
+  assert.equal(getRolledBackTransfers().length, 1);
+  assert.equal(audits[1].metadata.transfersRolledBack, 1);
 });
 
-test("5. blocks deletion when user is the last active owner in workspace_members", async () => {
-  const { deps, calls } = makeHarness({
-    lastOwnerWorkspaces: [
-      { workspaceId: WORKSPACE_ID, workspaceName: "Acme ERP" },
-    ],
-  });
+test("5b. rolls back transfers if transfer verification fails before Auth delete", async () => {
+  const { deps, calls, getRolledBackTransfers } = makeHarness(
+    {
+      ownedWorkspaces: [{ workspaceId: WORKSPACE_ID, workspaceName: "Acme ERP" }],
+    },
+    {
+      verifyWorkspaceOwnershipTransfer: async ({ workspaceId }) => {
+        calls.push(`verifyTransfer:false:${workspaceId}`);
+        return false;
+      },
+    },
+  );
 
   const res = await executePermanentUserDeletion(
     {
       userId: TARGET_ID,
       confirmEmail: "member@example.com",
-      reason: "Offboarding last owner",
+      reason: "Offboarding owner",
     },
     deps,
   );
 
   assert.equal(res.status, "error");
-  assert.match(res.message, /last active owner/i);
-  assert.deepEqual(calls, []);
+  assert.match(res.message, /Ownership transfer verification failed/);
+  assert.deepEqual(calls, [
+    "audit:user_permanent_delete_initiated",
+    `transfer:${WORKSPACE_ID}`,
+    `verifyTransfer:false:${WORKSPACE_ID}`,
+    "rollbackTransfers:1",
+    "audit:user_permanent_delete_failed",
+  ]);
+  assert.equal(getRolledBackTransfers().length, 1);
+});
+
+test("5c. rolls back both memberships and transfers if Auth delete fails", async () => {
+  const { deps, calls, getMembershipsRestored, getRolledBackTransfers } =
+    makeHarness(
+      {
+        ownedWorkspaces: [
+          { workspaceId: WORKSPACE_ID, workspaceName: "Acme ERP" },
+        ],
+      },
+      {
+        deleteAuthUser: async () => {
+          calls.push("deleteAuthUser:fail");
+          return { ok: false, error: "Auth service unavailable" };
+        },
+      },
+    );
+
+  const res = await executePermanentUserDeletion(
+    {
+      userId: TARGET_ID,
+      confirmEmail: "member@example.com",
+      reason: "Offboarding owner",
+    },
+    deps,
+  );
+
+  assert.equal(res.status, "error");
+  assert.equal(getMembershipsRestored().length, 1);
+  assert.equal(getRolledBackTransfers().length, 1);
+  assert.deepEqual(calls, [
+    "audit:user_permanent_delete_initiated",
+    `transfer:${WORKSPACE_ID}`,
+    `verifyTransfer:${WORKSPACE_ID}`,
+    "removeMemberships",
+    "deleteAuthUser:fail",
+    "restoreMemberships",
+    "rollbackTransfers:1",
+    "audit:user_permanent_delete_failed",
+  ]);
 });
 
 test("6. blocks deletion when user has retained approval_requests or approval_decisions", async () => {
