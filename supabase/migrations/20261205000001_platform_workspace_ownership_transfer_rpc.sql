@@ -122,18 +122,11 @@ begin
      and user_id = p_to_user_id
    for update;
 
-  -- Idempotent return if already owned by the acting Super Admin
+  -- Idempotent return only if already owned by acting Super Admin with an active owner membership;
+  -- never silently mutate workspace_members without rollback tracking.
   if v_ws.owner_user_id = p_to_user_id then
-    if v_actor_mem is null then
-      insert into public.workspace_members (workspace_id, user_id, role, status)
-      values (p_workspace_id, p_to_user_id, 'owner', 'active')
-      on conflict (workspace_id, user_id) do update
-        set role = 'owner', status = 'active';
-    elsif v_actor_mem.role <> 'owner' or v_actor_mem.status <> 'active' then
-      update public.workspace_members
-         set role = 'owner', status = 'active'
-       where workspace_id = p_workspace_id
-         and user_id = p_to_user_id;
+    if v_actor_mem is null or v_actor_mem.role <> 'owner' or v_actor_mem.status <> 'active' then
+      raise exception 'Workspace is already owned by acting Super Admin without an active owner membership; manual membership repair required';
     end if;
 
     return jsonb_build_object(

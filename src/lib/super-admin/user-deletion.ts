@@ -448,6 +448,61 @@ export interface ExecuteUserDeletionResult {
     alreadyDeleted?: boolean;
     cleanupWarning?: string;
     auditWarning?: boolean;
+    manualRecoveryRequired?: boolean;
+  };
+}
+
+interface CompensationOutcome {
+  membershipsRestored: boolean;
+  transfersRolledBack: number;
+  compensationErrors: string[];
+  manualRecoveryRequired: boolean;
+}
+
+async function runPreAuthCompensation(params: {
+  target: UserDeletionTargetState;
+  membershipsRemoved: boolean;
+  transferSnapshots: WorkspaceTransferSnapshot[];
+  actorUserId: string;
+  deps: UserDeletionDeps;
+}): Promise<CompensationOutcome> {
+  const { target, membershipsRemoved, transferSnapshots, actorUserId, deps } =
+    params;
+  const compensationErrors: string[] = [];
+  let membershipsRestored = false;
+  let transfersRolledBack = 0;
+
+  if (membershipsRemoved) {
+    try {
+      await deps.restoreWorkspaceMemberships(target.memberships);
+      membershipsRestored = true;
+    } catch (err) {
+      compensationErrors.push(
+        err instanceof Error
+          ? err.message
+          : "Failed to restore target user's workspace memberships.",
+      );
+    }
+  }
+
+  if (transferSnapshots.length > 0) {
+    try {
+      await deps.rollbackWorkspaceTransfers(transferSnapshots, actorUserId);
+      transfersRolledBack = transferSnapshots.length;
+    } catch (err) {
+      compensationErrors.push(
+        err instanceof Error
+          ? err.message
+          : "Failed to roll back transferred workspace ownership.",
+      );
+    }
+  }
+
+  return {
+    membershipsRestored,
+    transfersRolledBack,
+    compensationErrors,
+    manualRecoveryRequired: compensationErrors.length > 0,
   };
 }
 
@@ -601,16 +656,13 @@ export async function executePermanentUserDeletion(
 
         if (!authDeletionConfirmed) {
           // Auth deletion definitely did not happen (or user still exists): safe to restore memberships and transfers.
-          if (membershipsRemoved) {
-            await deps
-              .restoreWorkspaceMemberships(target.memberships)
-              .catch(() => undefined);
-          }
-          if (transferSnapshots.length > 0) {
-            await deps
-              .rollbackWorkspaceTransfers(transferSnapshots, auth.actorUserId)
-              .catch(() => undefined);
-          }
+          const comp = await runPreAuthCompensation({
+            target,
+            membershipsRemoved,
+            transferSnapshots,
+            actorUserId: auth.actorUserId,
+            deps,
+          });
 
           await deps
             .recordAudit({
@@ -623,32 +675,39 @@ export async function executePermanentUserDeletion(
               metadata: {
                 targetEmail: target.email,
                 error: deleteRes.error,
-                membershipsRestored: membershipsRemoved,
-                transfersRolledBack: transferSnapshots.length,
+                membershipsRestored: comp.membershipsRestored,
+                transfersRolledBack: comp.transfersRolledBack,
+                manualRecoveryRequired: comp.manualRecoveryRequired,
+                ...(comp.compensationErrors.length > 0
+                  ? { compensationErrors: comp.compensationErrors }
+                  : {}),
               },
             })
             .catch(() => undefined);
 
+          const baseError =
+            deleteRes.error ||
+            "Failed to delete user from authentication service.";
           return {
             status: "error",
-            message:
-              deleteRes.error ||
-              "Failed to delete user from authentication service.",
+            ...(comp.manualRecoveryRequired
+              ? { code: "MANUAL_RECOVERY_REQUIRED" }
+              : {}),
+            message: comp.manualRecoveryRequired
+              ? `${baseError} Manual recovery is required: ${comp.compensationErrors.join("; ")}`
+              : baseError,
           };
         }
       }
     } catch (preAuthErr) {
       // Only pre-Auth failures reach here; restore memberships and roll back transfers safely.
-      if (membershipsRemoved) {
-        await deps
-          .restoreWorkspaceMemberships(target.memberships)
-          .catch(() => undefined);
-      }
-      if (transferSnapshots.length > 0) {
-        await deps
-          .rollbackWorkspaceTransfers(transferSnapshots, auth.actorUserId)
-          .catch(() => undefined);
-      }
+      const comp = await runPreAuthCompensation({
+        target,
+        membershipsRemoved,
+        transferSnapshots,
+        actorUserId: auth.actorUserId,
+        deps,
+      });
 
       const errorMessage =
         preAuthErr instanceof Error
@@ -666,15 +725,24 @@ export async function executePermanentUserDeletion(
           metadata: {
             targetEmail: target.email,
             error: errorMessage,
-            membershipsRestored: membershipsRemoved,
-            transfersRolledBack: transferSnapshots.length,
+            membershipsRestored: comp.membershipsRestored,
+            transfersRolledBack: comp.transfersRolledBack,
+            manualRecoveryRequired: comp.manualRecoveryRequired,
+            ...(comp.compensationErrors.length > 0
+              ? { compensationErrors: comp.compensationErrors }
+              : {}),
           },
         })
         .catch(() => undefined);
 
       return {
         status: "error",
-        message: errorMessage,
+        ...(comp.manualRecoveryRequired
+          ? { code: "MANUAL_RECOVERY_REQUIRED" }
+          : {}),
+        message: comp.manualRecoveryRequired
+          ? `${errorMessage} Manual recovery is required: ${comp.compensationErrors.join("; ")}`
+          : errorMessage,
       };
     }
 

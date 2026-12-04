@@ -409,18 +409,36 @@ export async function deletePlatformUserAction(
     },
 
     rollbackWorkspaceTransfers: async (snapshots) => {
-      if (!actorSupabase) return;
+      if (!actorSupabase) {
+        throw new Error(
+          "Authenticated Super Admin session unavailable for workspace ownership rollback.",
+        );
+      }
+      const errors: string[] = [];
       for (let i = snapshots.length - 1; i >= 0; i--) {
         const snap = snapshots[i];
         if (snap.alreadyTransferred || !snap.previousOwnerUserId) continue;
-        await actorSupabase.rpc("platform_rollback_workspace_ownership", {
-          p_workspace_id: snap.workspaceId,
-          p_restore_owner_user_id: snap.previousOwnerUserId,
-          p_restore_type: snap.previousType ?? null,
-          p_previous_actor_role: snap.previousActorMembership?.role ?? null,
-          p_previous_actor_status: snap.previousActorMembership?.status ?? null,
-          p_reason: "Rollback after failed permanent user deletion",
-        });
+        const { data, error } = await actorSupabase.rpc(
+          "platform_rollback_workspace_ownership",
+          {
+            p_workspace_id: snap.workspaceId,
+            p_restore_owner_user_id: snap.previousOwnerUserId,
+            p_restore_type: snap.previousType ?? null,
+            p_previous_actor_role: snap.previousActorMembership?.role ?? null,
+            p_previous_actor_status:
+              snap.previousActorMembership?.status ?? null,
+            p_reason: "Rollback after failed permanent user deletion",
+          },
+        );
+        const status = (data as { status?: string } | null)?.status;
+        if (error || !data || status !== "rolled_back") {
+          errors.push(
+            `Failed to roll back ownership of ${snap.workspaceName}: ${error?.message || `unexpected RPC status (${status ?? "empty"})`}`,
+          );
+        }
+      }
+      if (errors.length > 0) {
+        throw new Error(errors.join("; "));
       }
     },
 
@@ -446,7 +464,14 @@ export async function deletePlatformUserAction(
         role: r.role,
         status: r.status,
       }));
-      await adminClient.from("workspace_members").insert(payload);
+      const { error } = await adminClient
+        .from("workspace_members")
+        .insert(payload);
+      if (error) {
+        throw new Error(
+          `Failed to restore workspace memberships: ${error.message}`,
+        );
+      }
     },
 
     deleteAuthUser: async (userId: string) => {

@@ -1011,3 +1011,126 @@ test("22. handles duplicate/already-transferred workspace idempotently and rolls
     "audit:user_permanent_delete_failed",
   ]);
 });
+
+test("23. reports manualRecoveryRequired when rollbackWorkspaceTransfers fails while still restoring memberships", async () => {
+  const { deps, calls, audits, getMembershipsRestored } = makeHarness(
+    {
+      ownedWorkspaces: [{ workspaceId: WORKSPACE_ID, workspaceName: "Personal" }],
+    },
+    {
+      deleteAuthUser: async () => {
+        calls.push("deleteAuthUser:fail");
+        return { ok: false, error: "Auth unavailable" };
+      },
+      rollbackWorkspaceTransfers: async () => {
+        calls.push("rollbackTransfers:throw");
+        throw new Error("Failed to roll back ownership of Personal: RPC timeout");
+      },
+    },
+  );
+
+  const res = await executePermanentUserDeletion(
+    {
+      userId: TARGET_ID,
+      confirmEmail: "member@example.com",
+      reason: "Rollback failure test",
+    },
+    deps,
+  );
+
+  assert.equal(res.status, "error");
+  assert.equal(res.code, "MANUAL_RECOVERY_REQUIRED");
+  assert.match(res.message, /Manual recovery is required/i);
+  assert.match(res.message, /Failed to roll back ownership of Personal/);
+  assert.equal(getMembershipsRestored().length, 1);
+  assert.equal(audits[1].metadata.membershipsRestored, true);
+  assert.equal(audits[1].metadata.transfersRolledBack, 0);
+  assert.equal(audits[1].metadata.manualRecoveryRequired, true);
+  assert.deepEqual(audits[1].metadata.compensationErrors, [
+    "Failed to roll back ownership of Personal: RPC timeout",
+  ]);
+  assert.deepEqual(calls, [
+    "audit:user_permanent_delete_initiated",
+    `transfer:${WORKSPACE_ID}`,
+    `verifyTransfer:${WORKSPACE_ID}`,
+    "removeMemberships",
+    "deleteAuthUser:fail",
+    "restoreMemberships",
+    "rollbackTransfers:throw",
+    "audit:user_permanent_delete_failed",
+  ]);
+});
+
+test("24. reports manualRecoveryRequired when restoreWorkspaceMemberships fails while still rolling back transfers", async () => {
+  const { deps, calls, audits, getRolledBackTransfers } = makeHarness(
+    {
+      ownedWorkspaces: [{ workspaceId: WORKSPACE_ID, workspaceName: "Personal" }],
+    },
+    {
+      deleteAuthUser: async () => {
+        calls.push("deleteAuthUser:fail");
+        return { ok: false, error: "Auth unavailable" };
+      },
+      restoreWorkspaceMemberships: async () => {
+        calls.push("restoreMemberships:throw");
+        throw new Error("Failed to restore workspace memberships: constraint violation");
+      },
+    },
+  );
+
+  const res = await executePermanentUserDeletion(
+    {
+      userId: TARGET_ID,
+      confirmEmail: "member@example.com",
+      reason: "Membership restore failure test",
+    },
+    deps,
+  );
+
+  assert.equal(res.status, "error");
+  assert.equal(res.code, "MANUAL_RECOVERY_REQUIRED");
+  assert.match(res.message, /Manual recovery is required/i);
+  assert.match(res.message, /Failed to restore workspace memberships/);
+  assert.equal(getRolledBackTransfers().length, 1);
+  assert.equal(audits[1].metadata.membershipsRestored, false);
+  assert.equal(audits[1].metadata.transfersRolledBack, 1);
+  assert.equal(audits[1].metadata.manualRecoveryRequired, true);
+  assert.deepEqual(audits[1].metadata.compensationErrors, [
+    "Failed to restore workspace memberships: constraint violation",
+  ]);
+  assert.deepEqual(calls, [
+    "audit:user_permanent_delete_initiated",
+    `transfer:${WORKSPACE_ID}`,
+    `verifyTransfer:${WORKSPACE_ID}`,
+    "removeMemberships",
+    "deleteAuthUser:fail",
+    "restoreMemberships:throw",
+    "rollbackTransfers:1",
+    "audit:user_permanent_delete_failed",
+  ]);
+});
+
+test("25. verifies already-transferred branch refuses silent membership mutation and rollback checks RPC status & restore errors", () => {
+  const migrationSql = fs.readFileSync(
+    path.resolve(
+      "supabase/migrations/20261205000001_platform_workspace_ownership_transfer_rpc.sql",
+    ),
+    "utf8",
+  );
+  const alreadyBranch = migrationSql.match(
+    /if v_ws\.owner_user_id = p_to_user_id then[\s\S]*?return jsonb_build_object\([\s\S]*?\);/,
+  );
+  assert.ok(alreadyBranch, "already-transferred branch must exist");
+  assert.match(
+    alreadyBranch[0],
+    /without an active owner membership; manual membership repair required/,
+  );
+  assert.doesNotMatch(alreadyBranch[0], /\binsert into\b|\bupdate\b/i);
+
+  const actionsSrc = fs.readFileSync(
+    path.resolve("src/lib/actions/super-admin-actions.ts"),
+    "utf8",
+  );
+  assert.match(actionsSrc, /status !== "rolled_back"/);
+  assert.match(actionsSrc, /Failed to restore workspace memberships/);
+});
