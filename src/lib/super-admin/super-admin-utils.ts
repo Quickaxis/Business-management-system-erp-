@@ -329,6 +329,9 @@ export const PLATFORM_AUDIT_ACTION_LABELS: Record<string, string> = {
   "platform_admin.revoked": "Revoked Super Admin",
   "workspace.suspended": "Suspended Workspace",
   "workspace.reactivated": "Reactivated Workspace",
+  "workspace.ownership_transferred": "Transferred Workspace Ownership",
+  "workspace.ownership_transfer_rolled_back":
+    "Rolled Back Workspace Ownership",
   "user.suspended": "Suspended User Account",
   "user.reactivated": "Reactivated User Account",
   user_permanent_delete_initiated: "Initiated Permanent User Deletion",

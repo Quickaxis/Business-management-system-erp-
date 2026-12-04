@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
 import {
   evaluateUserDeletionEligibility,
@@ -834,6 +836,170 @@ test("18. restores memberships if Auth reports not-found but verification shows 
     "deleteAuthUser:notFound",
     "verifyAuthUserAbsent:false",
     "restoreMemberships",
+    "audit:user_permanent_delete_failed",
+  ]);
+});
+
+test("19. verifies ownership transfer RPC migration and server action integration", () => {
+  const migrationSql = fs.readFileSync(
+    path.resolve(
+      "supabase/migrations/20261205000001_platform_workspace_ownership_transfer_rpc.sql",
+    ),
+    "utf8",
+  );
+  assert.match(migrationSql, /private\.is_platform_super_admin\(\)/);
+  assert.match(migrationSql, /app\.platform_ownership_transfer/);
+  assert.match(
+    migrationSql,
+    /allow_platform_transfer boolean :=[\s\S]*app\.platform_ownership_transfer[\s\S]*and private\.is_platform_super_admin\(\)/,
+  );
+  assert.match(migrationSql, /workspace\.ownership_transferred/);
+  assert.match(migrationSql, /workspace\.ownership_transfer_rolled_back/);
+  assert.match(
+    migrationSql,
+    /revoke all on function public\.platform_transfer_workspace_ownership[\s\S]*from public, anon/i,
+  );
+  assert.match(
+    migrationSql,
+    /Workspace ownership cannot be modified through standard updates/,
+  );
+
+  const actionsSrc = fs.readFileSync(
+    path.resolve("src/lib/actions/super-admin-actions.ts"),
+    "utf8",
+  );
+  assert.match(actionsSrc, /platform_transfer_workspace_ownership/);
+  assert.match(actionsSrc, /platform_rollback_workspace_ownership/);
+});
+
+test("20. blocks unauthorised RPC ownership transfer without touching memberships or Auth", async () => {
+  const { deps, calls } = makeHarness(
+    {
+      ownedWorkspaces: [{ workspaceId: WORKSPACE_ID, workspaceName: "Personal" }],
+    },
+    {
+      transferWorkspaceOwnership: async ({ workspaceName }) => {
+        calls.push("transfer:unauthorised");
+        throw new Error(
+          `Failed to transfer ownership of ${workspaceName}: Platform Super Admin privileges required`,
+        );
+      },
+    },
+  );
+
+  const res = await executePermanentUserDeletion(
+    {
+      userId: TARGET_ID,
+      confirmEmail: "member@example.com",
+      reason: "Attempted transfer",
+    },
+    deps,
+  );
+
+  assert.equal(res.status, "error");
+  assert.match(res.message, /Platform Super Admin privileges required/);
+  assert.deepEqual(calls, [
+    "audit:user_permanent_delete_initiated",
+    "transfer:unauthorised",
+    "audit:user_permanent_delete_failed",
+  ]);
+});
+
+test("21. blocks RPC transfer when workspace is owned by a different user (wrong current owner)", async () => {
+  const { deps, calls } = makeHarness(
+    {
+      ownedWorkspaces: [
+        { workspaceId: WORKSPACE_ID, workspaceName: "Tora developers" },
+      ],
+    },
+    {
+      transferWorkspaceOwnership: async ({ workspaceName }) => {
+        calls.push("transfer:wrongOwner");
+        throw new Error(
+          `Failed to transfer ownership of ${workspaceName}: Workspace ownership mismatch: target user is not the current owner`,
+        );
+      },
+    },
+  );
+
+  const res = await executePermanentUserDeletion(
+    {
+      userId: TARGET_ID,
+      confirmEmail: "member@example.com",
+      reason: "Wrong owner transfer check",
+    },
+    deps,
+  );
+
+  assert.equal(res.status, "error");
+  assert.match(res.message, /target user is not the current owner/i);
+  assert.deepEqual(calls, [
+    "audit:user_permanent_delete_initiated",
+    "transfer:wrongOwner",
+    "audit:user_permanent_delete_failed",
+  ]);
+});
+
+test("22. handles duplicate/already-transferred workspace idempotently and rolls back only newly transferred workspaces on partial failure", async () => {
+  const { deps, calls, getRolledBackTransfers } = makeHarness(
+    {
+      ownedWorkspaces: [
+        { workspaceId: WORKSPACE_ID, workspaceName: "Personal" },
+        { workspaceId: WORKSPACE_ID_2, workspaceName: "Tora developers" },
+      ],
+    },
+    {
+      transferWorkspaceOwnership: async ({ workspaceId, workspaceName, fromUserId }) => {
+        if (workspaceId === WORKSPACE_ID) {
+          calls.push(`transfer:already:${workspaceId}`);
+          return {
+            workspaceId,
+            workspaceName,
+            previousOwnerUserId: null,
+            alreadyTransferred: true,
+            previousActorMembership: { role: "owner", status: "active" },
+          };
+        }
+        calls.push(`transfer:${workspaceId}`);
+        return {
+          workspaceId,
+          workspaceName,
+          previousOwnerUserId: fromUserId,
+          previousType: "company",
+          alreadyTransferred: false,
+          previousActorMembership: null,
+        };
+      },
+      deleteAuthUser: async () => {
+        calls.push("deleteAuthUser:fail");
+        return { ok: false, error: "Auth outage" };
+      },
+    },
+  );
+
+  const res = await executePermanentUserDeletion(
+    {
+      userId: TARGET_ID,
+      confirmEmail: "member@example.com",
+      reason: "Partial rollback check",
+    },
+    deps,
+  );
+
+  assert.equal(res.status, "error");
+  assert.equal(getRolledBackTransfers().length, 2);
+  assert.equal(getRolledBackTransfers()[0].alreadyTransferred, true);
+  assert.equal(getRolledBackTransfers()[1].alreadyTransferred, false);
+  assert.deepEqual(calls, [
+    "audit:user_permanent_delete_initiated",
+    `transfer:already:${WORKSPACE_ID}`,
+    `verifyTransfer:${WORKSPACE_ID}`,
+    `transfer:${WORKSPACE_ID_2}`,
+    `verifyTransfer:${WORKSPACE_ID_2}`,
+    "removeMemberships",
+    "deleteAuthUser:fail",
+    "restoreMemberships",
+    "rollbackTransfers:2",
     "audit:user_permanent_delete_failed",
   ]);
 });

@@ -54,6 +54,8 @@ export interface WorkspaceTransferSnapshot {
   workspaceId: string;
   workspaceName: string;
   previousOwnerUserId: string | null;
+  previousType?: string;
+  alreadyTransferred?: boolean;
   previousActorMembership: {
     role: string;
     status: string;
@@ -410,6 +412,7 @@ export interface UserDeletionDeps {
     workspaceName: string;
     fromUserId: string;
     toUserId: string;
+    reason: string;
   }) => Promise<WorkspaceTransferSnapshot>;
   verifyWorkspaceOwnershipTransfer: (params: {
     workspaceId: string;
@@ -557,6 +560,7 @@ export async function executePermanentUserDeletion(
           workspaceName: ws.workspaceName,
           fromUserId: target.userId,
           toUserId: auth.actorUserId,
+          reason,
         });
         transferSnapshots.push(snap);
 
