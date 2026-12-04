@@ -380,6 +380,45 @@ export async function assignDocumentContentHashInSettings(
   );
 }
 
+export async function removeDocumentContentHashFromSettings(
+  supabase: ServerSupabaseClient,
+  workspaceId: string,
+  documentId: string,
+): Promise<void> {
+  const { data: row } = await supabase
+    .from("workspace_settings")
+    .select("workspace_id, settings")
+    .eq("workspace_id", workspaceId)
+    .maybeSingle<{ workspace_id?: string; settings?: Record<string, unknown> }>();
+
+  if (!row?.workspace_id || !row.settings || typeof row.settings !== "object") {
+    return;
+  }
+
+  const rawHashes =
+    row.settings.document_content_hashes &&
+    typeof row.settings.document_content_hashes === "object" &&
+    !Array.isArray(row.settings.document_content_hashes)
+      ? { ...(row.settings.document_content_hashes as Record<string, string>) }
+      : null;
+
+  if (!rawHashes || !(documentId in rawHashes)) {
+    return;
+  }
+
+  delete rawHashes[documentId];
+
+  await persistWorkspaceSettingsRow(
+    supabase,
+    workspaceId,
+    {
+      ...row.settings,
+      document_content_hashes: rawHashes,
+    },
+    true,
+  );
+}
+
 export async function assignDocumentCustomCategoryInSettings(
   supabase: ServerSupabaseClient,
   workspaceId: string,
