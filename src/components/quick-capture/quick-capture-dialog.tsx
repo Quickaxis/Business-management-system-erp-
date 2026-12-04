@@ -16,6 +16,7 @@ import {
   Target,
 } from "lucide-react";
 import { QuickCaptureAiPayment } from "@/components/quick-capture/quick-capture-ai-payment";
+import { QuickCaptureAiLead } from "@/components/quick-capture/quick-capture-ai-lead";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -206,9 +207,13 @@ export function QuickCaptureDialog() {
   const [paymentEntryMode, setPaymentEntryMode] = React.useState<
     "ai" | "manual"
   >("ai");
+  const [leadEntryMode, setLeadEntryMode] = React.useState<"ai" | "manual">(
+    "ai",
+  );
   const isPaymentTab =
     quickCaptureType === "money_out" || quickCaptureType === "money_in";
   const showAiPaymentView = isPaymentTab && paymentEntryMode === "ai";
+  const showAiLeadView = quickCaptureType === "lead" && leadEntryMode === "ai";
 
   // Browser Web Speech API dictation (populates text field for manual review — never auto-submits)
   const recognitionRef = React.useRef<BrowserSpeechRecognition | null>(null);
@@ -593,6 +598,22 @@ export function QuickCaptureDialog() {
                 const event = new CustomEvent("business-os:record-mutated", {
                   cancelable: true,
                   detail: { type: "transaction", workspaceId: wsId },
+                });
+                if (window.dispatchEvent(event)) {
+                  router.refresh();
+                }
+              }}
+              onClose={closeQuickCapture}
+            />
+          ) : showAiLeadView ? (
+            <QuickCaptureAiLead
+              workspaceId={targetWorkspaceId}
+              onSwitchToManual={() => setLeadEntryMode("manual")}
+              onLeadQueued={(wsId) => {
+                invalidateModulesForDomain("lead");
+                const event = new CustomEvent("business-os:record-mutated", {
+                  cancelable: true,
+                  detail: { type: "lead", workspaceId: wsId },
                 });
                 if (window.dispatchEvent(event)) {
                   router.refresh();

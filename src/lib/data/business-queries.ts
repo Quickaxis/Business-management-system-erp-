@@ -1726,6 +1726,27 @@ export async function getLeadDetail(
     };
   }
 
+  const { data: voiceRows, error: voiceErr } = await supabase
+    .from("lead_capture_jobs")
+    .select("id, document_id, duration_seconds, transcript, created_at")
+    .eq("lead_id", leadId)
+    .eq("status", "completed")
+    .order("created_at", { ascending: false })
+    .limit(10);
+
+  const voiceCaptures = voiceErr
+    ? []
+    : (voiceRows ?? []).map((v) => ({
+        id: String(v.id),
+        documentId: v.document_id ? String(v.document_id) : null,
+        durationSeconds:
+          v.duration_seconds !== null && v.duration_seconds !== undefined
+            ? Number(v.duration_seconds)
+            : null,
+        transcript: v.transcript ? String(v.transcript) : null,
+        createdAt: String(v.created_at),
+      }));
+
   return {
     schemaPending: false,
     data: {
@@ -1748,6 +1769,15 @@ export async function getLeadDetail(
         stage: leadRow.stage,
         nextFollowUpAt: leadRow.next_follow_up_at,
         notes: leadRow.notes,
+        aiScore:
+          (leadRow as { ai_score?: number | null }).ai_score !== null &&
+          (leadRow as { ai_score?: number | null }).ai_score !== undefined
+            ? Number((leadRow as { ai_score?: number | null }).ai_score)
+            : null,
+        aiInsights:
+          ((leadRow as { ai_insights?: LeadRecord["aiInsights"] }).ai_insights ??
+            null),
+        voiceCaptures,
         convertedAt: leadRow.converted_at,
         createdAt: leadRow.created_at,
       },

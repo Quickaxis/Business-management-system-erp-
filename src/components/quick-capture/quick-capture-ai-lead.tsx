@@ -1,0 +1,464 @@
+"use client";
+
+import * as React from "react";
+import {
+  AlertCircle,
+  CheckCircle2,
+  Loader2,
+  Mic,
+  Phone,
+  RotateCcw,
+  Square,
+  UploadCloud,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import type { LeadCaptureJobRecord } from "@/lib/leads/lead-capture-types";
+import { cn } from "@/lib/utils";
+
+function formatDuration(seconds: number): string {
+  const mins = Math.floor(seconds / 60);
+  const secs = Math.max(0, seconds % 60);
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+function pickSupportedAudioMime(): { mimeType: string; ext: string } {
+  if (typeof MediaRecorder === "undefined") {
+    return { mimeType: "audio/webm", ext: "webm" };
+  }
+  const candidates = [
+    { mimeType: "audio/webm;codecs=opus", ext: "webm" },
+    { mimeType: "audio/webm", ext: "webm" },
+    { mimeType: "audio/mp4", ext: "m4a" },
+    { mimeType: "audio/ogg;codecs=opus", ext: "ogg" },
+    { mimeType: "audio/ogg", ext: "ogg" },
+  ];
+  for (const c of candidates) {
+    if (
+      typeof MediaRecorder.isTypeSupported === "function" &&
+      MediaRecorder.isTypeSupported(c.mimeType)
+    ) {
+      return c;
+    }
+  }
+  return { mimeType: "audio/webm", ext: "webm" };
+}
+
+export function QuickCaptureAiLead({
+  workspaceId,
+  onSwitchToManual,
+  onLeadQueued,
+  onClose,
+}: {
+  workspaceId: string;
+  onSwitchToManual: () => void;
+  onLeadQueued?: (wsId: string) => void;
+  onClose: () => void;
+}) {
+  const [phoneNumber, setPhoneNumber] = React.useState("");
+  const [recordingState, setRecordingState] = React.useState<
+    "idle" | "recording" | "recorded"
+  >("idle");
+  const [durationSeconds, setDurationSeconds] = React.useState(0);
+  const [audioFile, setAudioFile] = React.useState<File | null>(null);
+  const [audioPreviewUrl, setAudioPreviewUrl] = React.useState<string | null>(
+    null,
+  );
+  const [uploading, setUploading] = React.useState(false);
+  const [uploadProgress, setUploadProgress] = React.useState(0);
+  const [uploadedJob, setUploadedJob] =
+    React.useState<LeadCaptureJobRecord | null>(null);
+  const [errorText, setErrorText] = React.useState<string | null>(null);
+
+  const mediaRecorderRef = React.useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = React.useRef<MediaStream | null>(null);
+  const chunksRef = React.useRef<Blob[]>([]);
+  const timerRef = React.useRef<ReturnType<typeof setInterval> | null>(null);
+  const durationRef = React.useRef(0);
+  const fileInputRef = React.useRef<HTMLInputElement>(null);
+
+  const cleanupRecorder = React.useCallback(() => {
+    if (timerRef.current) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    if (mediaStreamRef.current) {
+      for (const track of mediaStreamRef.current.getTracks()) {
+        track.stop();
+      }
+      mediaStreamRef.current = null;
+    }
+    mediaRecorderRef.current = null;
+  }, []);
+
+  React.useEffect(() => {
+    return () => {
+      cleanupRecorder();
+      if (audioPreviewUrl) URL.revokeObjectURL(audioPreviewUrl);
+    };
+  }, [audioPreviewUrl, cleanupRecorder]);
+
+  async function startRecording() {
+    setErrorText(null);
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === "undefined"
+    ) {
+      setErrorText(
+        "Microphone recording is not supported in this browser. Attach an audio file instead.",
+      );
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+
+      const { mimeType, ext } = pickSupportedAudioMime();
+      const recorder = new MediaRecorder(stream, { mimeType });
+      chunksRef.current = [];
+      durationRef.current = 0;
+      setDurationSeconds(0);
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          chunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onstop = () => {
+        const cleanMime = mimeType.split(";")[0] || "audio/webm";
+        const blob = new Blob(chunksRef.current, { type: cleanMime });
+        const file = new File(
+          [blob],
+          `lead-voice-${Date.now()}.${ext}`,
+          { type: cleanMime },
+        );
+        if (audioPreviewUrl) URL.revokeObjectURL(audioPreviewUrl);
+        setAudioPreviewUrl(URL.createObjectURL(blob));
+        setAudioFile(file);
+        setRecordingState("recorded");
+        cleanupRecorder();
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start(250);
+      setRecordingState("recording");
+
+      timerRef.current = setInterval(() => {
+        durationRef.current += 1;
+        setDurationSeconds(durationRef.current);
+      }, 1_000);
+    } catch {
+      cleanupRecorder();
+      setErrorText(
+        "Microphone permission denied or unavailable. Allow mic access or attach an audio file.",
+      );
+    }
+  }
+
+  function stopRecording() {
+    try {
+      if (
+        mediaRecorderRef.current &&
+        mediaRecorderRef.current.state !== "inactive"
+      ) {
+        mediaRecorderRef.current.stop();
+      }
+    } catch {
+      cleanupRecorder();
+    }
+  }
+
+  function resetCapture() {
+    cleanupRecorder();
+    if (audioPreviewUrl) URL.revokeObjectURL(audioPreviewUrl);
+    setAudioPreviewUrl(null);
+    setAudioFile(null);
+    setDurationSeconds(0);
+    durationRef.current = 0;
+    setRecordingState("idle");
+    setUploadedJob(null);
+    setUploadProgress(0);
+    setErrorText(null);
+    setPhoneNumber("");
+  }
+
+  async function handleUpload() {
+    setErrorText(null);
+    const cleanedPhone = phoneNumber.trim();
+    const digits = cleanedPhone.replace(/\D+/g, "");
+    if (!cleanedPhone || digits.length < 7 || digits.length > 15) {
+      setErrorText("Enter a valid customer phone number (7–15 digits).");
+      return;
+    }
+    if (!audioFile || audioFile.size <= 0) {
+      setErrorText("Record a voice note before uploading.");
+      return;
+    }
+    if (!workspaceId) {
+      setErrorText("Select a workspace first.");
+      return;
+    }
+
+    setUploading(true);
+    setUploadProgress(0);
+
+    const uploadRes = await new Promise<{
+      ok: boolean;
+      status: number;
+      job?: LeadCaptureJobRecord;
+      error?: string;
+    }>((resolve) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", "/api/leads/capture-jobs");
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && ev.total > 0) {
+          setUploadProgress(Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
+        }
+      };
+      xhr.onload = () => {
+        try {
+          const parsed = JSON.parse(xhr.responseText || "{}") as {
+            ok?: boolean;
+            job?: LeadCaptureJobRecord;
+            error?: string;
+          };
+          if (xhr.status >= 200 && xhr.status < 300 && parsed.ok && parsed.job) {
+            setUploadProgress(100);
+            resolve({ ok: true, status: xhr.status, job: parsed.job });
+          } else {
+            resolve({
+              ok: false,
+              status: xhr.status,
+              error: parsed.error ?? "Unable to upload voice note.",
+              job: parsed.job,
+            });
+          }
+        } catch {
+          resolve({
+            ok: false,
+            status: xhr.status,
+            error: "Invalid server response while uploading voice note.",
+          });
+        }
+      };
+      xhr.onerror = () =>
+        resolve({
+          ok: false,
+          status: 0,
+          error: "Upload interrupted. Check your connection and tap Upload again.",
+        });
+
+      const fd = new FormData();
+      fd.set("workspaceId", workspaceId);
+      fd.set("phoneNumber", cleanedPhone);
+      fd.set("durationSeconds", String(durationSeconds));
+      fd.set("file", audioFile);
+      xhr.send(fd);
+    });
+
+    setUploading(false);
+
+    if (uploadRes.ok && uploadRes.job) {
+      setUploadedJob(uploadRes.job);
+      onLeadQueued?.(workspaceId);
+      return;
+    }
+
+    setErrorText(uploadRes.error ?? "Unable to upload voice note.");
+  }
+
+  if (uploadedJob) {
+    return (
+      <div className="space-y-4">
+        <div className="space-y-3 rounded-2xl border border-[var(--money-in-border)] bg-[var(--money-in-bg)]/60 p-4 text-xs text-[var(--money-in-text)]">
+          <div className="flex items-start gap-2.5">
+            <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0" />
+            <div className="space-y-1">
+              <p className="text-sm font-semibold">
+                Upload complete! AI is extracting lead details.
+              </p>
+              <p>
+                You can safely close this app now. Processing continues on the
+                server for <strong>{uploadedJob.phoneNumber}</strong>
+                {uploadedJob.durationSeconds !== null
+                  ? ` (${formatDuration(uploadedJob.durationSeconds)})`
+                  : ""}
+                .
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={resetCapture}
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Capture Another Lead
+            </Button>
+            <Button type="button" size="sm" variant="ghost" onClick={onClose}>
+              Close
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-xs text-[var(--muted-foreground)]">
+          Enter phone number, record a voice note (Hindi, English, Assamese, or
+          Hinglish), and tap Upload.
+        </p>
+        <button
+          type="button"
+          onClick={onSwitchToManual}
+          className="shrink-0 text-xs font-medium text-[var(--primary)] hover:underline cursor-pointer"
+        >
+          Manual form
+        </button>
+      </div>
+
+      {/* Step 1: Customer Phone Number */}
+      <div>
+        <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
+          Customer Phone Number *
+        </label>
+        <div className="relative">
+          <Phone className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--muted-foreground)]" />
+          <Input
+            type="tel"
+            inputMode="tel"
+            autoFocus
+            value={phoneNumber}
+            onChange={(e) => setPhoneNumber(e.target.value)}
+            placeholder="e.g. 9876543210"
+            className="pl-9"
+            disabled={uploading}
+          />
+        </div>
+      </div>
+
+      {/* Step 2: Voice Recording Control + Duration */}
+      <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface-subtle)] p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            {recordingState === "recording" ? (
+              <Button
+                type="button"
+                variant="danger"
+                size="sm"
+                onClick={stopRecording}
+                className="rounded-full px-4"
+              >
+                <Square className="h-3.5 w-3.5 fill-current" />
+                Stop Recording
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                variant={recordingState === "recorded" ? "outline" : "default"}
+                size="sm"
+                onClick={startRecording}
+                disabled={uploading}
+                className="rounded-full px-4"
+              >
+                <Mic className="h-4 w-4" />
+                {recordingState === "recorded"
+                  ? "Re-record Voice Note"
+                  : "Record Voice Note"}
+              </Button>
+            )}
+
+            <div className="flex items-center gap-1.5 text-sm font-semibold tabular-nums text-[var(--foreground)]">
+              <span
+                className={cn(
+                  "inline-block h-2 w-2 rounded-full",
+                  recordingState === "recording"
+                    ? "animate-pulse bg-red-500"
+                    : recordingState === "recorded"
+                      ? "bg-emerald-500"
+                      : "bg-[var(--muted-foreground)]/40",
+                )}
+              />
+              {formatDuration(durationSeconds)}
+            </div>
+          </div>
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="audio/webm,audio/mp4,audio/ogg,audio/mpeg,audio/wav,.webm,.m4a,.mp3,.ogg,.wav"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0] ?? null;
+              if (!f) return;
+              if (audioPreviewUrl) URL.revokeObjectURL(audioPreviewUrl);
+              setAudioPreviewUrl(URL.createObjectURL(f));
+              setAudioFile(f);
+              setRecordingState("recorded");
+              setErrorText(null);
+            }}
+          />
+          <button
+            type="button"
+            disabled={recordingState === "recording" || uploading}
+            onClick={() => fileInputRef.current?.click()}
+            className="text-xs font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)] underline cursor-pointer disabled:opacity-50"
+          >
+            Attach audio file
+          </button>
+        </div>
+
+        {audioPreviewUrl && recordingState === "recorded" && (
+          <div className="mt-3">
+            <audio
+              controls
+              src={audioPreviewUrl}
+              className="h-9 w-full"
+            />
+          </div>
+        )}
+      </div>
+
+      {errorText && (
+        <div className="flex items-start gap-2 rounded-xl bg-[var(--money-out-bg)] px-3 py-2 text-xs text-[var(--money-out-text)]">
+          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <span>{errorText}</span>
+        </div>
+      )}
+
+      {/* Step 3: Upload Button */}
+      <div className="flex items-center justify-end gap-2">
+        <Button type="button" variant="outline" onClick={onClose} disabled={uploading}>
+          Cancel
+        </Button>
+        <Button
+          type="button"
+          onClick={handleUpload}
+          disabled={uploading || recordingState === "recording" || !audioFile}
+        >
+          {uploading ? (
+            <>
+              <Loader2 className="h-4 w-4 animate-spin" />
+              Uploading ({uploadProgress}%)
+            </>
+          ) : (
+            <>
+              <UploadCloud className="h-4 w-4" />
+              Upload
+            </>
+          )}
+        </Button>
+      </div>
+    </div>
+  );
+}
+

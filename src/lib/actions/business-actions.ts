@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { normalizeTransactionDateForStorage } from "@/lib/date/payment-datetime";
+import { extractCanonicalLocations } from "@/lib/leads/real-estate-vocabulary";
 import {
   inspectFileSignature,
   isValidWorkspaceObjectKey,
@@ -1708,6 +1709,167 @@ export async function updateLeadStageAction(
     return {
       status: "error",
       message: err instanceof Error ? err.message : "Unable to update stage.",
+    };
+  }
+}
+
+const leadDetailsUpdateSchema = z.object({
+  leadId: z.string().uuid(),
+  workspaceId: z.string().uuid(),
+  leadName: z.string().trim().min(1, "Lead name is required.").max(120),
+  interest: z.string().trim().max(160).nullable().optional(),
+  budget: z.number().finite().nonnegative().nullable().optional(),
+  budgetText: z.string().trim().max(160).nullable().optional(),
+  priority: z.enum(["hot", "warm", "cold"]).optional(),
+  preferredLocations: z.array(z.string().trim().min(1).max(120)).max(20).optional(),
+  plotOrFlatSize: z.string().trim().max(120).nullable().optional(),
+  landType: z.string().trim().max(80).nullable().optional(),
+  purchaseTimeline: z.string().trim().max(160).nullable().optional(),
+  officeVisitDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  officeVisitTime: z.string().trim().max(40).nullable().optional(),
+  officeVisitPurpose: z.string().trim().max(200).nullable().optional(),
+  officeVisitStatus: z.enum(["Planned", "Completed", "Pending", "Not Scheduled"]).nullable().optional(),
+  siteVisitDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  siteVisitTime: z.string().trim().max(40).nullable().optional(),
+  siteVisitLocation: z.string().trim().max(160).nullable().optional(),
+  siteVisitStatus: z.enum(["Planned", "Completed", "Pending", "Not Scheduled"]).nullable().optional(),
+  nextFollowUpDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  followUpTime: z.string().trim().max(40).nullable().optional(),
+  followUpPurpose: z.string().trim().max(200).nullable().optional(),
+  followUpStatus: z.enum(["Planned", "Completed", "Pending", "Not Scheduled"]).nullable().optional(),
+  requirementsNotes: z.string().trim().max(2500).nullable().optional(),
+});
+
+export async function updateLeadDetailsAction(
+  input: unknown,
+): Promise<ActionResult> {
+  const parsed = leadDetailsUpdateSchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      status: "error",
+      message: parsed.error.issues[0]?.message ?? "Invalid lead details.",
+    };
+  }
+
+  try {
+    const { supabase } = await requireAuthedUserAndWorkspace(
+      parsed.data.workspaceId,
+    );
+
+    const { data: existingRow, error: fetchErr } = await supabase
+      .from("leads")
+      .select("id, ai_insights")
+      .eq("id", parsed.data.leadId)
+      .eq("workspace_id", parsed.data.workspaceId)
+      .maybeSingle();
+
+    if (fetchErr || !existingRow) {
+      return { status: "error", message: "Lead not found in this workspace." };
+    }
+
+    const locNormalized = extractCanonicalLocations({
+      rawLocations: parsed.data.preferredLocations ?? [],
+    });
+    const canonicalLocations = locNormalized.locations;
+    const locationSummary =
+      canonicalLocations.length > 0
+        ? canonicalLocations.join(", ").slice(0, 160)
+        : null;
+
+    const noteLines = (parsed.data.requirementsNotes ?? "")
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    const prevInsights =
+      existingRow.ai_insights && typeof existingRow.ai_insights === "object"
+        ? (existingRow.ai_insights as Record<string, unknown>)
+        : {};
+    const prevConfidence =
+      prevInsights.field_confidence &&
+      typeof prevInsights.field_confidence === "object"
+        ? (prevInsights.field_confidence as Record<string, unknown>)
+        : {};
+
+    const nextInsights: Record<string, unknown> = {
+      ...prevInsights,
+      confirmed_by_user: true,
+      customer_name: parsed.data.leadName,
+      property_or_product_interest: parsed.data.interest ?? null,
+      budget_text: parsed.data.budgetText ?? null,
+      preferred_location: locationSummary,
+      preferred_locations: canonicalLocations,
+      plot_or_flat_size: parsed.data.plotOrFlatSize ?? null,
+      land_type: parsed.data.landType ?? null,
+      purchase_timeline: parsed.data.purchaseTimeline ?? null,
+      office_visit_date: parsed.data.officeVisitDate ?? null,
+      office_visit_time: parsed.data.officeVisitTime ?? null,
+      office_visit_purpose: parsed.data.officeVisitPurpose ?? null,
+      office_visit_status: parsed.data.officeVisitStatus ?? null,
+      site_visit_date: parsed.data.siteVisitDate ?? null,
+      site_visit_time: parsed.data.siteVisitTime ?? null,
+      site_visit_location: parsed.data.siteVisitLocation ?? null,
+      site_visit_status: parsed.data.siteVisitStatus ?? null,
+      suggested_follow_up_date: parsed.data.nextFollowUpDate ?? null,
+      follow_up_time: parsed.data.followUpTime ?? null,
+      follow_up_purpose: parsed.data.followUpPurpose ?? null,
+      follow_up_status: parsed.data.followUpStatus ?? null,
+      structured_notes: noteLines,
+      field_confidence: {
+        ...prevConfidence,
+        customer_name: "high",
+        interest: "high",
+        budget: "high",
+        location: "high",
+        size: "high",
+        timeline: "high",
+        overall: "high",
+      },
+    };
+
+    const nextFollowUpAtIso = parsed.data.nextFollowUpDate
+      ? `${parsed.data.nextFollowUpDate}T10:00:00+05:30`
+      : null;
+
+    const updatePayload: Record<string, unknown> = {
+      lead_name: parsed.data.leadName,
+      interest: parsed.data.interest ?? null,
+      budget: parsed.data.budget ?? null,
+      location: locationSummary,
+      requirements: parsed.data.requirementsNotes ?? null,
+      next_follow_up_at: nextFollowUpAtIso,
+      ai_insights: nextInsights,
+      ...(parsed.data.priority ? { priority: parsed.data.priority } : {}),
+    };
+
+    let { error: updErr } = await supabase
+      .from("leads")
+      .update(updatePayload)
+      .eq("id", parsed.data.leadId)
+      .eq("workspace_id", parsed.data.workspaceId);
+
+    if (updErr && /column .*ai_insights/i.test(updErr.message ?? "")) {
+      const basePayload = { ...updatePayload };
+      delete basePayload.ai_insights;
+      const retry = await supabase
+        .from("leads")
+        .update(basePayload)
+        .eq("id", parsed.data.leadId)
+        .eq("workspace_id", parsed.data.workspaceId);
+      updErr = retry.error;
+    }
+
+    if (updErr) {
+      return { status: "error", message: formatDbError(updErr) };
+    }
+
+    revalidateAllModules();
+    revalidatePath(`/leads/${parsed.data.leadId}`);
+    return { status: "success", message: "Lead details updated." };
+  } catch (err) {
+    return {
+      status: "error",
+      message: err instanceof Error ? err.message : "Unable to update lead details.",
     };
   }
 }

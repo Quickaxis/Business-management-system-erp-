@@ -19,6 +19,7 @@ import {
   useCachedModuleSnapshot,
 } from "@/components/cache/module-cache-bridge";
 import { SchemaPendingNotice } from "@/components/feedback/schema-pending-notice";
+import { LeadCaptureJobsBanner } from "@/components/leads/lead-capture-jobs-banner";
 import {
   EmptyState,
   ErrorState,
@@ -97,6 +98,10 @@ export function LeadsManager({
   errorMessage?: string;
 }) {
   const router = useRouter();
+  const handleLeadCaptureCompleted = React.useCallback(() => {
+    invalidateModulesForDomain("lead");
+    router.refresh();
+  }, [router]);
   const { workspaces, activeWorkspace, scopedWorkspaceIds } = useWorkspace();
   const hasLoadError = schemaPending || Boolean(errorMessage);
 
@@ -322,6 +327,12 @@ export function LeadsManager({
 
   return (
     <div className="space-y-5">
+      <LeadCaptureJobsBanner
+        workspaceId={
+          activeWorkspace.kind === "consolidated" ? undefined : activeWorkspace.id
+        }
+        onLeadCompleted={handleLeadCaptureCompleted}
+      />
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-start gap-3">
           <div
