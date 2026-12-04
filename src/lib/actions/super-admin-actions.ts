@@ -418,22 +418,28 @@ export async function deletePlatformUserAction(
       for (let i = snapshots.length - 1; i >= 0; i--) {
         const snap = snapshots[i];
         if (snap.alreadyTransferred || !snap.previousOwnerUserId) continue;
-        const { data, error } = await actorSupabase.rpc(
-          "platform_rollback_workspace_ownership",
-          {
-            p_workspace_id: snap.workspaceId,
-            p_restore_owner_user_id: snap.previousOwnerUserId,
-            p_restore_type: snap.previousType ?? null,
-            p_previous_actor_role: snap.previousActorMembership?.role ?? null,
-            p_previous_actor_status:
-              snap.previousActorMembership?.status ?? null,
-            p_reason: "Rollback after failed permanent user deletion",
-          },
-        );
-        const status = (data as { status?: string } | null)?.status;
-        if (error || !data || status !== "rolled_back") {
+        try {
+          const { data, error } = await actorSupabase.rpc(
+            "platform_rollback_workspace_ownership",
+            {
+              p_workspace_id: snap.workspaceId,
+              p_restore_owner_user_id: snap.previousOwnerUserId,
+              p_restore_type: snap.previousType ?? null,
+              p_previous_actor_role: snap.previousActorMembership?.role ?? null,
+              p_previous_actor_status:
+                snap.previousActorMembership?.status ?? null,
+              p_reason: "Rollback after failed permanent user deletion",
+            },
+          );
+          const status = (data as { status?: string } | null)?.status;
+          if (error || !data || status !== "rolled_back") {
+            errors.push(
+              `Failed to roll back ownership of ${snap.workspaceName}: ${error?.message || `unexpected RPC status (${status ?? "empty"})`}`,
+            );
+          }
+        } catch (err) {
           errors.push(
-            `Failed to roll back ownership of ${snap.workspaceName}: ${error?.message || `unexpected RPC status (${status ?? "empty"})`}`,
+            `Failed to roll back ownership of ${snap.workspaceName}: ${err instanceof Error ? err.message : "RPC transport error"}`,
           );
         }
       }

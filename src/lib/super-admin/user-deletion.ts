@@ -485,10 +485,14 @@ async function runPreAuthCompensation(params: {
     }
   }
 
-  if (transferSnapshots.length > 0) {
+  const rollbackEligibleCount = transferSnapshots.filter(
+    (s) => !s.alreadyTransferred,
+  ).length;
+
+  if (transferSnapshots.length > 0 && rollbackEligibleCount > 0) {
     try {
       await deps.rollbackWorkspaceTransfers(transferSnapshots, actorUserId);
-      transfersRolledBack = transferSnapshots.length;
+      transfersRolledBack = rollbackEligibleCount;
     } catch (err) {
       compensationErrors.push(
         err instanceof Error
@@ -504,6 +508,31 @@ async function runPreAuthCompensation(params: {
     compensationErrors,
     manualRecoveryRequired: compensationErrors.length > 0,
   };
+}
+
+async function recordFailureAuditSafely(params: {
+  deps: UserDeletionDeps;
+  entry: UserDeletionAuditEntry;
+  comp: CompensationOutcome;
+}): Promise<boolean> {
+  const { deps, entry, comp } = params;
+  try {
+    await deps.recordAudit(entry);
+    return false;
+  } catch (auditErr) {
+    const diag =
+      deps.logDiagnostic ?? ((msg, details) => console.error(msg, details));
+    diag("[super-admin/user-deletion] Failure audit logging failed", {
+      targetUserId: entry.targetUserId,
+      actorUserId: entry.actorUserId,
+      membershipsRestored: comp.membershipsRestored,
+      transfersRolledBack: comp.transfersRolledBack,
+      manualRecoveryRequired: comp.manualRecoveryRequired,
+      error:
+        auditErr instanceof Error ? auditErr.message : "Audit insert error",
+    });
+    return true;
+  }
 }
 
 // Single-isolate in-memory lock only; does NOT provide cross-instance distributed locking.
@@ -664,8 +693,10 @@ export async function executePermanentUserDeletion(
             deps,
           });
 
-          await deps
-            .recordAudit({
+          const failureAuditWarning = await recordFailureAuditSafely({
+            deps,
+            comp,
+            entry: {
               actorUserId: auth.actorUserId,
               actorName: auth.actorName,
               action: "user_permanent_delete_failed",
@@ -682,20 +713,23 @@ export async function executePermanentUserDeletion(
                   ? { compensationErrors: comp.compensationErrors }
                   : {}),
               },
-            })
-            .catch(() => undefined);
+            },
+          });
 
           const baseError =
             deleteRes.error ||
             "Failed to delete user from authentication service.";
+          const withCompMsg = comp.manualRecoveryRequired
+            ? `${baseError} Manual recovery is required: ${comp.compensationErrors.join("; ")}`
+            : baseError;
           return {
             status: "error",
             ...(comp.manualRecoveryRequired
               ? { code: "MANUAL_RECOVERY_REQUIRED" }
               : {}),
-            message: comp.manualRecoveryRequired
-              ? `${baseError} Manual recovery is required: ${comp.compensationErrors.join("; ")}`
-              : baseError,
+            message: failureAuditWarning
+              ? `${withCompMsg} Notice: failure audit logging failed and needs attention.`
+              : withCompMsg,
           };
         }
       }
@@ -714,8 +748,10 @@ export async function executePermanentUserDeletion(
           ? preAuthErr.message
           : "Unexpected error deleting user.";
 
-      await deps
-        .recordAudit({
+      const failureAuditWarning = await recordFailureAuditSafely({
+        deps,
+        comp,
+        entry: {
           actorUserId: auth.actorUserId,
           actorName: auth.actorName,
           action: "user_permanent_delete_failed",
@@ -732,17 +768,21 @@ export async function executePermanentUserDeletion(
               ? { compensationErrors: comp.compensationErrors }
               : {}),
           },
-        })
-        .catch(() => undefined);
+        },
+      });
+
+      const withCompMsg = comp.manualRecoveryRequired
+        ? `${errorMessage} Manual recovery is required: ${comp.compensationErrors.join("; ")}`
+        : errorMessage;
 
       return {
         status: "error",
         ...(comp.manualRecoveryRequired
           ? { code: "MANUAL_RECOVERY_REQUIRED" }
           : {}),
-        message: comp.manualRecoveryRequired
-          ? `${errorMessage} Manual recovery is required: ${comp.compensationErrors.join("; ")}`
-          : errorMessage,
+        message: failureAuditWarning
+          ? `${withCompMsg} Notice: failure audit logging failed and needs attention.`
+          : withCompMsg,
       };
     }
 

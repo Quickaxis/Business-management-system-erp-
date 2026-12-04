@@ -949,7 +949,7 @@ test("21. blocks RPC transfer when workspace is owned by a different user (wrong
 });
 
 test("22. handles duplicate/already-transferred workspace idempotently and rolls back only newly transferred workspaces on partial failure", async () => {
-  const { deps, calls, getRolledBackTransfers } = makeHarness(
+  const { deps, calls, audits, getRolledBackTransfers } = makeHarness(
     {
       ownedWorkspaces: [
         { workspaceId: WORKSPACE_ID, workspaceName: "Personal" },
@@ -998,6 +998,7 @@ test("22. handles duplicate/already-transferred workspace idempotently and rolls
   assert.equal(getRolledBackTransfers().length, 2);
   assert.equal(getRolledBackTransfers()[0].alreadyTransferred, true);
   assert.equal(getRolledBackTransfers()[1].alreadyTransferred, false);
+  assert.equal(audits[1].metadata.transfersRolledBack, 1);
   assert.deepEqual(calls, [
     "audit:user_permanent_delete_initiated",
     `transfer:already:${WORKSPACE_ID}`,
@@ -1133,4 +1134,73 @@ test("25. verifies already-transferred branch refuses silent membership mutation
   );
   assert.match(actionsSrc, /status !== "rolled_back"/);
   assert.match(actionsSrc, /Failed to restore workspace memberships/);
+});
+
+test("26. logs sanitized diagnostic and reports audit warning when user_permanent_delete_failed audit write fails", async () => {
+  const { deps, calls, diagnostics } = makeHarness(
+    {
+      ownedWorkspaces: [{ workspaceId: WORKSPACE_ID, workspaceName: "Personal" }],
+    },
+    {
+      deleteAuthUser: async () => {
+        calls.push("deleteAuthUser:fail");
+        return { ok: false, error: "Auth unavailable" };
+      },
+      recordAudit: async (entry) => {
+        if (entry.action === "user_permanent_delete_failed") {
+          calls.push("audit:failed:throw");
+          throw new Error("audit_logs connection lost");
+        }
+        calls.push(`audit:${entry.action}`);
+      },
+    },
+  );
+
+  const res = await executePermanentUserDeletion(
+    {
+      userId: TARGET_ID,
+      confirmEmail: "member@example.com",
+      reason: "Failure audit fallback test",
+    },
+    deps,
+  );
+
+  assert.equal(res.status, "error");
+  assert.match(res.message, /Auth unavailable/);
+  assert.match(res.message, /failure audit logging failed and needs attention/i);
+  assert.equal(diagnostics.length, 1);
+  assert.equal(diagnostics[0].details.targetUserId, TARGET_ID);
+  assert.equal(diagnostics[0].details.membershipsRestored, true);
+  assert.equal(diagnostics[0].details.transfersRolledBack, 1);
+  assert.equal("targetEmail" in diagnostics[0].details, false);
+  assert.deepEqual(calls, [
+    "audit:user_permanent_delete_initiated",
+    `transfer:${WORKSPACE_ID}`,
+    `verifyTransfer:${WORKSPACE_ID}`,
+    "removeMemberships",
+    "deleteAuthUser:fail",
+    "restoreMemberships",
+    "rollbackTransfers:1",
+    "audit:failed:throw",
+  ]);
+});
+
+test("27. verifies per-workspace try/catch in rollbackWorkspaceTransfers and GET DIAGNOSTICS ROW_COUNT in migration", () => {
+  const migrationSql = fs.readFileSync(
+    path.resolve(
+      "supabase/migrations/20261205000001_platform_workspace_ownership_transfer_rpc.sql",
+    ),
+    "utf8",
+  );
+  assert.match(migrationSql, /get diagnostics v_mem_row_count = row_count/i);
+  assert.match(migrationSql, /if v_mem_row_count <> 1 then/i);
+
+  const actionsSrc = fs.readFileSync(
+    path.resolve("src/lib/actions/super-admin-actions.ts"),
+    "utf8",
+  );
+  assert.match(
+    actionsSrc,
+    /rollbackWorkspaceTransfers:[\s\S]*for \(let i = snapshots\.length - 1[\s\S]*try \{[\s\S]*platform_rollback_workspace_ownership[\s\S]*\} catch \(err\)/,
+  );
 });

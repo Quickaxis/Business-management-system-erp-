@@ -246,6 +246,7 @@ declare
   v_actor_name text;
   v_ws record;
   v_target_type text;
+  v_mem_row_count integer;
 begin
   if not private.is_platform_super_admin() then
     raise exception 'Platform Super Admin privileges required';
@@ -287,6 +288,11 @@ begin
            status = p_previous_actor_status
      where workspace_id = p_workspace_id
        and user_id = v_actor_id;
+
+    get diagnostics v_mem_row_count = row_count;
+    if v_mem_row_count <> 1 then
+      raise exception 'Rollback failed: expected to restore 1 actor membership row, updated %', v_mem_row_count;
+    end if;
   else
     delete from public.workspace_members
      where workspace_id = p_workspace_id
