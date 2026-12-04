@@ -15,9 +15,11 @@ import {
   SUPPORT_TOKEN_COOKIE_NAME,
 } from "@/lib/super-admin/super-admin-utils";
 import {
+  AmbiguousTransferError,
   executePermanentUserDeletion,
   isAuthUserNotFoundError,
   loadUserDeletionTargetState,
+  ManualRecoveryRequiredError,
   type SupabaseAuthErrorLike,
   type UserDeletionAuditEntry,
   type UserDeletionMembershipRow,
@@ -333,25 +335,116 @@ export async function deletePlatformUserAction(
         );
       }
 
-      const { data, error } = await actorSupabase.rpc(
-        "platform_transfer_workspace_ownership",
-        {
-          p_workspace_id: workspaceId,
-          p_from_user_id: fromUserId,
-          p_to_user_id: toUserId,
-          p_reason: reason,
-        },
-      );
+      // 1. Capture pre-transfer workspace & actor membership state before calling the RPC.
+      const [{ data: preWs, error: preWsErr }, { data: preMem, error: preMemErr }] =
+        await Promise.all([
+          adminClient
+            .from("workspaces")
+            .select("owner_user_id, type")
+            .eq("id", workspaceId)
+            .maybeSingle(),
+          adminClient
+            .from("workspace_members")
+            .select("role, status")
+            .eq("workspace_id", workspaceId)
+            .eq("user_id", toUserId)
+            .maybeSingle(),
+        ]);
 
-      if (error || !data) {
-        const msg =
-          error?.code === "42883" || error?.code === "PGRST202"
-            ? "Workspace ownership transfer RPC migration (20261205000001) is not yet applied on this database."
-            : error?.message || "Unable to transfer workspace ownership.";
-        throw new Error(`Failed to transfer ownership of ${workspaceName}: ${msg}`);
+      if (preWsErr || !preWs || preMemErr) {
+        throw new Error(
+          `Failed to load pre-transfer state for ${workspaceName}: ${preWsErr?.message || preMemErr?.message || "Workspace not found"}`,
+        );
       }
 
-      const payload = data as {
+      const preTransferOwner = (preWs as { owner_user_id: string }).owner_user_id;
+      const preTransferType = (preWs as { type: string }).type;
+      const preMemRow = preMem as { role: string; status: string } | null;
+      const preActorMembership =
+        preMemRow ? { role: preMemRow.role, status: preMemRow.status } : null;
+
+      let rpcErrorMsg: string | null = null;
+      let rpcData: unknown = null;
+
+      try {
+        const { data, error } = await actorSupabase.rpc(
+          "platform_transfer_workspace_ownership",
+          {
+            p_workspace_id: workspaceId,
+            p_from_user_id: fromUserId,
+            p_to_user_id: toUserId,
+            p_reason: reason,
+          },
+        );
+        if (error || !data) {
+          rpcErrorMsg =
+            error?.code === "42883" || error?.code === "PGRST202"
+              ? "Workspace ownership transfer RPC migration (20261205000001) is not yet applied on this database."
+              : error?.message || "Unable to transfer workspace ownership.";
+        } else {
+          rpcData = data;
+        }
+      } catch (err) {
+        rpcErrorMsg =
+          err instanceof Error ? err.message : "Transfer RPC transport error.";
+      }
+
+      // 2. If RPC failed or response was lost, re-read workspace state before deciding next action.
+      if (rpcErrorMsg !== null) {
+        let postWs: { owner_user_id: string } | null = null;
+        let postWsErrMsg: string | null = null;
+        try {
+          const { data, error } = await adminClient
+            .from("workspaces")
+            .select("owner_user_id")
+            .eq("id", workspaceId)
+            .maybeSingle();
+          if (error) {
+            postWsErrMsg = error.message;
+          } else {
+            postWs = data as { owner_user_id: string } | null;
+          }
+        } catch (reReadErr) {
+          postWsErrMsg =
+            reReadErr instanceof Error
+              ? reReadErr.message
+              : "Verification read transport error";
+        }
+
+        if (postWsErrMsg || !postWs) {
+          throw new ManualRecoveryRequiredError(
+            `Transfer RPC failed for ${workspaceName} (${workspaceId}: ${rpcErrorMsg}) and post-failure ownership verification failed (${postWsErrMsg || "Workspace not found"}). Manual recovery is required.`,
+          );
+        }
+
+        const postOwner = postWs.owner_user_id;
+        if (postOwner === preTransferOwner) {
+          throw new Error(
+            `Failed to transfer ownership of ${workspaceName}: ${rpcErrorMsg}`,
+          );
+        }
+
+        if (postOwner === toUserId) {
+          // Transfer actually committed before response was lost: provide recoverable snapshot for rollback.
+          throw new AmbiguousTransferError(
+            `Transfer RPC response was lost for ${workspaceName} (${rpcErrorMsg}), but ownership changed to acting Super Admin; rolling back.`,
+            {
+              workspaceId,
+              workspaceName,
+              previousOwnerUserId: preTransferOwner,
+              previousType: preTransferType,
+              alreadyTransferred: false,
+              previousActorMembership: preActorMembership,
+            },
+          );
+        }
+
+        throw new ManualRecoveryRequiredError(
+          `Transfer RPC failed for ${workspaceName} (${workspaceId}: ${rpcErrorMsg}) and workspace owner is in an unexpected state. Manual recovery is required.`,
+        );
+      }
+
+      const payload = rpcData as {
         already_transferred?: boolean;
         previous_owner_user_id?: string | null;
         previous_type?: string;

@@ -3,9 +3,11 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import {
+  AmbiguousTransferError,
   evaluateUserDeletionEligibility,
   executePermanentUserDeletion,
   loadUserDeletionTargetState,
+  ManualRecoveryRequiredError,
   type TargetStateQueryAdapter,
   type UserDeletionAuditEntry,
   type UserDeletionDeps,
@@ -1272,6 +1274,94 @@ test("28. records exact partial rollback count (2 of 3) and manualRecoveryRequir
     "deleteAuthUser:fail",
     "restoreMemberships",
     "rollbackTransfers:partial",
+    "audit:user_permanent_delete_failed",
+  ]);
+});
+
+test("29. rolls back committed transfer when RPC response is lost (AmbiguousTransferError)", async () => {
+  const { deps, calls, audits, getRolledBackTransfers } = makeHarness(
+    {
+      ownedWorkspaces: [{ workspaceId: WORKSPACE_ID, workspaceName: "Personal" }],
+    },
+    {
+      transferWorkspaceOwnership: async ({
+        workspaceId,
+        workspaceName,
+        fromUserId,
+      }) => {
+        calls.push(`transfer:ambiguous:${workspaceId}`);
+        throw new AmbiguousTransferError(
+          `Transfer RPC response was lost for ${workspaceName} (network timeout), but ownership changed to acting Super Admin; rolling back.`,
+          {
+            workspaceId,
+            workspaceName,
+            previousOwnerUserId: fromUserId,
+            previousType: "personal",
+            alreadyTransferred: false,
+            previousActorMembership: null,
+          },
+        );
+      },
+    },
+  );
+
+  const res = await executePermanentUserDeletion(
+    {
+      userId: TARGET_ID,
+      confirmEmail: "member@example.com",
+      reason: "Ambiguous transfer response test",
+    },
+    deps,
+  );
+
+  assert.equal(res.status, "error");
+  assert.match(res.message, /response was lost/i);
+  assert.equal(getRolledBackTransfers().length, 1);
+  assert.equal(audits[1].metadata.transfersRolledBack, 1);
+  assert.equal(audits[1].metadata.manualRecoveryRequired, false);
+  assert.deepEqual(calls, [
+    "audit:user_permanent_delete_initiated",
+    `transfer:ambiguous:${WORKSPACE_ID}`,
+    "rollbackTransfers:1",
+    "audit:user_permanent_delete_failed",
+  ]);
+});
+
+test("30. reports MANUAL_RECOVERY_REQUIRED and workspace identity when post-failure verification read is inconclusive", async () => {
+  const { deps, calls, audits } = makeHarness(
+    {
+      ownedWorkspaces: [
+        { workspaceId: WORKSPACE_ID, workspaceName: "Tora developers" },
+      ],
+    },
+    {
+      transferWorkspaceOwnership: async ({ workspaceId, workspaceName }) => {
+        calls.push(`transfer:inconclusive:${workspaceId}`);
+        throw new ManualRecoveryRequiredError(
+          `Transfer RPC failed for ${workspaceName} (${workspaceId}: timeout) and post-failure ownership verification failed (DB unreachable). Manual recovery is required.`,
+        );
+      },
+    },
+  );
+
+  const res = await executePermanentUserDeletion(
+    {
+      userId: TARGET_ID,
+      confirmEmail: "member@example.com",
+      reason: "Inconclusive verification test",
+    },
+    deps,
+  );
+
+  assert.equal(res.status, "error");
+  assert.equal(res.code, "MANUAL_RECOVERY_REQUIRED");
+  assert.match(res.message, /Tora developers/);
+  assert.match(res.message, /Manual recovery is required/i);
+  assert.equal(audits[1].metadata.manualRecoveryRequired, true);
+  assert.equal(audits[1].metadata.transfersRolledBack, 0);
+  assert.deepEqual(calls, [
+    "audit:user_permanent_delete_initiated",
+    `transfer:inconclusive:${WORKSPACE_ID}`,
     "audit:user_permanent_delete_failed",
   ]);
 });

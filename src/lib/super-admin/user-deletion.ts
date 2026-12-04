@@ -155,6 +155,23 @@ export class EligibilityCheckFailedError extends Error {
   }
 }
 
+export class ManualRecoveryRequiredError extends Error {
+  readonly code = "MANUAL_RECOVERY_REQUIRED" as const;
+  constructor(message: string) {
+    super(message);
+    this.name = "ManualRecoveryRequiredError";
+  }
+}
+
+export class AmbiguousTransferError extends Error {
+  readonly recoverableSnapshot: WorkspaceTransferSnapshot;
+  constructor(message: string, recoverableSnapshot: WorkspaceTransferSnapshot) {
+    super(message);
+    this.name = "AmbiguousTransferError";
+    this.recoverableSnapshot = recoverableSnapshot;
+  }
+}
+
 /**
  * Loads target user state with strict fail-closed error checking on every
  * safety-critical query. Any query error throws EligibilityCheckFailedError
@@ -753,6 +770,12 @@ export async function executePermanentUserDeletion(
         }
       }
     } catch (preAuthErr) {
+      // If an ambiguous transfer RPC actually committed in DB before response was lost,
+      // attach its recoverable snapshot so compensation rolls it back safely.
+      if (preAuthErr instanceof AmbiguousTransferError) {
+        transferSnapshots.push(preAuthErr.recoverableSnapshot);
+      }
+
       // Only pre-Auth failures reach here; restore memberships and roll back transfers safely.
       const comp = await runPreAuthCompensation({
         target,
@@ -762,6 +785,10 @@ export async function executePermanentUserDeletion(
         deps,
       });
 
+      const manualRecoveryRequired =
+        comp.manualRecoveryRequired ||
+        preAuthErr instanceof ManualRecoveryRequiredError;
+
       const errorMessage =
         preAuthErr instanceof Error
           ? preAuthErr.message
@@ -769,7 +796,10 @@ export async function executePermanentUserDeletion(
 
       const failureAuditWarning = await recordFailureAuditSafely({
         deps,
-        comp,
+        comp: {
+          ...comp,
+          manualRecoveryRequired,
+        },
         entry: {
           actorUserId: auth.actorUserId,
           actorName: auth.actorName,
@@ -782,7 +812,7 @@ export async function executePermanentUserDeletion(
             error: errorMessage,
             membershipsRestored: comp.membershipsRestored,
             transfersRolledBack: comp.transfersRolledBack,
-            manualRecoveryRequired: comp.manualRecoveryRequired,
+            manualRecoveryRequired,
             ...(comp.compensationErrors.length > 0
               ? { compensationErrors: comp.compensationErrors }
               : {}),
@@ -796,7 +826,7 @@ export async function executePermanentUserDeletion(
 
       return {
         status: "error",
-        ...(comp.manualRecoveryRequired
+        ...(manualRecoveryRequired
           ? { code: "MANUAL_RECOVERY_REQUIRED" }
           : {}),
         message: failureAuditWarning
