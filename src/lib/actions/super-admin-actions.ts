@@ -22,6 +22,8 @@ import {
   type UserDeletionAuditEntry,
   type UserDeletionMembershipRow,
   type UserDeletionTargetState,
+  type WorkspaceRollbackFailure,
+  type WorkspaceRollbackResult,
   type WorkspaceTransferSnapshot,
 } from "@/lib/super-admin/user-deletion";
 import { requirePlatformSuperAdminMutation } from "@/lib/auth/super-admin";
@@ -408,13 +410,25 @@ export async function deletePlatformUserAction(
       return mem?.role === "owner" && mem?.status === "active";
     },
 
-    rollbackWorkspaceTransfers: async (snapshots) => {
+    rollbackWorkspaceTransfers: async (
+      snapshots,
+    ): Promise<WorkspaceRollbackResult> => {
+      const eligible = snapshots.filter(
+        (s) => !s.alreadyTransferred && Boolean(s.previousOwnerUserId),
+      );
       if (!actorSupabase) {
-        throw new Error(
-          "Authenticated Super Admin session unavailable for workspace ownership rollback.",
-        );
+        return {
+          rolledBackWorkspaceIds: [],
+          failed: eligible.map((s) => ({
+            workspaceId: s.workspaceId,
+            workspaceName: s.workspaceName,
+            error:
+              "Authenticated Super Admin session unavailable for workspace ownership rollback.",
+          })),
+        };
       }
-      const errors: string[] = [];
+      const rolledBackWorkspaceIds: string[] = [];
+      const failed: WorkspaceRollbackFailure[] = [];
       for (let i = snapshots.length - 1; i >= 0; i--) {
         const snap = snapshots[i];
         if (snap.alreadyTransferred || !snap.previousOwnerUserId) continue;
@@ -433,19 +447,25 @@ export async function deletePlatformUserAction(
           );
           const status = (data as { status?: string } | null)?.status;
           if (error || !data || status !== "rolled_back") {
-            errors.push(
-              `Failed to roll back ownership of ${snap.workspaceName}: ${error?.message || `unexpected RPC status (${status ?? "empty"})`}`,
-            );
+            failed.push({
+              workspaceId: snap.workspaceId,
+              workspaceName: snap.workspaceName,
+              error:
+                error?.message || `unexpected RPC status (${status ?? "empty"})`,
+            });
+          } else {
+            rolledBackWorkspaceIds.push(snap.workspaceId);
           }
         } catch (err) {
-          errors.push(
-            `Failed to roll back ownership of ${snap.workspaceName}: ${err instanceof Error ? err.message : "RPC transport error"}`,
-          );
+          failed.push({
+            workspaceId: snap.workspaceId,
+            workspaceName: snap.workspaceName,
+            error:
+              err instanceof Error ? err.message : "RPC transport error",
+          });
         }
       }
-      if (errors.length > 0) {
-        throw new Error(errors.join("; "));
-      }
+      return { rolledBackWorkspaceIds, failed };
     },
 
     removeWorkspaceMemberships: async (userId: string) => {

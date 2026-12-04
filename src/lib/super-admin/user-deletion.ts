@@ -62,6 +62,17 @@ export interface WorkspaceTransferSnapshot {
   } | null;
 }
 
+export interface WorkspaceRollbackFailure {
+  workspaceId: string;
+  workspaceName: string;
+  error: string;
+}
+
+export interface WorkspaceRollbackResult {
+  rolledBackWorkspaceIds: string[];
+  failed: WorkspaceRollbackFailure[];
+}
+
 export interface UserDeletionEligibilityResult {
   allowed: boolean;
   code?:
@@ -422,7 +433,7 @@ export interface UserDeletionDeps {
   rollbackWorkspaceTransfers: (
     snapshots: WorkspaceTransferSnapshot[],
     actorUserId: string,
-  ) => Promise<void>;
+  ) => Promise<WorkspaceRollbackResult>;
   removeWorkspaceMemberships: (userId: string) => Promise<void>;
   restoreWorkspaceMemberships: (
     rows: UserDeletionMembershipRow[],
@@ -491,8 +502,16 @@ async function runPreAuthCompensation(params: {
 
   if (transferSnapshots.length > 0 && rollbackEligibleCount > 0) {
     try {
-      await deps.rollbackWorkspaceTransfers(transferSnapshots, actorUserId);
-      transfersRolledBack = rollbackEligibleCount;
+      const rollbackRes = await deps.rollbackWorkspaceTransfers(
+        transferSnapshots,
+        actorUserId,
+      );
+      transfersRolledBack = rollbackRes.rolledBackWorkspaceIds.length;
+      for (const failure of rollbackRes.failed) {
+        compensationErrors.push(
+          `Failed to roll back ownership of ${failure.workspaceName}: ${failure.error}`,
+        );
+      }
     } catch (err) {
       compensationErrors.push(
         err instanceof Error

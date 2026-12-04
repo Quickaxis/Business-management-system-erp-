@@ -18,6 +18,7 @@ const ACTOR_ID = "11111111-1111-4111-8111-111111111111";
 const TARGET_ID = "22222222-2222-4222-8222-222222222222";
 const WORKSPACE_ID = "33333333-3333-4333-8333-333333333333";
 const WORKSPACE_ID_2 = "44444444-4444-4444-8444-444444444444";
+const WORKSPACE_ID_3 = "55555555-5555-4555-8555-555555555555";
 
 function makeTargetState(
   overrides: Partial<UserDeletionTargetState> = {},
@@ -145,6 +146,12 @@ function makeHarness(
     rollbackWorkspaceTransfers: async (snapshots) => {
       calls.push(`rollbackTransfers:${snapshots.length}`);
       rolledBackTransfers = snapshots;
+      return {
+        rolledBackWorkspaceIds: snapshots
+          .filter((s) => !s.alreadyTransferred)
+          .map((s) => s.workspaceId),
+        failed: [],
+      };
     },
     removeWorkspaceMemberships: async () => {
       calls.push("removeMemberships");
@@ -1203,4 +1210,68 @@ test("27. verifies per-workspace try/catch in rollbackWorkspaceTransfers and GET
     actionsSrc,
     /rollbackWorkspaceTransfers:[\s\S]*for \(let i = snapshots\.length - 1[\s\S]*try \{[\s\S]*platform_rollback_workspace_ownership[\s\S]*\} catch \(err\)/,
   );
+});
+
+test("28. records exact partial rollback count (2 of 3) and manualRecoveryRequired when 1 of 3 workspace rollbacks fails", async () => {
+  const { deps, calls, audits } = makeHarness(
+    {
+      ownedWorkspaces: [
+        { workspaceId: WORKSPACE_ID, workspaceName: "Personal" },
+        { workspaceId: WORKSPACE_ID_2, workspaceName: "Tora developers" },
+        { workspaceId: WORKSPACE_ID_3, workspaceName: "Branch Ops" },
+      ],
+    },
+    {
+      deleteAuthUser: async () => {
+        calls.push("deleteAuthUser:fail");
+        return { ok: false, error: "Auth unavailable" };
+      },
+      rollbackWorkspaceTransfers: async () => {
+        calls.push("rollbackTransfers:partial");
+        return {
+          rolledBackWorkspaceIds: [WORKSPACE_ID_3, WORKSPACE_ID],
+          failed: [
+            {
+              workspaceId: WORKSPACE_ID_2,
+              workspaceName: "Tora developers",
+              error: "RPC timeout",
+            },
+          ],
+        };
+      },
+    },
+  );
+
+  const res = await executePermanentUserDeletion(
+    {
+      userId: TARGET_ID,
+      confirmEmail: "member@example.com",
+      reason: "Partial 3-workspace rollback test",
+    },
+    deps,
+  );
+
+  assert.equal(res.status, "error");
+  assert.equal(res.code, "MANUAL_RECOVERY_REQUIRED");
+  assert.match(res.message, /Manual recovery is required/i);
+  assert.match(res.message, /Tora developers: RPC timeout/);
+  assert.equal(audits[1].metadata.transfersRolledBack, 2);
+  assert.equal(audits[1].metadata.manualRecoveryRequired, true);
+  assert.deepEqual(audits[1].metadata.compensationErrors, [
+    "Failed to roll back ownership of Tora developers: RPC timeout",
+  ]);
+  assert.deepEqual(calls, [
+    "audit:user_permanent_delete_initiated",
+    `transfer:${WORKSPACE_ID}`,
+    `verifyTransfer:${WORKSPACE_ID}`,
+    `transfer:${WORKSPACE_ID_2}`,
+    `verifyTransfer:${WORKSPACE_ID_2}`,
+    `transfer:${WORKSPACE_ID_3}`,
+    `verifyTransfer:${WORKSPACE_ID_3}`,
+    "removeMemberships",
+    "deleteAuthUser:fail",
+    "restoreMemberships",
+    "rollbackTransfers:partial",
+    "audit:user_permanent_delete_failed",
+  ]);
 });
