@@ -6,6 +6,7 @@ import {
   AmbiguousTransferError,
   evaluateUserDeletionEligibility,
   executePermanentUserDeletion,
+  executeTransferWithRecovery,
   loadUserDeletionTargetState,
   ManualRecoveryRequiredError,
   type TargetStateQueryAdapter,
@@ -1364,4 +1365,173 @@ test("30. reports MANUAL_RECOVERY_REQUIRED and workspace identity when post-fail
     `transfer:inconclusive:${WORKSPACE_ID}`,
     "audit:user_permanent_delete_failed",
   ]);
+});
+
+test("31. executeTransferWithRecovery rejects pre-transfer owner mismatch without calling RPC", async () => {
+  let rpcCalled = false;
+  await assert.rejects(
+    () =>
+      executeTransferWithRecovery({
+        workspaceId: WORKSPACE_ID,
+        workspaceName: "Personal",
+        fromUserId: TARGET_ID,
+        toUserId: ACTOR_ID,
+        readState: async () => ({
+          workspace: { owner_user_id: ACTOR_ID, type: "personal" },
+          actorMembership: { role: "owner", status: "active" },
+        }),
+        callTransferRpc: async () => {
+          rpcCalled = true;
+          return { data: {} };
+        },
+      }),
+    /Workspace ownership mismatch for Personal/i,
+  );
+  assert.equal(rpcCalled, false);
+});
+
+test("32. executeTransferWithRecovery detects committed transfer on lost RPC response and enables rollback", async () => {
+  let readCount = 0;
+  const { deps, calls, audits, getRolledBackTransfers } = makeHarness(
+    {
+      ownedWorkspaces: [{ workspaceId: WORKSPACE_ID, workspaceName: "Personal" }],
+    },
+    {
+      transferWorkspaceOwnership: ({ workspaceId, workspaceName, fromUserId, toUserId }) =>
+        executeTransferWithRecovery({
+          workspaceId,
+          workspaceName,
+          fromUserId,
+          toUserId,
+          readState: async () => {
+            readCount += 1;
+            if (readCount === 1) {
+              return {
+                workspace: { owner_user_id: TARGET_ID, type: "personal" },
+                actorMembership: null,
+              };
+            }
+            return {
+              workspace: { owner_user_id: ACTOR_ID, type: "company" },
+              actorMembership: { role: "owner", status: "active" },
+            };
+          },
+          callTransferRpc: async () => {
+            throw new Error("504 Gateway Timeout");
+          },
+        }),
+    },
+  );
+
+  const res = await executePermanentUserDeletion(
+    {
+      userId: TARGET_ID,
+      confirmEmail: "member@example.com",
+      reason: "Action-level lost RPC response test",
+    },
+    deps,
+  );
+
+  assert.equal(res.status, "error");
+  assert.match(res.message, /504 Gateway Timeout/);
+  assert.equal(getRolledBackTransfers().length, 1);
+  assert.equal(getRolledBackTransfers()[0].previousOwnerUserId, TARGET_ID);
+  assert.equal(getRolledBackTransfers()[0].previousType, "personal");
+  assert.equal(getRolledBackTransfers()[0].previousActorMembership, null);
+  assert.equal(audits[1].metadata.transfersRolledBack, 1);
+  assert.equal(audits[1].metadata.manualRecoveryRequired, false);
+  assert.deepEqual(calls, [
+    "audit:user_permanent_delete_initiated",
+    "rollbackTransfers:1",
+    "audit:user_permanent_delete_failed",
+  ]);
+});
+
+test("33. executeTransferWithRecovery classifies unchanged owner and unchanged membership as normal failure", async () => {
+  await assert.rejects(
+    () =>
+      executeTransferWithRecovery({
+        workspaceId: WORKSPACE_ID,
+        workspaceName: "Tora developers",
+        fromUserId: TARGET_ID,
+        toUserId: ACTOR_ID,
+        readState: async () => ({
+          workspace: { owner_user_id: TARGET_ID, type: "company" },
+          actorMembership: { role: "viewer", status: "active" },
+        }),
+        callTransferRpc: async () => ({ error: "RPC permission denied" }),
+      }),
+    (err: unknown) => {
+      assert.ok(err instanceof Error);
+      assert.equal(err instanceof ManualRecoveryRequiredError, false);
+      assert.equal(err instanceof AmbiguousTransferError, false);
+      assert.match(err.message, /Failed to transfer ownership of Tora developers: RPC permission denied/);
+      return true;
+    },
+  );
+});
+
+test("34. executeTransferWithRecovery classifies mismatched post-failure membership as MANUAL_RECOVERY_REQUIRED", async () => {
+  let readCount = 0;
+  await assert.rejects(
+    () =>
+      executeTransferWithRecovery({
+        workspaceId: WORKSPACE_ID,
+        workspaceName: "Personal",
+        fromUserId: TARGET_ID,
+        toUserId: ACTOR_ID,
+        readState: async () => {
+          readCount += 1;
+          if (readCount === 1) {
+            return {
+              workspace: { owner_user_id: TARGET_ID, type: "personal" },
+              actorMembership: null,
+            };
+          }
+          return {
+            workspace: { owner_user_id: ACTOR_ID, type: "company" },
+            actorMembership: { role: "member", status: "active" },
+          };
+        },
+        callTransferRpc: async () => ({ error: "Connection reset" }),
+      }),
+    (err: unknown) => {
+      assert.ok(err instanceof ManualRecoveryRequiredError);
+      assert.equal(err.code, "MANUAL_RECOVERY_REQUIRED");
+      assert.match(err.message, /Personal/);
+      assert.match(err.message, /post-failure state is inconsistent/i);
+      return true;
+    },
+  );
+});
+
+test("35. executeTransferWithRecovery classifies inconclusive post-failure verification read as MANUAL_RECOVERY_REQUIRED", async () => {
+  let readCount = 0;
+  await assert.rejects(
+    () =>
+      executeTransferWithRecovery({
+        workspaceId: WORKSPACE_ID,
+        workspaceName: "Tora developers",
+        fromUserId: TARGET_ID,
+        toUserId: ACTOR_ID,
+        readState: async () => {
+          readCount += 1;
+          if (readCount === 1) {
+            return {
+              workspace: { owner_user_id: TARGET_ID, type: "company" },
+              actorMembership: null,
+            };
+          }
+          throw new Error("Admin DB read timeout");
+        },
+        callTransferRpc: async () => ({ error: "RPC timeout" }),
+      }),
+    (err: unknown) => {
+      assert.ok(err instanceof ManualRecoveryRequiredError);
+      assert.equal(err.code, "MANUAL_RECOVERY_REQUIRED");
+      assert.match(err.message, /Tora developers/);
+      assert.match(err.message, /Admin DB read timeout/);
+      return true;
+    },
+  );
 });

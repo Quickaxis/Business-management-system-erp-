@@ -172,6 +172,163 @@ export class AmbiguousTransferError extends Error {
   }
 }
 
+export interface TransferWorkspaceAndActorState {
+  workspace: { owner_user_id: string; type: string } | null;
+  actorMembership: { role: string; status: string } | null;
+  error?: string | null;
+}
+
+export interface TransferRpcPayload {
+  already_transferred?: boolean;
+  previous_owner_user_id?: string | null;
+  previous_type?: string;
+  previous_actor_role?: string | null;
+  previous_actor_status?: string | null;
+}
+
+function isSameActorMembership(
+  a: { role: string; status: string } | null,
+  b: { role: string; status: string } | null,
+): boolean {
+  if (a === null && b === null) return true;
+  if (a === null || b === null) return false;
+  return a.role === b.role && a.status === b.status;
+}
+
+/**
+ * Executes a workspace ownership transfer RPC with pre-transfer owner validation
+ * and post-failure state classification for safe ambiguous-outcome recovery.
+ */
+export async function executeTransferWithRecovery(params: {
+  workspaceId: string;
+  workspaceName: string;
+  fromUserId: string;
+  toUserId: string;
+  readState: (
+    workspaceId: string,
+    actorUserId: string,
+  ) => Promise<TransferWorkspaceAndActorState>;
+  callTransferRpc: () => Promise<
+    { data: TransferRpcPayload; error?: never } | { data?: never; error: string }
+  >;
+}): Promise<WorkspaceTransferSnapshot> {
+  const {
+    workspaceId,
+    workspaceName,
+    fromUserId,
+    toUserId,
+    readState,
+    callTransferRpc,
+  } = params;
+
+  const preState = await readState(workspaceId, toUserId);
+  if (preState.error || !preState.workspace) {
+    throw new Error(
+      `Failed to load pre-transfer state for ${workspaceName}: ${preState.error || "Workspace not found"}`,
+    );
+  }
+
+  const preTransferOwner = preState.workspace.owner_user_id;
+  const preTransferType = preState.workspace.type;
+  const preActorMembership = preState.actorMembership;
+
+  if (preTransferOwner !== fromUserId) {
+    throw new Error(
+      `Workspace ownership mismatch for ${workspaceName}: expected current owner ${fromUserId}, found ${preTransferOwner}.`,
+    );
+  }
+
+  let rpcErrorMsg: string | null = null;
+  let rpcData: TransferRpcPayload | null = null;
+
+  try {
+    const rpcRes = await callTransferRpc();
+    if ("error" in rpcRes && rpcRes.error !== undefined) {
+      rpcErrorMsg = rpcRes.error;
+    } else if (rpcRes.data) {
+      rpcData = rpcRes.data;
+    } else {
+      rpcErrorMsg = "Unable to transfer workspace ownership.";
+    }
+  } catch (err) {
+    rpcErrorMsg =
+      err instanceof Error ? err.message : "Transfer RPC transport error.";
+  }
+
+  if (rpcErrorMsg !== null) {
+    let postState: TransferWorkspaceAndActorState;
+    try {
+      postState = await readState(workspaceId, toUserId);
+    } catch (reReadErr) {
+      const msg =
+        reReadErr instanceof Error
+          ? reReadErr.message
+          : "Verification read transport error";
+      throw new ManualRecoveryRequiredError(
+        `Transfer RPC failed for ${workspaceName} (${workspaceId}: ${rpcErrorMsg}) and post-failure verification failed (${msg}). Manual recovery is required.`,
+      );
+    }
+
+    if (postState.error || !postState.workspace) {
+      throw new ManualRecoveryRequiredError(
+        `Transfer RPC failed for ${workspaceName} (${workspaceId}: ${rpcErrorMsg}) and post-failure verification failed (${postState.error || "Workspace not found"}). Manual recovery is required.`,
+      );
+    }
+
+    const postOwner = postState.workspace.owner_user_id;
+    const postMem = postState.actorMembership;
+
+    if (
+      postOwner === preTransferOwner &&
+      isSameActorMembership(postMem, preActorMembership)
+    ) {
+      throw new Error(
+        `Failed to transfer ownership of ${workspaceName}: ${rpcErrorMsg}`,
+      );
+    }
+
+    if (
+      postOwner === toUserId &&
+      postMem?.role === "owner" &&
+      postMem?.status === "active"
+    ) {
+      throw new AmbiguousTransferError(
+        `Transfer RPC response was lost for ${workspaceName} (${rpcErrorMsg}), but ownership changed to acting Super Admin; rolling back.`,
+        {
+          workspaceId,
+          workspaceName,
+          previousOwnerUserId: preTransferOwner,
+          previousType: preTransferType,
+          alreadyTransferred: false,
+          previousActorMembership: preActorMembership,
+        },
+      );
+    }
+
+    throw new ManualRecoveryRequiredError(
+      `Transfer RPC failed for ${workspaceName} (${workspaceId}: ${rpcErrorMsg}) and post-failure state is inconsistent (owner=${postOwner}, actorRole=${postMem?.role ?? "none"}, actorStatus=${postMem?.status ?? "none"}). Manual recovery is required.`,
+    );
+  }
+
+  const payload = rpcData ?? {};
+  return {
+    workspaceId,
+    workspaceName,
+    previousOwnerUserId: payload.already_transferred
+      ? null
+      : (payload.previous_owner_user_id ?? fromUserId),
+    previousType: payload.previous_type,
+    alreadyTransferred: Boolean(payload.already_transferred),
+    previousActorMembership:
+      payload.previous_actor_role && payload.previous_actor_status
+        ? {
+            role: payload.previous_actor_role,
+            status: payload.previous_actor_status,
+          }
+        : null,
+  };
+}
+
 /**
  * Loads target user state with strict fail-closed error checking on every
  * safety-critical query. Any query error throws EligibilityCheckFailedError
