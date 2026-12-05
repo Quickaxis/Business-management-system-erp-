@@ -54,10 +54,23 @@ export interface WorkspaceTransferSnapshot {
   workspaceId: string;
   workspaceName: string;
   previousOwnerUserId: string | null;
+  previousType?: string;
+  alreadyTransferred?: boolean;
   previousActorMembership: {
     role: string;
     status: string;
   } | null;
+}
+
+export interface WorkspaceRollbackFailure {
+  workspaceId: string;
+  workspaceName: string;
+  error: string;
+}
+
+export interface WorkspaceRollbackResult {
+  rolledBackWorkspaceIds: string[];
+  failed: WorkspaceRollbackFailure[];
 }
 
 export interface UserDeletionEligibilityResult {
@@ -140,6 +153,180 @@ export class EligibilityCheckFailedError extends Error {
     super(message);
     this.name = "EligibilityCheckFailedError";
   }
+}
+
+export class ManualRecoveryRequiredError extends Error {
+  readonly code = "MANUAL_RECOVERY_REQUIRED" as const;
+  constructor(message: string) {
+    super(message);
+    this.name = "ManualRecoveryRequiredError";
+  }
+}
+
+export class AmbiguousTransferError extends Error {
+  readonly recoverableSnapshot: WorkspaceTransferSnapshot;
+  constructor(message: string, recoverableSnapshot: WorkspaceTransferSnapshot) {
+    super(message);
+    this.name = "AmbiguousTransferError";
+    this.recoverableSnapshot = recoverableSnapshot;
+  }
+}
+
+export interface TransferWorkspaceAndActorState {
+  workspace: { owner_user_id: string; type: string } | null;
+  actorMembership: { role: string; status: string } | null;
+  error?: string | null;
+}
+
+export interface TransferRpcPayload {
+  already_transferred?: boolean;
+  previous_owner_user_id?: string | null;
+  previous_type?: string;
+  previous_actor_role?: string | null;
+  previous_actor_status?: string | null;
+}
+
+function isSameActorMembership(
+  a: { role: string; status: string } | null,
+  b: { role: string; status: string } | null,
+): boolean {
+  if (a === null && b === null) return true;
+  if (a === null || b === null) return false;
+  return a.role === b.role && a.status === b.status;
+}
+
+/**
+ * Executes a workspace ownership transfer RPC with pre-transfer owner validation
+ * and post-failure state classification for safe ambiguous-outcome recovery.
+ */
+export async function executeTransferWithRecovery(params: {
+  workspaceId: string;
+  workspaceName: string;
+  fromUserId: string;
+  toUserId: string;
+  readState: (
+    workspaceId: string,
+    actorUserId: string,
+  ) => Promise<TransferWorkspaceAndActorState>;
+  callTransferRpc: () => Promise<
+    { data: TransferRpcPayload; error?: never } | { data?: never; error: string }
+  >;
+}): Promise<WorkspaceTransferSnapshot> {
+  const {
+    workspaceId,
+    workspaceName,
+    fromUserId,
+    toUserId,
+    readState,
+    callTransferRpc,
+  } = params;
+
+  const preState = await readState(workspaceId, toUserId);
+  if (preState.error || !preState.workspace) {
+    throw new Error(
+      `Failed to load pre-transfer state for ${workspaceName}: ${preState.error || "Workspace not found"}`,
+    );
+  }
+
+  const preTransferOwner = preState.workspace.owner_user_id;
+  const preTransferType = preState.workspace.type;
+  const preActorMembership = preState.actorMembership;
+
+  if (preTransferOwner !== fromUserId) {
+    throw new Error(
+      `Workspace ownership mismatch for ${workspaceName}: expected current owner ${fromUserId}, found ${preTransferOwner}.`,
+    );
+  }
+
+  let rpcErrorMsg: string | null = null;
+  let rpcData: TransferRpcPayload | null = null;
+
+  try {
+    const rpcRes = await callTransferRpc();
+    if ("error" in rpcRes && rpcRes.error !== undefined) {
+      rpcErrorMsg = rpcRes.error;
+    } else if (rpcRes.data) {
+      rpcData = rpcRes.data;
+    } else {
+      rpcErrorMsg = "Unable to transfer workspace ownership.";
+    }
+  } catch (err) {
+    rpcErrorMsg =
+      err instanceof Error ? err.message : "Transfer RPC transport error.";
+  }
+
+  if (rpcErrorMsg !== null) {
+    let postState: TransferWorkspaceAndActorState;
+    try {
+      postState = await readState(workspaceId, toUserId);
+    } catch (reReadErr) {
+      const msg =
+        reReadErr instanceof Error
+          ? reReadErr.message
+          : "Verification read transport error";
+      throw new ManualRecoveryRequiredError(
+        `Transfer RPC failed for ${workspaceName} (${workspaceId}: ${rpcErrorMsg}) and post-failure verification failed (${msg}). Manual recovery is required.`,
+      );
+    }
+
+    if (postState.error || !postState.workspace) {
+      throw new ManualRecoveryRequiredError(
+        `Transfer RPC failed for ${workspaceName} (${workspaceId}: ${rpcErrorMsg}) and post-failure verification failed (${postState.error || "Workspace not found"}). Manual recovery is required.`,
+      );
+    }
+
+    const postOwner = postState.workspace.owner_user_id;
+    const postMem = postState.actorMembership;
+
+    if (
+      postOwner === preTransferOwner &&
+      isSameActorMembership(postMem, preActorMembership)
+    ) {
+      throw new Error(
+        `Failed to transfer ownership of ${workspaceName}: ${rpcErrorMsg}`,
+      );
+    }
+
+    if (
+      postOwner === toUserId &&
+      postMem?.role === "owner" &&
+      postMem?.status === "active"
+    ) {
+      throw new AmbiguousTransferError(
+        `Transfer RPC response was lost for ${workspaceName} (${rpcErrorMsg}), but ownership changed to acting Super Admin; rolling back.`,
+        {
+          workspaceId,
+          workspaceName,
+          previousOwnerUserId: preTransferOwner,
+          previousType: preTransferType,
+          alreadyTransferred: false,
+          previousActorMembership: preActorMembership,
+        },
+      );
+    }
+
+    throw new ManualRecoveryRequiredError(
+      `Transfer RPC failed for ${workspaceName} (${workspaceId}: ${rpcErrorMsg}) and post-failure state is inconsistent (owner=${postOwner}, actorRole=${postMem?.role ?? "none"}, actorStatus=${postMem?.status ?? "none"}). Manual recovery is required.`,
+    );
+  }
+
+  const payload = rpcData ?? {};
+  return {
+    workspaceId,
+    workspaceName,
+    previousOwnerUserId: payload.already_transferred
+      ? null
+      : (payload.previous_owner_user_id ?? fromUserId),
+    previousType: payload.previous_type,
+    alreadyTransferred: Boolean(payload.already_transferred),
+    previousActorMembership:
+      payload.previous_actor_role && payload.previous_actor_status
+        ? {
+            role: payload.previous_actor_role,
+            status: payload.previous_actor_status,
+          }
+        : null,
+  };
 }
 
 /**
@@ -410,6 +597,7 @@ export interface UserDeletionDeps {
     workspaceName: string;
     fromUserId: string;
     toUserId: string;
+    reason: string;
   }) => Promise<WorkspaceTransferSnapshot>;
   verifyWorkspaceOwnershipTransfer: (params: {
     workspaceId: string;
@@ -419,7 +607,7 @@ export interface UserDeletionDeps {
   rollbackWorkspaceTransfers: (
     snapshots: WorkspaceTransferSnapshot[],
     actorUserId: string,
-  ) => Promise<void>;
+  ) => Promise<WorkspaceRollbackResult>;
   removeWorkspaceMemberships: (userId: string) => Promise<void>;
   restoreWorkspaceMemberships: (
     rows: UserDeletionMembershipRow[],
@@ -445,7 +633,99 @@ export interface ExecuteUserDeletionResult {
     alreadyDeleted?: boolean;
     cleanupWarning?: string;
     auditWarning?: boolean;
+    manualRecoveryRequired?: boolean;
   };
+}
+
+interface CompensationOutcome {
+  membershipsRestored: boolean;
+  transfersRolledBack: number;
+  compensationErrors: string[];
+  manualRecoveryRequired: boolean;
+}
+
+async function runPreAuthCompensation(params: {
+  target: UserDeletionTargetState;
+  membershipsRemoved: boolean;
+  transferSnapshots: WorkspaceTransferSnapshot[];
+  actorUserId: string;
+  deps: UserDeletionDeps;
+}): Promise<CompensationOutcome> {
+  const { target, membershipsRemoved, transferSnapshots, actorUserId, deps } =
+    params;
+  const compensationErrors: string[] = [];
+  let membershipsRestored = false;
+  let transfersRolledBack = 0;
+
+  if (membershipsRemoved) {
+    try {
+      await deps.restoreWorkspaceMemberships(target.memberships);
+      membershipsRestored = true;
+    } catch (err) {
+      compensationErrors.push(
+        err instanceof Error
+          ? err.message
+          : "Failed to restore target user's workspace memberships.",
+      );
+    }
+  }
+
+  const rollbackEligibleCount = transferSnapshots.filter(
+    (s) => !s.alreadyTransferred,
+  ).length;
+
+  if (transferSnapshots.length > 0 && rollbackEligibleCount > 0) {
+    try {
+      const rollbackRes = await deps.rollbackWorkspaceTransfers(
+        transferSnapshots,
+        actorUserId,
+      );
+      transfersRolledBack = rollbackRes.rolledBackWorkspaceIds.length;
+      for (const failure of rollbackRes.failed) {
+        compensationErrors.push(
+          `Failed to roll back ownership of ${failure.workspaceName}: ${failure.error}`,
+        );
+      }
+    } catch (err) {
+      compensationErrors.push(
+        err instanceof Error
+          ? err.message
+          : "Failed to roll back transferred workspace ownership.",
+      );
+    }
+  }
+
+  return {
+    membershipsRestored,
+    transfersRolledBack,
+    compensationErrors,
+    manualRecoveryRequired: compensationErrors.length > 0,
+  };
+}
+
+async function recordFailureAuditSafely(params: {
+  deps: UserDeletionDeps;
+  entry: UserDeletionAuditEntry;
+  comp: CompensationOutcome;
+}): Promise<boolean> {
+  const { deps, entry, comp } = params;
+  try {
+    await deps.recordAudit(entry);
+    return false;
+  } catch (auditErr) {
+    const diag =
+      deps.logDiagnostic ?? ((msg, details) => console.error(msg, details));
+    diag("[super-admin/user-deletion] Failure audit logging failed", {
+      targetUserId: entry.targetUserId,
+      actorUserId: entry.actorUserId,
+      membershipsRestored: comp.membershipsRestored,
+      transfersRolledBack: comp.transfersRolledBack,
+      manualRecoveryRequired: comp.manualRecoveryRequired,
+      error:
+        auditErr instanceof Error ? auditErr.message : "Audit insert error",
+    });
+    return true;
+  }
 }
 
 // Single-isolate in-memory lock only; does NOT provide cross-instance distributed locking.
@@ -557,6 +837,7 @@ export async function executePermanentUserDeletion(
           workspaceName: ws.workspaceName,
           fromUserId: target.userId,
           toUserId: auth.actorUserId,
+          reason,
         });
         transferSnapshots.push(snap);
 
@@ -597,19 +878,18 @@ export async function executePermanentUserDeletion(
 
         if (!authDeletionConfirmed) {
           // Auth deletion definitely did not happen (or user still exists): safe to restore memberships and transfers.
-          if (membershipsRemoved) {
-            await deps
-              .restoreWorkspaceMemberships(target.memberships)
-              .catch(() => undefined);
-          }
-          if (transferSnapshots.length > 0) {
-            await deps
-              .rollbackWorkspaceTransfers(transferSnapshots, auth.actorUserId)
-              .catch(() => undefined);
-          }
+          const comp = await runPreAuthCompensation({
+            target,
+            membershipsRemoved,
+            transferSnapshots,
+            actorUserId: auth.actorUserId,
+            deps,
+          });
 
-          await deps
-            .recordAudit({
+          const failureAuditWarning = await recordFailureAuditSafely({
+            deps,
+            comp,
+            entry: {
               actorUserId: auth.actorUserId,
               actorName: auth.actorName,
               action: "user_permanent_delete_failed",
@@ -619,40 +899,65 @@ export async function executePermanentUserDeletion(
               metadata: {
                 targetEmail: target.email,
                 error: deleteRes.error,
-                membershipsRestored: membershipsRemoved,
-                transfersRolledBack: transferSnapshots.length,
+                membershipsRestored: comp.membershipsRestored,
+                transfersRolledBack: comp.transfersRolledBack,
+                manualRecoveryRequired: comp.manualRecoveryRequired,
+                ...(comp.compensationErrors.length > 0
+                  ? { compensationErrors: comp.compensationErrors }
+                  : {}),
               },
-            })
-            .catch(() => undefined);
+            },
+          });
 
+          const baseError =
+            deleteRes.error ||
+            "Failed to delete user from authentication service.";
+          const withCompMsg = comp.manualRecoveryRequired
+            ? `${baseError} Manual recovery is required: ${comp.compensationErrors.join("; ")}`
+            : baseError;
           return {
             status: "error",
-            message:
-              deleteRes.error ||
-              "Failed to delete user from authentication service.",
+            ...(comp.manualRecoveryRequired
+              ? { code: "MANUAL_RECOVERY_REQUIRED" }
+              : {}),
+            message: failureAuditWarning
+              ? `${withCompMsg} Notice: failure audit logging failed and needs attention.`
+              : withCompMsg,
           };
         }
       }
     } catch (preAuthErr) {
+      // If an ambiguous transfer RPC actually committed in DB before response was lost,
+      // attach its recoverable snapshot so compensation rolls it back safely.
+      if (preAuthErr instanceof AmbiguousTransferError) {
+        transferSnapshots.push(preAuthErr.recoverableSnapshot);
+      }
+
       // Only pre-Auth failures reach here; restore memberships and roll back transfers safely.
-      if (membershipsRemoved) {
-        await deps
-          .restoreWorkspaceMemberships(target.memberships)
-          .catch(() => undefined);
-      }
-      if (transferSnapshots.length > 0) {
-        await deps
-          .rollbackWorkspaceTransfers(transferSnapshots, auth.actorUserId)
-          .catch(() => undefined);
-      }
+      const comp = await runPreAuthCompensation({
+        target,
+        membershipsRemoved,
+        transferSnapshots,
+        actorUserId: auth.actorUserId,
+        deps,
+      });
+
+      const manualRecoveryRequired =
+        comp.manualRecoveryRequired ||
+        preAuthErr instanceof ManualRecoveryRequiredError;
 
       const errorMessage =
         preAuthErr instanceof Error
           ? preAuthErr.message
           : "Unexpected error deleting user.";
 
-      await deps
-        .recordAudit({
+      const failureAuditWarning = await recordFailureAuditSafely({
+        deps,
+        comp: {
+          ...comp,
+          manualRecoveryRequired,
+        },
+        entry: {
           actorUserId: auth.actorUserId,
           actorName: auth.actorName,
           action: "user_permanent_delete_failed",
@@ -662,15 +967,28 @@ export async function executePermanentUserDeletion(
           metadata: {
             targetEmail: target.email,
             error: errorMessage,
-            membershipsRestored: membershipsRemoved,
-            transfersRolledBack: transferSnapshots.length,
+            membershipsRestored: comp.membershipsRestored,
+            transfersRolledBack: comp.transfersRolledBack,
+            manualRecoveryRequired,
+            ...(comp.compensationErrors.length > 0
+              ? { compensationErrors: comp.compensationErrors }
+              : {}),
           },
-        })
-        .catch(() => undefined);
+        },
+      });
+
+      const withCompMsg = comp.manualRecoveryRequired
+        ? `${errorMessage} Manual recovery is required: ${comp.compensationErrors.join("; ")}`
+        : errorMessage;
 
       return {
         status: "error",
-        message: errorMessage,
+        ...(manualRecoveryRequired
+          ? { code: "MANUAL_RECOVERY_REQUIRED" }
+          : {}),
+        message: failureAuditWarning
+          ? `${withCompMsg} Notice: failure audit logging failed and needs attention.`
+          : withCompMsg,
       };
     }
 
