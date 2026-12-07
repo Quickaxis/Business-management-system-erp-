@@ -21,7 +21,12 @@ import {
 import {
   isGoogleSttConfigured,
   transcribeAudioStageA,
+  transcribeWithOpenAIWhisper,
 } from "./lead-transcription.ts";
+import {
+  leadCaptureExtractionSchema,
+  normalizeLeadCaptureModelOutput,
+} from "./lead-capture-schema.ts";
 import { extractLeadFromTranscriptStageB } from "./lead-extraction.ts";
 
 function makeJobRow(
@@ -613,3 +618,112 @@ describe("AI Voice Lead Two-Stage Pipeline — Transcription, Extraction, Retry 
     );
   });
 });
+
+describe("voice capture provider regressions", () => {
+  it("uses OpenAI Whisper when configured and preserves the returned transcript", async () => {
+    let requestedUrl = "";
+    const result = await transcribeAudioStageA(
+      {
+        audioBytes: new Uint8Array([0x1a, 0x45, 0xdf, 0xa3]),
+        mimeType: "audio/webm",
+        durationSeconds: 4,
+      },
+      {
+        env: {
+          LEAD_STT_PROVIDER: "auto",
+          OPENAI_API_KEY: "test-key",
+          LEAD_STT_ALLOW_GEMINI_FALLBACK: "false",
+        },
+        fetchFn: async (url) => {
+          requestedUrl = String(url);
+          return new Response(JSON.stringify({
+            text: "Kamal bhai ko Dibrugarh mein plot chahiye.",
+          }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        },
+      },
+    );
+    assert.equal(requestedUrl, "https://api.openai.com/v1/audio/transcriptions");
+    assert.equal(result.provider, "openai_whisper");
+    assert.match(result.transcript, /Kamal bhai/);
+  });
+
+  it("falls back to OpenAI when configured Google STT returns no usable transcript", async () => {
+    let openAiCalled = false;
+    const result = await transcribeAudioStageA(
+      {
+        audioBytes: new Uint8Array([0x1a, 0x45, 0xdf, 0xa3]),
+        mimeType: "audio/webm",
+        durationSeconds: 4,
+      },
+      {
+        env: {
+          LEAD_STT_PROVIDER: "auto",
+          GOOGLE_CLOUD_STT_API_KEY: "google-test-key",
+          OPENAI_API_KEY: "openai-test-key",
+          LEAD_STT_ALLOW_GEMINI_FALLBACK: "false",
+        },
+        fetchFn: async (url) => {
+          if (String(url).startsWith("https://speech.googleapis.com/")) {
+            return new Response(JSON.stringify({ results: [] }), { status: 200 });
+          }
+          openAiCalled = true;
+          return new Response(JSON.stringify({ text: "Customer wants a plot in Dibrugarh." }), { status: 200 });
+        },
+      },
+    );
+    assert.equal(openAiCalled, true);
+    assert.equal(result.provider, "openai_whisper");
+  });
+
+  it("normalizes common Gemini lead output before strict schema validation", () => {
+    const normalized = normalizeLeadCaptureModelOutput({
+      result: {
+        customer_name: "Priya Das",
+        property_or_product_interest: "Residential Plot",
+        budget_min_inr: "₹20,00,000",
+        budget_max_inr: "25 lakh",
+        budget_text: "20–25 lakh",
+        preferred_location: "Dibrugarh",
+        preferred_locations: "Dibrugarh",
+        landmarks_mentioned: [],
+        land_type: null,
+        legal_terms: [],
+        plot_or_flat_size: "2 katha",
+        purchase_timeline: null,
+        customer_intent: "Looking for a plot",
+        customer_requirements: null,
+        customer_objections: "Needs clear documents",
+        customer_statements: [],
+        agent_assumptions: [],
+        lead_temperature: "HOT",
+        lead_score: "82",
+        lead_score_explanation: "Clear interest",
+        recommended_next_action: "Call customer",
+        suggested_follow_up_date: null,
+        spoken_language_summary: "Hinglish",
+        transcription: "Priya wants a plot in Dibrugarh.",
+        field_confidence: {
+          customer_name: "High confidence",
+          interest: "medium",
+          budget: "high",
+          location: "high",
+          size: "low",
+          timeline: "low",
+          overall: "high",
+        },
+      },
+    });
+    const parsed = leadCaptureExtractionSchema.safeParse(normalized);
+    assert.equal(parsed.success, true);
+    if (!parsed.success) return;
+    assert.equal(parsed.data.budget_min_inr, 2_000_000);
+    assert.equal(parsed.data.budget_max_inr, 2_500_000);
+    assert.equal(parsed.data.lead_score, 82);
+    assert.equal(parsed.data.lead_temperature, "hot");
+    assert.equal(parsed.data.transcript, "Priya wants a plot in Dibrugarh.");
+  });
+});
+
