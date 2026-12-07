@@ -8,6 +8,7 @@ import {
   computeSafeLeadMergePatch,
   isPlaceholderLeadName,
   leadCaptureExtractionSchema,
+  normalizeLeadCaptureModelOutput,
   type ExistingLeadSnapshot,
 } from "./lead-capture-schema.ts";
 import { formatLeadCaptureJobSummary, type LeadCaptureJobRecord } from "./lead-capture-types.ts";
@@ -271,5 +272,60 @@ describe("AI Quick Lead Capture Schema & Merge Rules", () => {
     assert.equal(/CRON_SECRET/.test(jobsRoute), false);
     assert.equal(/CRON_SECRET/.test(retryRoute), false);
   });
+  it("normalizes common Gemini JSON variations without inventing a transcript", () => {
+    const modelOutput = normalizeLeadCaptureModelOutput({
+      result: {
+        customer_name: "Priya Das",
+        property_or_product_interest: "Residential Plot",
+        budget_min_inr: "₹20,00,000",
+        budget_max_inr: "25 lakh",
+        budget_text: "20–25 lakh",
+        preferred_location: "Dibrugarh",
+        customer_objections: "Wants clear patta documents",
+        customer_statements: ["Asked for a site visit"],
+        agent_assumptions: [],
+        lead_temperature: "HOT",
+        lead_score: "82",
+        lead_score_explanation: "Clear budget and immediate interest.",
+        recommended_next_action: "Share matching plots and arrange a visit.",
+        suggested_follow_up_date: null,
+        transcription: "Priya Das wants a residential plot in Dibrugarh.",
+        field_confidence: {
+          customer_name: "High confidence",
+          interest: "medium",
+          budget: "high",
+          location: "High",
+          size: "uncertain",
+          timeline: "low",
+          overall: "high",
+        },
+      },
+    });
+
+    const parsed = leadCaptureExtractionSchema.safeParse(modelOutput);
+    assert.equal(parsed.success, true);
+    if (!parsed.success) return;
+    assert.equal(parsed.data.budget_min_inr, 2_000_000);
+    assert.equal(parsed.data.budget_max_inr, 2_500_000);
+    assert.equal(parsed.data.lead_score, 82);
+    assert.equal(parsed.data.lead_temperature, "hot");
+    assert.deepEqual(parsed.data.customer_objections, ["Wants clear patta documents"]);
+    assert.equal(parsed.data.field_confidence.customer_name, "high");
+    assert.equal(parsed.data.field_confidence.size, "low");
+    assert.equal(parsed.data.transcript, "Priya Das wants a residential plot in Dibrugarh.");
+    assert.deepEqual(parsed.data.preferred_locations, []);
+  });
+
+  it("rejects a missing transcript instead of creating a fabricated lead", () => {
+    const parsed = leadCaptureExtractionSchema.safeParse(
+      normalizeLeadCaptureModelOutput({
+        customer_name: "Unknown",
+        lead_score: "not a number",
+        lead_temperature: "unknown",
+      }),
+    );
+    assert.equal(parsed.success, false);
+  });
+
 });
 
