@@ -36,10 +36,97 @@ function cleanNullableString(val: unknown): string | null {
 }
 
 function cleanStringArray(val: unknown): string[] {
-  if (!Array.isArray(val)) return [];
-  return val
+  const values = Array.isArray(val) ? val : typeof val === "string" ? [val] : [];
+  return values
     .map((item) => (typeof item === "string" ? item.trim() : ""))
     .filter((item) => item.length > 0);
+}
+
+function cleanNullableInrAmount(val: unknown): number | null {
+  if (typeof val === "number") {
+    return Number.isFinite(val) && val >= 0 ? val : null;
+  }
+  if (typeof val !== "string") return null;
+
+  const value = val.trim().toLowerCase();
+  if (!value || ["null", "unknown", "n/a", "not mentioned"].includes(value)) {
+    return null;
+  }
+
+  const compact = value
+    .replace(/[₹,]/g, "")
+    .replace(/^(?:inr|rs\.?|rupees?)\s*/i, "")
+    .trim();
+  const match = compact.match(/^(\d+(?:\.\d+)?)\s*(crores?|cr|lakhs?|lacs?|lac|l|thousands?|k)?$/i);
+  if (!match) return null;
+
+  const amount = Number(match[1]);
+  if (!Number.isFinite(amount) || amount < 0) return null;
+
+  const unit = (match[2] ?? "").toLowerCase();
+  const multiplier = /^(?:crores?|cr)$/.test(unit)
+    ? 10_000_000
+    : /^(?:lakhs?|lacs?|lac|l)$/.test(unit)
+      ? 100_000
+      : /^(?:thousands?|k)$/.test(unit)
+        ? 1_000
+        : 1;
+  const result = amount * multiplier;
+  return Number.isFinite(result) ? result : null;
+}
+function cleanLeadScore(val: unknown): number {
+  const parsed =
+    typeof val === "number"
+      ? val
+      : typeof val === "string" && val.trim()
+        ? Number(val.trim())
+        : 0;
+  if (!Number.isFinite(parsed)) return 0;
+  return Math.max(0, Math.min(100, Math.round(parsed)));
+}
+
+function cleanConfidenceLevel(val: unknown): "high" | "medium" | "low" {
+  if (typeof val !== "string") return "low";
+  const value = val.trim().toLowerCase();
+  if (value.includes("high")) return "high";
+  if (value.includes("medium") || value.includes("moderate")) return "medium";
+  return "low";
+}
+
+function cleanFieldConfidence(val: unknown): {
+  customer_name: "high" | "medium" | "low";
+  interest: "high" | "medium" | "low";
+  budget: "high" | "medium" | "low";
+  location: "high" | "medium" | "low";
+  size: "high" | "medium" | "low";
+  timeline: "high" | "medium" | "low";
+  overall: "high" | "medium" | "low";
+} {
+  const source =
+    val && typeof val === "object" && !Array.isArray(val)
+      ? (val as Record<string, unknown>)
+      : {};
+  return {
+    customer_name: cleanConfidenceLevel(source.customer_name ?? source.customerName),
+    interest: cleanConfidenceLevel(source.interest ?? source.property_interest),
+    budget: cleanConfidenceLevel(source.budget),
+    location: cleanConfidenceLevel(source.location),
+    size: cleanConfidenceLevel(source.size),
+    timeline: cleanConfidenceLevel(source.timeline),
+    overall: cleanConfidenceLevel(source.overall),
+  };
+}
+
+function cleanLeadTemperature(val: unknown): "hot" | "warm" | "cold" {
+  if (typeof val !== "string") return "cold";
+  const value = val.trim().toLowerCase();
+  if (value.includes("hot")) return "hot";
+  if (value.includes("warm")) return "warm";
+  return "cold";
+}
+
+function cleanRequiredText(val: unknown, fallback: string): string {
+  return typeof val === "string" && val.trim() ? val.trim() : fallback;
 }
 
 function cleanIsoDate(val: unknown): string | null {
@@ -61,8 +148,14 @@ export const leadCaptureExtractionSchema = z.object({
     cleanNullableString,
     z.string().max(160).nullable(),
   ),
-  budget_min_inr: z.number().finite().nonnegative().nullable(),
-  budget_max_inr: z.number().finite().nonnegative().nullable(),
+  budget_min_inr: z.preprocess(
+    cleanNullableInrAmount,
+    z.number().finite().nonnegative().nullable(),
+  ),
+  budget_max_inr: z.preprocess(
+    cleanNullableInrAmount,
+    z.number().finite().nonnegative().nullable(),
+  ),
   budget_text: z.preprocess(cleanNullableString, z.string().max(160).nullable()),
   preferred_location: z.preprocess(
     cleanNullableString,
@@ -103,10 +196,22 @@ export const leadCaptureExtractionSchema = z.object({
   customer_objections: z.preprocess(cleanStringArray, z.array(z.string().max(300))),
   customer_statements: z.preprocess(cleanStringArray, z.array(z.string().max(400))),
   agent_assumptions: z.preprocess(cleanStringArray, z.array(z.string().max(400))),
-  lead_temperature: z.enum(["hot", "warm", "cold"]),
-  lead_score: z.number().int().min(0).max(100),
-  lead_score_explanation: z.string().trim().min(1).max(600),
-  recommended_next_action: z.string().trim().min(1).max(400),
+  lead_temperature: z.preprocess(
+    cleanLeadTemperature,
+    z.enum(["hot", "warm", "cold"]),
+  ),
+  lead_score: z.preprocess(
+    cleanLeadScore,
+    z.number().int().min(0).max(100),
+  ),
+  lead_score_explanation: z.preprocess(
+    (val) => cleanRequiredText(val, "Score explanation unavailable; review the transcript."),
+    z.string().trim().min(1).max(600),
+  ),
+  recommended_next_action: z.preprocess(
+    (val) => cleanRequiredText(val, "Review the transcript and complete lead qualification."),
+    z.string().trim().min(1).max(400),
+  ),
   suggested_follow_up_date: z.preprocess(cleanIsoDate, z.string().nullable()),
   follow_up_time: z
     .preprocess(cleanNullableString, z.string().max(40).nullable())
@@ -148,8 +253,11 @@ export const leadCaptureExtractionSchema = z.object({
     cleanNullableString,
     z.string().max(120).nullable(),
   ),
-  transcript: z.string().trim().min(1).max(8000),
-  field_confidence: z.object({
+  transcript: z.preprocess(
+    cleanNullableString,
+    z.string().trim().min(1).max(8000),
+  ),
+  field_confidence: z.preprocess(cleanFieldConfidence, z.object({
     customer_name: confidenceLevelSchema,
     interest: confidenceLevelSchema,
     budget: confidenceLevelSchema,
@@ -157,8 +265,35 @@ export const leadCaptureExtractionSchema = z.object({
     size: confidenceLevelSchema,
     timeline: confidenceLevelSchema,
     overall: confidenceLevelSchema,
-  }),
+  })),
 });
+
+/**
+ * Gemini can occasionally return equivalent fields as strings, omit arrays, or
+ * wrap the extraction in a result object. Normalize only representation issues;
+ * a real transcript is still required before a lead can be created.
+ */
+export function normalizeLeadCaptureModelOutput(value: unknown): unknown {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+
+  const root = value as Record<string, unknown>;
+  const nested = [root.lead, root.extracted_lead, root.lead_details, root.result].find(
+    (candidate) =>
+      candidate &&
+      typeof candidate === "object" &&
+      !Array.isArray(candidate),
+  );
+  const source = (nested ?? root) as Record<string, unknown>;
+
+  return {
+    ...source,
+    transcript:
+      source.transcript ??
+      source.verbatim_transcript ??
+      source.transcription ??
+      source.transcript_text,
+  };
+}
 
 export type LeadCaptureExtraction = z.infer<typeof leadCaptureExtractionSchema>;
 
