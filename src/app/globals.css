@@ -1,6 +1,13 @@
 @import "tailwindcss";
 
 :root {
+  /* BizFlow brand identity */
+  --brand-blue: #22c8f2;
+  --brand-indigo: #5145ff;
+  --brand-violet: #a855f7;
+  --brand-gradient: linear-gradient(115deg, #22c8f2 0%, #5145ff 52%, #a855f7 100%);
+  --brand-glow: 0 0 28px rgb(124 58 237 / 18%);
+
   /* Base Warm Editorial Surfaces & Typography */
   --background: #f7f2e8;
   --foreground: #25231f;
@@ -12,8 +19,8 @@
   --muted-foreground: #777164;
 
   /* Primary Charcoal CTA & Active Focus */
-  --primary: #191a17;
-  --primary-hover: #30312b;
+  --primary: #17152b;
+  --primary-hover: #282347;
   --primary-foreground: #fffcf6;
 
   /* Dark Charcoal Sidebar Navigation */
@@ -22,12 +29,12 @@
   --sidebar-muted: #b8b3a8;
   --sidebar-hover: #30312b;
   --sidebar-active: #35372f;
-  --sidebar-accent: #f1b6d2;
+  --sidebar-accent: #9b7bff;
   --sidebar-border: #2c2d27;
 
   /* Pastel Dashboard Accents */
   --pastel-yellow: #f5de78;
-  --pastel-pink: #f1b6d2;
+  --pastel-pink: #d9c7ff;
   --pastel-sage: #b7cca5;
   --pastel-blue: #b8cde8;
   --pastel-lavender: #d4c7e8;
