@@ -116,30 +116,56 @@ export async function transcribeAudioStageA(
   let rawTranscript = "";
   let modelUsed = primaryModel;
   let provider: SttProviderName = "gemini_transcribe";
+  let lastProviderError: unknown = null;
+  const modelAttempts = [
+    { model: primaryModel, provider: "gemini_transcribe" as const },
+    ...(fallbackModel && fallbackModel !== primaryModel
+      ? [{ model: fallbackModel, provider: "gemini_fallback" as const }]
+      : []),
+  ];
 
-  try {
-    rawTranscript = await runModel(primaryModel);
-  } catch (err) {
-    const classified = classifyProviderError(err, "stt");
-    const canTryFallback =
-      Boolean(fallbackModel) &&
-      fallbackModel !== primaryModel &&
-      (classified.retryable || classified.upstreamStatus === 404);
-    if (!canTryFallback || !fallbackModel) {
-      throw err;
+  for (const attempt of modelAttempts) {
+    try {
+      const candidate = (await runModel(attempt.model)).trim();
+      if (candidate) {
+        rawTranscript = candidate;
+        modelUsed = attempt.model;
+        provider = attempt.provider;
+        break;
+      }
+      // Some transcription deployments can return HTTP 200 with no text.
+      // Treat that as a model-level failure and try the configured fallback.
+      console.warn("[lead-capture-stt] model returned an empty transcript", {
+        model: attempt.model,
+      });
+    } catch (err) {
+      lastProviderError = err;
+      const classified = classifyProviderError(err, "stt");
+      const isConfigurationFailure =
+        classified.category === "auth_error" ||
+        classified.category === "config_error" ||
+        classified.category === "stt_config_error";
+      if (isConfigurationFailure) throw err;
+      console.warn("[lead-capture-stt] model request failed", {
+        model: attempt.model,
+        category: classified.category,
+        status: classified.upstreamStatus,
+      });
     }
-    modelUsed = fallbackModel;
-    provider = "gemini_fallback";
-    rawTranscript = await runModel(fallbackModel);
+  }
+
+  if (!rawTranscript.trim()) {
+    if (lastProviderError) {
+      // At least one provider failed; do not mislabel an outage as silent audio.
+      throw lastProviderError;
+    }
+    throw new LeadCapturePipelineError(
+      "Neither configured Gemini model returned a transcript. The recording may be silent or the transcription service returned an empty result.",
+      { category: "invalid_audio", retryable: false, upstreamStatus: 422 },
+    );
   }
 
   const transcript = rawTranscript.trim();
-  if (!transcript) {
-    throw new LeadCapturePipelineError(
-      "No speech could be transcribed from this voice recording.",
-      { category: "invalid_audio", retryable: false, upstreamStatus: 400 },
-    );
-  }
 
   return {
     transcript,
