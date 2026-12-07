@@ -2,39 +2,19 @@ import type { MetadataRoute } from "next";
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: "Business OS — Private Multi-Business Command Centre",
-    short_name: "Business OS",
-    description:
-      "Private multi-business operations, cash flow, people, leads, and personal workspace command centre.",
+    id: "/",
+    name: "BizFlow — Business Management, Simplified",
+    short_name: "BizFlow",
+    description: "One clear workspace for your businesses, people, projects, tasks, leads, and finances.",
     start_url: "/",
     scope: "/",
     display: "standalone",
     orientation: "portrait-primary",
-    background_color: "#f8fafc",
-    theme_color: "#0f172a",
+    background_color: "#080817",
+    theme_color: "#080817",
     icons: [
-      {
-        src: "/icons/icon-192.png",
-        sizes: "192x192",
-        type: "image/png",
-      },
-      {
-        src: "/icons/icon-512.png",
-        sizes: "512x512",
-        type: "image/png",
-      },
-      {
-        src: "/icons/icon-512.png",
-        sizes: "512x512",
-        type: "image/png",
-        purpose: "maskable",
-      },
-      {
-        src: "/icons/icon.svg",
-        sizes: "any",
-        type: "image/svg+xml",
-      },
-    ],
+      { src: "/icons/icon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" },
+      { src: "/icons/icon.svg", sizes: "any", type: "image/svg+xml", purpose: "maskable" }
+    ]
   };
 }
-
