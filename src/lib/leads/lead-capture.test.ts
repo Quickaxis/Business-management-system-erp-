@@ -210,7 +210,7 @@ describe("AI Quick Lead Capture Schema & Merge Rules", () => {
       startedAt: null,
       completedAt: null,
     };
-    assert.match(formatLeadCaptureJobSummary(queued), /processing voice note/i);
+    assert.match(formatLeadCaptureJobSummary(queued), /queued voice note/i);
   });
 
   it("verifies durable worker routes, maxDuration, and migration SQL invariants", () => {

@@ -81,7 +81,7 @@ export async function PATCH(
   }
 
   after(async () => {
-    await drainLeadCaptureQueue({ limit: 3 });
+    await drainLeadCaptureQueue({ limit: 1, followUpBudgetMs: 0 });
   });
 
   return NextResponse.json(

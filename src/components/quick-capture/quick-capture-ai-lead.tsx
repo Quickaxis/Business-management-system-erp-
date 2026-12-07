@@ -130,6 +130,17 @@ export function QuickCaptureAiLead({
       recorder.onstop = () => {
         const cleanMime = mimeType.split(";")[0] || "audio/webm";
         const blob = new Blob(chunksRef.current, { type: cleanMime });
+        if (chunksRef.current.length === 0 || blob.size < 256) {
+          if (audioPreviewUrl) URL.revokeObjectURL(audioPreviewUrl);
+          setAudioPreviewUrl(null);
+          setAudioFile(null);
+          setRecordingState("idle");
+          setErrorText(
+            "Recording was too short or empty. Please speak clearly and record again.",
+          );
+          cleanupRecorder();
+          return;
+        }
         const file = new File(
           [blob],
           `lead-voice-${Date.now()}.${ext}`,

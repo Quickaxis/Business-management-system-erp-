@@ -1,100 +1,25 @@
 import "server-only";
-import { GoogleGenAI } from "@google/genai";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { evaluateActiveAccountAndWorkspaceAccess } from "@/lib/auth/suspension-guard";
-import { isMissingColumnError } from "@/lib/data/query-error-utils";
 import {
-  classifyGeminiError,
-  withTransientRetry,
-} from "@/lib/money/scan-error-classifier";
+  isMissingColumnError,
+  isMissingRelationOrFunctionError,
+} from "@/lib/data/query-error-utils";
 import { getR2ObjectStream, isR2Configured } from "@/lib/r2/client";
 import {
   resolveActiveStorageProvider,
   resolveSupabaseStorageBucket,
 } from "@/lib/storage/provider-config";
 import { getSupabasePublicConfig } from "@/lib/supabase/config";
+import { extractLeadFromTranscriptStageB } from "./lead-extraction";
 import {
-  buildLeadActivitySummary,
-  buildLeadCaptureSystemPrompt,
-  DEFAULT_LEAD_GEMINI_MODEL,
-  LEAD_CAPTURE_RESPONSE_JSON_SCHEMA,
-  leadCaptureExtractionSchema,
-  normalizeRealEstateExtraction,
-  type LeadCaptureExtraction,
-} from "./lead-capture-schema";
-import type {
-  LeadCaptureJobRecord,
-  LeadCaptureJobStatus,
-} from "./lead-capture-types";
+  mapLeadCaptureJobRow,
+  processLeadCaptureJobWithDeps,
+  type DbLeadCaptureJobRow,
+} from "./lead-capture-pipeline";
+import { transcribeAudioStageA } from "./lead-transcription";
 
-export interface DbLeadCaptureJobRow {
-  id: string;
-  user_id: string;
-  workspace_id: string;
-  document_id: string | null;
-  storage_object_key: string;
-  file_name: string;
-  mime_type: string;
-  file_size_bytes: number;
-  duration_seconds: number | null;
-  content_hash: string;
-  phone_number: string;
-  normalized_mobile: string;
-  status: LeadCaptureJobStatus;
-  retry_count: number;
-  max_attempts: number;
-  next_retry_at: string;
-  locked_until: string | null;
-  worker_token: string | null;
-  started_at: string | null;
-  completed_at: string | null;
-  error_category: string | null;
-  error_message: string | null;
-  lead_id: string | null;
-  lead_activity_id: string | null;
-  matched_existing_lead: boolean;
-  transcript: string | null;
-  extracted_payload: LeadCaptureExtraction | null;
-  created_at: string;
-  updated_at: string;
-}
-
-export function mapLeadCaptureJobRow(
-  row: DbLeadCaptureJobRow,
-  workspaceName?: string | null,
-): LeadCaptureJobRecord {
-  return {
-    id: row.id,
-    userId: row.user_id,
-    workspaceId: row.workspace_id,
-    workspaceName: workspaceName ?? null,
-    documentId: row.document_id,
-    fileName: row.file_name,
-    mimeType: row.mime_type,
-    fileSizeBytes: Number(row.file_size_bytes),
-    durationSeconds:
-      row.duration_seconds !== null && row.duration_seconds !== undefined
-        ? Number(row.duration_seconds)
-        : null,
-    contentHash: row.content_hash,
-    phoneNumber: row.phone_number,
-    normalizedMobile: row.normalized_mobile,
-    status: row.status,
-    retryCount: Number(row.retry_count ?? 0),
-    maxAttempts: Number(row.max_attempts ?? 3),
-    nextRetryAt: row.next_retry_at,
-    errorCategory: row.error_category,
-    errorMessage: row.error_message,
-    leadId: row.lead_id,
-    leadActivityId: row.lead_activity_id,
-    matchedExistingLead: Boolean(row.matched_existing_lead),
-    transcript: row.transcript,
-    extractedPayload: row.extracted_payload,
-    createdAt: row.created_at,
-    startedAt: row.started_at,
-    completedAt: row.completed_at,
-  };
-}
+export { mapLeadCaptureJobRow, type DbLeadCaptureJobRow };
 
 export function createLeadCaptureServiceRoleClient(): SupabaseClient | null {
   const pubCfg = getSupabasePublicConfig();
@@ -182,118 +107,63 @@ async function downloadAudioBytes(
   return new Uint8Array(await data.arrayBuffer());
 }
 
-export function mapLeadGeminiError(err: unknown): {
-  category: string;
-  message: string;
-  retryable: boolean;
-} {
-  const classified = classifyGeminiError(err);
-  switch (classified.category) {
-    case "service_unavailable":
-      return {
-        category: classified.category,
-        message:
-          "Gemini AI is temporarily experiencing high demand. Retry scheduled automatically.",
-        retryable: true,
-      };
-    case "quota_exceeded":
-      return {
-        category: classified.category,
-        message:
-          "Gemini AI rate limit reached. Retry scheduled automatically.",
-        retryable: true,
-      };
-    case "timeout":
-    case "network_error":
-      return {
-        category: classified.category,
-        message:
-          "Gemini AI timed out or hit a temporary network issue. Retry scheduled automatically.",
-        retryable: true,
-      };
-    case "auth_error":
-      return {
-        category: classified.category,
-        message: "Gemini API authentication failed on the server.",
-        retryable: false,
-      };
-    case "model_unavailable":
-      return {
-        category: classified.category,
-        message: "Configured Gemini audio model is unavailable.",
-        retryable: false,
-      };
-    case "invalid_request":
-      return {
-        category: classified.category,
-        message: "Voice recording could not be processed by Gemini AI.",
-        retryable: false,
-      };
-    default:
-      return {
-        category: classified.category,
-        message: classified.retryable
-          ? "Temporary AI processing error. Retry scheduled automatically."
-          : "Unable to extract lead details from this voice recording.",
-        retryable: classified.retryable,
-      };
-  }
-}
-
-async function markLeadJobFailedOrRetry(
+async function persistStageATranscript(
   admin: SupabaseClient,
-  job: DbLeadCaptureJobRow,
-  workerToken: string,
-  opts: {
-    category: string;
-    message: string;
-    retryable: boolean;
+  params: {
+    jobId: string;
+    workerToken: string;
+    transcript: string;
+    provider: string;
   },
-): Promise<"retried" | "failed"> {
-  const nextRetryCount = job.retry_count + 1;
-  const canRetry = opts.retryable && nextRetryCount < job.max_attempts;
-  const backoffSeconds = Math.min(300, 15 * 2 ** job.retry_count);
+): Promise<void> {
+  const { error: rpcErr } = await admin.rpc("save_lead_capture_transcript", {
+    p_job_id: params.jobId,
+    p_worker_token: params.workerToken,
+    p_transcript: params.transcript,
+    p_provider: params.provider,
+  });
 
-  if (canRetry) {
-    await admin
+  if (!rpcErr) return;
+
+  // Backward-compatible fallback if migration 20261207000001 has not been applied yet
+  if (isMissingRelationOrFunctionError(rpcErr)) {
+    const { error: updateErr } = await admin
       .from("lead_capture_jobs")
       .update({
-        status: "queued",
-        retry_count: nextRetryCount,
-        next_retry_at: new Date(Date.now() + backoffSeconds * 1000).toISOString(),
-        locked_until: null,
-        worker_token: null,
-        error_category: opts.category,
-        error_message: opts.message,
+        transcript: params.transcript,
+        locked_until: new Date(Date.now() + 90_000).toISOString(),
       })
-      .eq("id", job.id)
-      .eq("worker_token", workerToken);
-    return "retried";
+      .eq("id", params.jobId)
+      .eq("worker_token", params.workerToken);
+    if (updateErr) {
+      throw new Error(updateErr.message);
+    }
+    return;
   }
 
-  await admin
-    .from("lead_capture_jobs")
-    .update({
-      status: "failed",
-      retry_count: nextRetryCount,
-      locked_until: null,
-      worker_token: null,
-      completed_at: new Date().toISOString(),
-      error_category: opts.category,
-      error_message: opts.message,
-    })
-    .eq("id", job.id)
-    .eq("worker_token", workerToken);
-  return "failed";
+  throw new Error(rpcErr.message || "Unable to save voice note transcript.");
 }
 
-function getIstDateIso(): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Kolkata",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date());
+async function updateJobWithOptionalStageColumns(
+  admin: SupabaseClient,
+  jobId: string,
+  workerToken: string,
+  basePatch: Record<string, unknown>,
+  stagePatch: Record<string, unknown>,
+): Promise<void> {
+  const { error } = await admin
+    .from("lead_capture_jobs")
+    .update({ ...basePatch, ...stagePatch })
+    .eq("id", jobId)
+    .eq("worker_token", workerToken);
+
+  if (error && isMissingColumnError(error)) {
+    await admin
+      .from("lead_capture_jobs")
+      .update(basePatch)
+      .eq("id", jobId)
+      .eq("worker_token", workerToken);
+  }
 }
 
 async function processClaimedLeadJob(
@@ -301,191 +171,136 @@ async function processClaimedLeadJob(
   job: DbLeadCaptureJobRow,
   workerToken: string,
 ): Promise<"completed" | "retried" | "failed"> {
-  const startedAt = Date.now();
+  return processLeadCaptureJobWithDeps(job, workerToken, {
+    verifyUserAndWorkspace: (userId, workspaceId) =>
+      verifyJobUserAndWorkspace(admin, userId, workspaceId),
+    downloadAudioBytes: (objectKey) => downloadAudioBytes(admin, objectKey),
+    transcribeAudio: (input) => transcribeAudioStageA(input),
+    saveTranscript: (params) => persistStageATranscript(admin, params),
+    extractLead: (input) => extractLeadFromTranscriptStageB(input),
+    completeLeadJob: async (params) => {
+      const { data: rpcRows, error: rpcErr } = await admin.rpc(
+        "complete_lead_capture_job",
+        {
+          p_job_id: params.jobId,
+          p_worker_token: params.workerToken,
+          p_lead_name: params.extraction.customer_name,
+          p_interest: params.extraction.property_or_product_interest,
+          p_requirements: params.requirementsSummary,
+          p_location: params.extraction.preferred_location,
+          p_budget: params.extractedBudget,
+          p_priority: params.extraction.lead_temperature,
+          p_next_follow_up_at: params.followUpIso,
+          p_notes: params.extraction.customer_intent,
+          p_ai_score: params.extraction.lead_score,
+          p_ai_insights: params.extraction,
+          p_transcript: params.extraction.transcript,
+          p_activity_summary: params.activitySummary,
+          p_allow_name_upgrade:
+            params.extraction.field_confidence.customer_name !== "low",
+          p_allow_interest_fill:
+            params.extraction.field_confidence.interest !== "low",
+          p_allow_location_fill:
+            params.extraction.field_confidence.location !== "low",
+          p_allow_budget_fill:
+            params.extraction.field_confidence.budget !== "low",
+          p_allow_follow_up_fill:
+            params.extraction.field_confidence.timeline !== "low",
+          p_allow_priority_upgrade:
+            params.extraction.field_confidence.overall !== "low",
+        },
+      );
 
-  // Idempotency guard: if activity + lead were already recorded, finalize safely
-  if (job.lead_id && job.lead_activity_id) {
-    await admin
-      .from("lead_capture_jobs")
-      .update({
-        status: "completed",
-        locked_until: null,
-        worker_token: null,
-        completed_at: job.completed_at ?? new Date().toISOString(),
-      })
-      .eq("id", job.id)
-      .eq("worker_token", workerToken);
-    return "completed";
-  }
+      if (rpcErr) {
+        const isStale = /stale worker token/i.test(rpcErr.message ?? "");
+        return {
+          ok: false,
+          staleWorkerToken: isStale,
+          error: rpcErr.message ?? "Unable to persist extracted lead.",
+        };
+      }
 
-  // 1. Re-verify user & workspace authorization independently on the server
-  const authCheck = await verifyJobUserAndWorkspace(
-    admin,
-    job.user_id,
-    job.workspace_id,
-  );
-  if (!authCheck.allowed) {
-    return markLeadJobFailedOrRetry(admin, job, workerToken, {
-      category: "auth_error",
-      message: authCheck.reason ?? "Workspace authorization denied.",
-      retryable: false,
-    });
-  }
+      const outcomeRow = (Array.isArray(rpcRows) ? rpcRows[0] : rpcRows) as
+        | { lead_id?: string; matched_existing_lead?: boolean }
+        | undefined;
 
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) {
-    return markLeadJobFailedOrRetry(admin, job, workerToken, {
-      category: "config_error",
-      message: "GEMINI_API_KEY is not configured on the server.",
-      retryable: false,
-    });
-  }
+      // Best-effort update of processing_stage = 'completed' when new column is present
+      await admin
+        .from("lead_capture_jobs")
+        .update({ processing_stage: "completed" })
+        .eq("id", params.jobId)
+        .eq("status", "completed")
+        .then(() => undefined, () => undefined);
 
-  const model =
-    process.env.GEMINI_LEAD_MODEL?.trim() ||
-    process.env.GEMINI_MODEL?.trim() ||
-    DEFAULT_LEAD_GEMINI_MODEL;
-
-  // 2. Download private audio bytes
-  let audioBytes: Uint8Array;
-  try {
-    audioBytes = await downloadAudioBytes(admin, job.storage_object_key);
-  } catch (err) {
-    return markLeadJobFailedOrRetry(admin, job, workerToken, {
-      category: "storage_error",
-      message:
-        err instanceof Error
-          ? err.message
-          : "Unable to read voice note from private storage.",
-      retryable: true,
-    });
-  }
-
-  // 3. Process audio directly with Gemini
-  let ext: LeadCaptureExtraction;
-  try {
-    const ai = new GoogleGenAI({ apiKey });
-    const base64Audio = Buffer.from(audioBytes).toString("base64");
-    const response = await withTransientRetry(
-      async () =>
-        ai.models.generateContent({
-          model,
-          contents: [
-            {
-              role: "user",
-              parts: [
-                {
-                  inlineData: {
-                    mimeType: job.mime_type,
-                    data: base64Audio,
-                  },
-                },
-                {
-                  text: "Transcribe this voice note verbatim and extract the structured CRM lead JSON according to the system instructions.",
-                },
-              ],
-            },
-          ],
-          config: {
-            systemInstruction: buildLeadCaptureSystemPrompt(getIstDateIso()),
-            responseMimeType: "application/json",
-            responseJsonSchema: LEAD_CAPTURE_RESPONSE_JSON_SCHEMA,
-            temperature: 0.1,
-            abortSignal: AbortSignal.timeout(35_000),
-          },
-        }),
-      { maxRetries: 1, baseDelayMs: 1_000, maxDelayMs: 3_000 },
-    );
-
-    const rawText = response.text?.trim() ?? "";
-    if (!rawText) {
-      throw new Error("Empty Gemini audio extraction response.");
-    }
-    const parsedJson = JSON.parse(rawText) as unknown;
-    const validated = leadCaptureExtractionSchema.safeParse(parsedJson);
-    if (!validated.success) {
-      return markLeadJobFailedOrRetry(admin, job, workerToken, {
-        category: "validation_error",
-        message: "Extracted audio data did not match the lead schema.",
-        retryable: true,
-      });
-    }
-    ext = normalizeRealEstateExtraction(validated.data);
-  } catch (err) {
-    const mapped = mapLeadGeminiError(err);
-    return markLeadJobFailedOrRetry(admin, job, workerToken, mapped);
-  }
-
-  // 4. Atomically deduplicate, merge/insert lead, append 1 call activity, and finalize job
-  //    inside a single PostgreSQL transaction with worker_token + advisory-lock protection.
-  const reqParts = [
-    ext.customer_requirements,
-    ext.plot_or_flat_size ? `Size: ${ext.plot_or_flat_size}` : null,
-    ext.purchase_timeline ? `Timeline: ${ext.purchase_timeline}` : null,
-    ext.budget_text ? `Budget note: ${ext.budget_text}` : null,
-  ].filter((v): v is string => Boolean(v && v.trim()));
-
-  const extractedBudget = ext.budget_max_inr ?? ext.budget_min_inr ?? null;
-  const followUpIso = ext.suggested_follow_up_date
-    ? `${ext.suggested_follow_up_date}T10:00:00+05:30`
-    : null;
-  const activitySummary = buildLeadActivitySummary(ext, false);
-
-  const { data: rpcRows, error: rpcErr } = await admin.rpc(
-    "complete_lead_capture_job",
-    {
-      p_job_id: job.id,
-      p_worker_token: workerToken,
-      p_lead_name: ext.customer_name,
-      p_interest: ext.property_or_product_interest,
-      p_requirements: reqParts.length > 0 ? reqParts.join(" · ") : null,
-      p_location: ext.preferred_location,
-      p_budget: extractedBudget,
-      p_priority: ext.lead_temperature,
-      p_next_follow_up_at: followUpIso,
-      p_notes: ext.customer_intent,
-      p_ai_score: ext.lead_score,
-      p_ai_insights: ext,
-      p_transcript: ext.transcript,
-      p_activity_summary: activitySummary,
-      p_allow_name_upgrade: ext.field_confidence.customer_name !== "low",
-      p_allow_interest_fill: ext.field_confidence.interest !== "low",
-      p_allow_location_fill: ext.field_confidence.location !== "low",
-      p_allow_budget_fill: ext.field_confidence.budget !== "low",
-      p_allow_follow_up_fill: ext.field_confidence.timeline !== "low",
-      p_allow_priority_upgrade: ext.field_confidence.overall !== "low",
+      return {
+        ok: true,
+        leadId: outcomeRow?.lead_id ?? null,
+        matchedExistingLead: Boolean(outcomeRow?.matched_existing_lead),
+      };
     },
-  );
-
-  if (rpcErr) {
-    const isStale = /stale worker token/i.test(rpcErr.message ?? "");
-    if (isStale) {
-      return "failed";
-    }
-    return markLeadJobFailedOrRetry(admin, job, workerToken, {
-      category: "db_error",
-      message: "Unable to persist extracted lead atomically.",
-      retryable: true,
-    });
-  }
-
-  const outcomeRow = (Array.isArray(rpcRows) ? rpcRows[0] : rpcRows) as
-    | { lead_id?: string; matched_existing_lead?: boolean }
-    | undefined;
-
-  console.info(
-    "[lead-capture-worker]",
-    JSON.stringify({
-      jobId: job.id,
-      leadId: outcomeRow?.lead_id ?? null,
-      matchedExistingLead: Boolean(outcomeRow?.matched_existing_lead),
-      temperature: ext.lead_temperature,
-      score: ext.lead_score,
-      durationMs: Date.now() - startedAt,
-    }),
-  );
-
-  return "completed";
+    finalizeAlreadyCompleted: async ({ jobId, workerToken: wt, completedAt }) => {
+      await updateJobWithOptionalStageColumns(
+        admin,
+        jobId,
+        wt,
+        {
+          status: "completed",
+          locked_until: null,
+          worker_token: null,
+          completed_at: completedAt,
+        },
+        { processing_stage: "completed" },
+      );
+    },
+    scheduleRetry: async ({
+      jobId,
+      workerToken: wt,
+      nextRetryCount,
+      nextRetryAtIso,
+      category,
+      message,
+      stage,
+    }) => {
+      await updateJobWithOptionalStageColumns(
+        admin,
+        jobId,
+        wt,
+        {
+          status: "queued",
+          retry_count: nextRetryCount,
+          next_retry_at: nextRetryAtIso,
+          locked_until: null,
+          worker_token: null,
+          error_category: category,
+          error_message: message,
+        },
+        { processing_stage: stage },
+      );
+    },
+    markPermanentFailed: async ({
+      jobId,
+      workerToken: wt,
+      nextRetryCount,
+      category,
+      message,
+    }) => {
+      await updateJobWithOptionalStageColumns(
+        admin,
+        jobId,
+        wt,
+        {
+          status: "failed",
+          retry_count: nextRetryCount,
+          locked_until: null,
+          worker_token: null,
+          completed_at: new Date().toISOString(),
+          error_category: category,
+          error_message: message,
+        },
+        { processing_stage: "failed" },
+      );
+    },
+  });
 }
 
 export async function drainLeadCaptureQueue(options?: {
@@ -505,7 +320,7 @@ export async function drainLeadCaptureQueue(options?: {
   }
 
   const startedAt = Date.now();
-  const followUpBudgetMs = options?.followUpBudgetMs ?? 25_000;
+  const followUpBudgetMs = options?.followUpBudgetMs ?? 0;
 
   async function runSinglePass() {
     if (!admin) {
@@ -556,8 +371,8 @@ export async function drainLeadCaptureQueue(options?: {
     return first;
   }
 
-  // Bounded single follow-up pass for short retry backoffs (e.g. 15s on transient 503/429)
-  // while keeping Postgres next_retry_at + SKIP LOCKED as the durable source of truth.
+  // Bounded single follow-up pass for short retry backoffs while keeping
+  // Postgres next_retry_at + SKIP LOCKED + cron/polling drain as the durable source of truth.
   const remainingMs = followUpBudgetMs - (Date.now() - startedAt);
   if (remainingMs <= 2_000) {
     return first;
@@ -572,7 +387,7 @@ export async function drainLeadCaptureQueue(options?: {
 
   const dueSoon = (nextRows ?? []).find(
     (r: { next_retry_at?: string; retry_count?: number; max_attempts?: number }) =>
-      Number(r.retry_count ?? 0) < Number(r.max_attempts ?? 3) &&
+      Number(r.retry_count ?? 0) < Number(r.max_attempts ?? 6) &&
       typeof r.next_retry_at === "string" &&
       new Date(r.next_retry_at).getTime() - Date.now() <= remainingMs - 1_500,
   );
@@ -601,4 +416,3 @@ export async function drainLeadCaptureQueue(options?: {
     failed: first.failed + followUp.failed,
   };
 }
-
