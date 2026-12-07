@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import Link, { useLinkStatus } from "next/link";
+import Image from "next/image";
 import { usePathname, useRouter } from "next/navigation";
 import { Command, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { useWorkspace } from "@/context/workspace-context";
@@ -78,16 +79,16 @@ export function DesktopSidebar() {
           href="/"
           className="flex min-w-0 items-center gap-2.5 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--sidebar-accent)]/50"
         >
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--sidebar-accent)] text-[#191A17] shadow-xs">
-            <Command className="h-4 w-4" strokeWidth={2.2} />
+          <div className="relative h-8 w-8 shrink-0 overflow-hidden rounded-[10px] shadow-[0_0_18px_rgba(124,58,237,0.22)]">
+            <Image src="/icons/icon.svg" alt="BizFlow" fill sizes="32px" className="object-cover" priority />
           </div>
           {!isSidebarCollapsed && (
             <div className="min-w-0">
               <div className="truncate text-sm font-semibold tracking-tight text-[var(--sidebar-fg)]">
-                Business OS
+                BizFlow
               </div>
               <div className="truncate text-[11px] text-[var(--sidebar-muted)]">
-                Private Command
+                Business workspace
               </div>
             </div>
           )}
