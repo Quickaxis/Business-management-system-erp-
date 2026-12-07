@@ -55,9 +55,9 @@ function cleanNullableInrAmount(val: unknown): number | null {
 
   const compact = value
     .replace(/[₹,]/g, "")
-    .replace(/^(?:inr|rs\\.?|rupees?)\\s*/i, "")
+    .replace(/^(?:inr|rs\.?|rupees?)\s*/i, "")
     .trim();
-  const match = compact.match(/^(\\d+(?:\\.\\d+)?)\\s*(crores?|cr|lakhs?|lacs?|lac|l|thousands?|k)?$/i);
+  const match = compact.match(/^(\d+(?:\.\d+)?)\s*(crores?|cr|lakhs?|lacs?|lac|l|thousands?|k)?$/i);
   if (!match) return null;
 
   const amount = Number(match[1]);
@@ -74,7 +74,6 @@ function cleanNullableInrAmount(val: unknown): number | null {
   const result = amount * multiplier;
   return Number.isFinite(result) ? result : null;
 }
-
 function cleanLeadScore(val: unknown): number {
   const parsed =
     typeof val === "number"
