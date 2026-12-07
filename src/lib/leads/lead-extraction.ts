@@ -8,6 +8,7 @@ import {
   DEFAULT_LEAD_GEMINI_MODEL,
   LEAD_CAPTURE_RESPONSE_JSON_SCHEMA,
   leadCaptureExtractionSchema,
+  normalizeLeadCaptureModelOutput,
   normalizeRealEstateExtraction,
   type LeadCaptureExtraction,
 } from "./lead-capture-schema.ts";
@@ -124,7 +125,8 @@ export async function extractLeadFromTranscriptStageB(
     );
   }
 
-  const validated = leadCaptureExtractionSchema.safeParse(parsedJson);
+  const normalizedJson = normalizeLeadCaptureModelOutput(parsedJson);
+  const validated = leadCaptureExtractionSchema.safeParse(normalizedJson);
   if (!validated.success) {
     throw new LeadCapturePipelineError(
       "Extracted lead data did not match the expected CRM schema.",
