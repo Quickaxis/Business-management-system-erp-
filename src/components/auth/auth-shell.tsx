@@ -1,5 +1,6 @@
 import * as React from "react";
-import { AlertCircle, Command, ShieldCheck } from "lucide-react";
+import { AlertCircle, ShieldCheck } from "lucide-react";
+import Image from "next/image";
 import { Card, CardContent } from "@/components/ui/card";
 
 export function AuthShell({
@@ -20,9 +21,10 @@ export function AuthShell({
       <div className="w-full max-w-[396px] space-y-6">
         {/* Brand Header */}
         <div className="flex flex-col items-center text-center">
-          <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#191A17] text-[#F1B6D2] shadow-[0_6px_18px_-6px_rgba(25,26,23,0.35)]">
-            <Command className="h-5 w-5" strokeWidth={2} />
+          <div className="relative h-14 w-14 overflow-hidden rounded-[18px] shadow-[0_8px_26px_rgba(81,69,255,0.22)]">
+            <Image src="/icons/icon.svg" alt="BizFlow" fill sizes="56px" className="object-cover" priority />
           </div>
+          <div className="mt-3 text-lg font-bold tracking-tight"><span className="text-[var(--foreground)]">Biz</span><span className="bg-[linear-gradient(100deg,#5145ff,#a855f7)] bg-clip-text text-transparent">Flow</span></div>
           <h1 className="mt-5 text-[22px] font-semibold leading-tight tracking-[-0.02em] text-[var(--foreground)]">
             {title}
           </h1>
