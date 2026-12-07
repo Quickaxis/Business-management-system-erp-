@@ -19,6 +19,7 @@ import {
   DEFAULT_LEAD_GEMINI_MODEL,
   LEAD_CAPTURE_RESPONSE_JSON_SCHEMA,
   leadCaptureExtractionSchema,
+  normalizeLeadCaptureModelOutput,
   normalizeRealEstateExtraction,
   type LeadCaptureExtraction,
 } from "./lead-capture-schema";
@@ -402,12 +403,25 @@ async function processClaimedLeadJob(
       throw new Error("Empty Gemini audio extraction response.");
     }
     const parsedJson = JSON.parse(rawText) as unknown;
-    const validated = leadCaptureExtractionSchema.safeParse(parsedJson);
+    const normalizedJson = normalizeLeadCaptureModelOutput(parsedJson);
+    const validated = leadCaptureExtractionSchema.safeParse(normalizedJson);
     if (!validated.success) {
+      // Log only schema paths/codes. Never log the customer's transcript or raw model output.
+      console.warn(
+        "[lead-capture-worker] extraction validation failed",
+        JSON.stringify({
+          jobId: job.id,
+          issues: validated.error.issues.map((issue) => ({
+            path: issue.path.join("."),
+            code: issue.code,
+          })),
+        }),
+      );
       return markLeadJobFailedOrRetry(admin, job, workerToken, {
         category: "validation_error",
-        message: "Extracted audio data did not match the lead schema.",
-        retryable: true,
+        message:
+          "We couldn't reliably read the voice note. Retry once or use the manual lead form.",
+        retryable: false,
       });
     }
     ext = normalizeRealEstateExtraction(validated.data);
