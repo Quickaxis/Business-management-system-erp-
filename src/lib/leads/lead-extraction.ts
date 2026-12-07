@@ -5,6 +5,7 @@ import {
 } from "./lead-capture-errors.ts";
 import {
   buildLeadCaptureSystemPrompt,
+  DEFAULT_LEAD_FALLBACK_MODEL,
   DEFAULT_LEAD_GEMINI_MODEL,
   LEAD_CAPTURE_RESPONSE_JSON_SCHEMA,
   leadCaptureExtractionSchema,
@@ -20,6 +21,117 @@ export interface ExtractLeadFromTranscriptInput {
   fallbackModel?: string | null;
 }
 
+function stripJsonCodeFences(raw: string): string {
+  const trimmed = raw.trim();
+  const match = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  return match ? match[1].trim() : trimmed;
+}
+
+function coerceOptionalNumber(val: unknown): number | null {
+  if (typeof val === "number") {
+    return Number.isFinite(val) && val >= 0 ? val : null;
+  }
+  if (typeof val === "string") {
+    const cleaned = val.replace(/[,\s₹]/g, "").trim();
+    if (!cleaned || !/^\d+(\.\d+)?$/.test(cleaned)) return null;
+    const num = Number(cleaned);
+    return Number.isFinite(num) && num >= 0 ? num : null;
+  }
+  return null;
+}
+
+function coerceStringArray(val: unknown): string[] {
+  if (Array.isArray(val)) {
+    return val
+      .map((item) => (typeof item === "string" ? item.trim() : ""))
+      .filter((item) => item.length > 0);
+  }
+  if (typeof val === "string" && val.trim()) {
+    return [val.trim()];
+  }
+  return [];
+}
+
+function coerceConfidence(val: unknown): "high" | "medium" | "low" {
+  if (typeof val === "string") {
+    const lower = val.trim().toLowerCase();
+    if (lower === "high" || lower === "medium" || lower === "low") {
+      return lower;
+    }
+  }
+  return "low";
+}
+
+function coerceLeadTemperature(val: unknown): "hot" | "warm" | "cold" {
+  if (typeof val === "string") {
+    const lower = val.trim().toLowerCase();
+    if (lower === "hot" || lower === "warm" || lower === "cold") {
+      return lower;
+    }
+  }
+  return "warm";
+}
+
+/**
+ * Normalizes raw Gemini JSON output before Zod validation so minor formatting quirks
+ * (wrapped arrays, stringified numbers, case differences, missing confidence keys)
+ * do not cause false schema rejections, without ever inventing customer data.
+ */
+export function normalizeRawLeadExtractionJson(
+  raw: unknown,
+  verbatimTranscript: string,
+): unknown {
+  const unwrapped = Array.isArray(raw) ? raw[0] : raw;
+  if (!unwrapped || typeof unwrapped !== "object") {
+    return unwrapped;
+  }
+
+  const obj = unwrapped as Record<string, unknown>;
+  const rawScore = coerceOptionalNumber(obj.lead_score);
+  const clampedScore =
+    rawScore !== null ? Math.max(0, Math.min(100, Math.round(rawScore))) : 50;
+
+  const rawConf =
+    obj.field_confidence && typeof obj.field_confidence === "object"
+      ? (obj.field_confidence as Record<string, unknown>)
+      : {};
+
+  return {
+    ...obj,
+    budget_min_inr: coerceOptionalNumber(obj.budget_min_inr),
+    budget_max_inr: coerceOptionalNumber(obj.budget_max_inr),
+    preferred_locations: coerceStringArray(obj.preferred_locations),
+    landmarks_mentioned: coerceStringArray(obj.landmarks_mentioned),
+    legal_terms: coerceStringArray(obj.legal_terms),
+    customer_objections: coerceStringArray(obj.customer_objections),
+    customer_statements: coerceStringArray(obj.customer_statements),
+    agent_assumptions: coerceStringArray(obj.agent_assumptions),
+    structured_notes: coerceStringArray(obj.structured_notes),
+    lead_temperature: coerceLeadTemperature(obj.lead_temperature),
+    lead_score: clampedScore,
+    lead_score_explanation:
+      typeof obj.lead_score_explanation === "string" &&
+      obj.lead_score_explanation.trim().length > 0
+        ? obj.lead_score_explanation.trim()
+        : "Scored from transcribed voice inquiry.",
+    recommended_next_action:
+      typeof obj.recommended_next_action === "string" &&
+      obj.recommended_next_action.trim().length > 0
+        ? obj.recommended_next_action.trim()
+        : "Follow up with customer on phone.",
+    transcript: verbatimTranscript,
+    field_confidence: {
+      customer_name: coerceConfidence(rawConf.customer_name),
+      interest: coerceConfidence(rawConf.interest),
+      budget: coerceConfidence(rawConf.budget),
+      location: coerceConfidence(rawConf.location),
+      size: coerceConfidence(rawConf.size),
+      timeline: coerceConfidence(rawConf.timeline),
+      overall: coerceConfidence(rawConf.overall),
+    },
+  };
+}
+
 export async function extractLeadFromTranscriptStageB(
   input: ExtractLeadFromTranscriptInput,
   deps?: {
@@ -28,6 +140,7 @@ export async function extractLeadFromTranscriptStageB(
       systemInstruction: string;
       promptText: string;
     }) => Promise<string>;
+    logValidationPaths?: (paths: string[]) => void;
   },
 ): Promise<{ extraction: LeadCaptureExtraction; modelUsed: string }> {
   const transcript = input.transcript.trim();
@@ -49,14 +162,14 @@ export async function extractLeadFromTranscriptStageB(
   const primaryModel =
     input.model?.trim() ||
     process.env.GEMINI_LEAD_MODEL?.trim() ||
-    process.env.GEMINI_MODEL?.trim() ||
     DEFAULT_LEAD_GEMINI_MODEL;
 
   const fallbackModel =
     input.fallbackModel !== undefined
       ? input.fallbackModel?.trim() || null
-      : process.env.GEMINI_LEAD_FALLBACK_MODEL?.trim() ||
-        (primaryModel === "gemini-2.5-flash" ? "gemini-2.5-flash-lite" : null);
+      : process.env.GEMINI_LEAD_FALLBACK_MODEL !== undefined
+        ? process.env.GEMINI_LEAD_FALLBACK_MODEL.trim() || null
+        : DEFAULT_LEAD_FALLBACK_MODEL;
 
   const systemInstruction = buildLeadCaptureSystemPrompt(input.referenceDateIso);
   const promptText = [
@@ -97,9 +210,9 @@ export async function extractLeadFromTranscriptStageB(
   } catch (err) {
     const classified = classifyProviderError(err, "extraction");
     const canTryFallback =
-      classified.retryable &&
       Boolean(fallbackModel) &&
-      fallbackModel !== primaryModel;
+      fallbackModel !== primaryModel &&
+      (classified.retryable || classified.upstreamStatus === 404);
     if (!canTryFallback || !fallbackModel) {
       throw err;
     }
@@ -107,7 +220,8 @@ export async function extractLeadFromTranscriptStageB(
     rawText = await runModel(fallbackModel);
   }
 
-  if (!rawText.trim()) {
+  const cleanedJsonText = stripJsonCodeFences(rawText);
+  if (!cleanedJsonText) {
     throw new LeadCapturePipelineError(
       "Empty Gemini text extraction response.",
       { category: "service_unavailable", retryable: true },
@@ -116,7 +230,7 @@ export async function extractLeadFromTranscriptStageB(
 
   let parsedJson: unknown;
   try {
-    parsedJson = JSON.parse(rawText);
+    parsedJson = JSON.parse(cleanedJsonText);
   } catch {
     throw new LeadCapturePipelineError(
       "Gemini returned malformed JSON during lead extraction.",
@@ -124,15 +238,26 @@ export async function extractLeadFromTranscriptStageB(
     );
   }
 
-  const validated = leadCaptureExtractionSchema.safeParse(parsedJson);
+  const normalizedRaw = normalizeRawLeadExtractionJson(parsedJson, transcript);
+  const validated = leadCaptureExtractionSchema.safeParse(normalizedRaw);
   if (!validated.success) {
+    const issuePaths = validated.error.issues.map(
+      (issue) => `${issue.path.join(".") || "(root)"}:${issue.code}`,
+    );
+    const logPaths =
+      deps?.logValidationPaths ??
+      ((paths) =>
+        console.warn(
+          "[lead-extraction] Schema validation failed on paths:",
+          JSON.stringify(paths),
+        ));
+    logPaths(issuePaths);
     throw new LeadCapturePipelineError(
       "Extracted lead data did not match the expected CRM schema.",
       { category: "validation_error", retryable: true },
     );
   }
 
-  // Always preserve the Stage A verbatim transcript
   const normalized = normalizeRealEstateExtraction({
     ...validated.data,
     transcript,

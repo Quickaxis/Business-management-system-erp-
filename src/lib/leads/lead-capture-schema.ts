@@ -7,7 +7,9 @@ import {
   isLocationSupportedByTranscript,
 } from "./real-estate-vocabulary.ts";
 
-export const DEFAULT_LEAD_GEMINI_MODEL = "gemini-2.5-flash";
+export const DEFAULT_LEAD_STT_MODEL = "gemini-3.5-transcribe";
+export const DEFAULT_LEAD_GEMINI_MODEL = "gemini-3.5-flash-lite";
+export const DEFAULT_LEAD_FALLBACK_MODEL = "gemini-2.5-flash";
 
 export const ALLOWED_LEAD_AUDIO_MIME_TYPES = new Set([
   "audio/webm",

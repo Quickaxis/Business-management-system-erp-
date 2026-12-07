@@ -1,11 +1,14 @@
-import crypto from "node:crypto";
 import { GoogleGenAI } from "@google/genai";
 import {
+  classifyProviderError,
   LeadCapturePipelineError,
-  parseRetryAfterMs,
 } from "./lead-capture-errors.ts";
+import {
+  DEFAULT_LEAD_FALLBACK_MODEL,
+  DEFAULT_LEAD_STT_MODEL,
+} from "./lead-capture-schema.ts";
 
-export type SttProviderName = "google_stt" | "gemini_stt_fallback";
+export type SttProviderName = "gemini_transcribe" | "gemini_fallback";
 
 export interface TranscribeAudioInput {
   audioBytes: Uint8Array;
@@ -16,385 +19,78 @@ export interface TranscribeAudioInput {
 export interface TranscribeAudioResult {
   transcript: string;
   provider: SttProviderName;
+  modelUsed: string;
   languageHints: string[];
 }
 
-export interface GoogleServiceAccountCredentials {
-  clientEmail: string;
-  privateKey: string;
-  tokenUri: string;
-}
-
-export function resolveGoogleSttCredentials(
-  env: Record<string, string | undefined> = process.env,
-): {
-  apiKey: string | null;
-  serviceAccount: GoogleServiceAccountCredentials | null;
-} {
-  const apiKey = env.GOOGLE_CLOUD_STT_API_KEY?.trim() || null;
-
-  const rawJson = env.GOOGLE_CLOUD_STT_SERVICE_ACCOUNT_JSON?.trim();
-  if (rawJson) {
-    try {
-      const parsed = JSON.parse(rawJson) as {
-        client_email?: string;
-        private_key?: string;
-        token_uri?: string;
-      };
-      if (parsed.client_email && parsed.private_key) {
-        return {
-          apiKey,
-          serviceAccount: {
-            clientEmail: parsed.client_email,
-            privateKey: parsed.private_key.replace(/\\n/g, "\n"),
-            tokenUri: parsed.token_uri || "https://oauth2.googleapis.com/token",
-          },
-        };
-      }
-    } catch {
-      // Fall through to individual env vars
-    }
-  }
-
-  const clientEmail = env.GOOGLE_CLOUD_CLIENT_EMAIL?.trim();
-  const privateKey = env.GOOGLE_CLOUD_PRIVATE_KEY?.trim();
-  if (clientEmail && privateKey) {
-    return {
-      apiKey,
-      serviceAccount: {
-        clientEmail,
-        privateKey: privateKey.replace(/\\n/g, "\n"),
-        tokenUri: "https://oauth2.googleapis.com/token",
-      },
-    };
-  }
-
-  return { apiKey, serviceAccount: null };
-}
-
-export function isGoogleSttConfigured(
+export function isGeminiApiConfigured(
   env: Record<string, string | undefined> = process.env,
 ): boolean {
-  const creds = resolveGoogleSttCredentials(env);
-  return Boolean(creds.apiKey || creds.serviceAccount);
+  return Boolean(env.GEMINI_API_KEY?.trim());
 }
 
-export function mapMimeToGoogleSttEncoding(mimeType: string): string {
-  const normalized = mimeType.toLowerCase().split(";")[0].trim();
-  switch (normalized) {
-    case "audio/webm":
-      return "WEBM_OPUS";
-    case "audio/ogg":
-      return "OGG_OPUS";
-    case "audio/mpeg":
-      return "MP3";
-    case "audio/wav":
-      return "LINEAR16";
-    case "audio/mp4":
-    default:
-      return "ENCODING_UNSPECIFIED";
-  }
+export function buildTranscriptionPrompt(): string {
+  return [
+    "Transcribe this sales call / voice note audio verbatim.",
+    "The speaker may use Hindi, Hinglish, English, Assamese, or code-switching between them.",
+    "Preserve all customer names, phone numbers, local Assam/Dibrugarh place names, and rupee amounts accurately as spoken.",
+    "Return ONLY the verbatim transcript text with no commentary, labels, or markdown formatting.",
+    "If the audio contains only silence or no intelligible speech, return an empty string.",
+  ].join(" ");
 }
 
-let cachedToken: { accessToken: string; expiresAtMs: number; clientEmail: string } | null = null;
-
-function base64UrlEncode(input: Buffer | string): string {
-  return Buffer.from(input)
-    .toString("base64")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/g, "");
-}
-
-async function getGoogleAccessToken(
-  sa: GoogleServiceAccountCredentials,
-  fetchFn: typeof fetch,
-): Promise<string> {
-  if (
-    cachedToken &&
-    cachedToken.clientEmail === sa.clientEmail &&
-    cachedToken.expiresAtMs > Date.now() + 60_000
-  ) {
-    return cachedToken.accessToken;
-  }
-
-  const nowSec = Math.floor(Date.now() / 1000);
-  const header = base64UrlEncode(JSON.stringify({ alg: "RS256", typ: "JWT" }));
-  const claim = base64UrlEncode(
-    JSON.stringify({
-      iss: sa.clientEmail,
-      scope: "https://www.googleapis.com/auth/cloud-platform",
-      aud: sa.tokenUri,
-      iat: nowSec,
-      exp: nowSec + 3600,
-    }),
-  );
-
-  const signingInput = `${header}.${claim}`;
-  const signer = crypto.createSign("RSA-SHA256");
-  signer.update(signingInput);
-  const signature = base64UrlEncode(signer.sign(sa.privateKey));
-  const assertion = `${signingInput}.${signature}`;
-
-  const tokenRes = await fetchFn(sa.tokenUri, {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
-      assertion,
-    }).toString(),
-    signal: AbortSignal.timeout(10_000),
-  });
-
-  if (!tokenRes.ok) {
-    const errText = await tokenRes.text().catch(() => "");
-    throw new LeadCapturePipelineError(
-      `Google Cloud OAuth token exchange failed (${tokenRes.status}). ${errText.slice(0, 120)}`,
-      {
-        category: tokenRes.status >= 500 ? "service_unavailable" : "auth_error",
-        retryable: tokenRes.status >= 500,
-        upstreamStatus: tokenRes.status,
-      },
-    );
-  }
-
-  const tokenJson = (await tokenRes.json()) as {
-    access_token?: string;
-    expires_in?: number;
-  };
-  if (!tokenJson.access_token) {
-    throw new LeadCapturePipelineError(
-      "Google Cloud OAuth response did not include an access token.",
-      { category: "auth_error", retryable: false },
-    );
-  }
-
-  cachedToken = {
-    accessToken: tokenJson.access_token,
-    expiresAtMs: Date.now() + Math.max(60, Number(tokenJson.expires_in ?? 3600)) * 1000,
-    clientEmail: sa.clientEmail,
-  };
-  return tokenJson.access_token;
-}
-
-interface GoogleSttAlternative {
-  transcript?: string;
-}
-
-interface GoogleSttResult {
-  alternatives?: GoogleSttAlternative[];
-}
-
-interface GoogleSttResponse {
-  results?: GoogleSttResult[];
-  name?: string;
-  done?: boolean;
-  error?: { code?: number; message?: string; status?: string };
-  response?: { results?: GoogleSttResult[] };
-}
-
-function extractTranscriptFromGoogleResults(results: GoogleSttResult[] | undefined): string {
-  if (!Array.isArray(results)) return "";
-  return results
-    .map((r) => r.alternatives?.[0]?.transcript?.trim() ?? "")
-    .filter((t) => t.length > 0)
-    .join(" ")
-    .trim();
-}
-
-function buildGoogleHttpError(
-  status: number,
-  headers: Headers,
-  bodyText: string,
-): Error {
-  const err = new Error(bodyText || `Google Speech-to-Text error (${status})`) as Error & {
-    status?: number;
-    headers?: Headers;
-    retryAfterMs?: number | null;
-  };
-  err.status = status;
-  err.headers = headers;
-  err.retryAfterMs = parseRetryAfterMs({ headers, message: bodyText });
-  return err;
-}
-
-export async function transcribeWithGoogleCloudStt(
+export async function transcribeAudioStageA(
   input: TranscribeAudioInput,
   deps?: {
     env?: Record<string, string | undefined>;
-    fetchFn?: typeof fetch;
-    pollIntervalMs?: number;
-    maxPollAttempts?: number;
-  },
-): Promise<TranscribeAudioResult> {
-  const env = deps?.env ?? process.env;
-  const fetchFn = deps?.fetchFn ?? fetch;
-  const creds = resolveGoogleSttCredentials(env);
-
-  if (!creds.apiKey && !creds.serviceAccount) {
-    throw new LeadCapturePipelineError(
-      "Google Cloud Speech-to-Text credentials are not configured on the server.",
-      { category: "stt_config_error", retryable: false },
-    );
-  }
-
-  const languageCode = env.GOOGLE_CLOUD_STT_LANGUAGE_CODE?.trim() || "en-IN";
-  const alternativeLanguageCodes = (
-    env.GOOGLE_CLOUD_STT_ALT_LANGUAGES?.trim() || "hi-IN,as-IN"
-  )
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
-
-  const encoding = mapMimeToGoogleSttEncoding(input.mimeType);
-  const useLongRunning =
-    (input.durationSeconds ?? 0) > 55 || input.audioBytes.byteLength > 4_500_000;
-
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-  };
-  let querySuffix = "";
-  if (creds.serviceAccount) {
-    const token = await getGoogleAccessToken(creds.serviceAccount, fetchFn);
-    headers.Authorization = `Bearer ${token}`;
-  } else if (creds.apiKey) {
-    querySuffix = `?key=${encodeURIComponent(creds.apiKey)}`;
-  }
-
-  const endpoint = useLongRunning
-    ? `https://speech.googleapis.com/v1/speech:longrunningrecognize${querySuffix}`
-    : `https://speech.googleapis.com/v1/speech:recognize${querySuffix}`;
-
-  const config: Record<string, unknown> = {
-    languageCode,
-    alternativeLanguageCodes,
-    enableAutomaticPunctuation: true,
-    model: env.GOOGLE_CLOUD_STT_MODEL?.trim() || "latest_long",
-  };
-  if (encoding !== "ENCODING_UNSPECIFIED") {
-    config.encoding = encoding;
-  }
-
-  const res = await fetchFn(endpoint, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({
-      config,
-      audio: {
-        content: Buffer.from(input.audioBytes).toString("base64"),
-      },
-    }),
-    signal: AbortSignal.timeout(40_000),
-  });
-
-  if (!res.ok) {
-    const bodyText = await res.text().catch(() => "");
-    throw buildGoogleHttpError(res.status, res.headers, bodyText);
-  }
-
-  const payload = (await res.json()) as GoogleSttResponse;
-
-  let results = payload.results;
-  if (useLongRunning && payload.name && !payload.done) {
-    const pollIntervalMs = deps?.pollIntervalMs ?? 2_000;
-    const maxPolls = deps?.maxPollAttempts ?? 15;
-    let completedPayload: GoogleSttResponse | null = null;
-
-    for (let i = 0; i < maxPolls; i++) {
-      if (pollIntervalMs > 0) {
-        await new Promise((r) => setTimeout(r, pollIntervalMs));
-      }
-      const opRes = await fetchFn(
-        `https://speech.googleapis.com/v1/operations/${encodeURIComponent(payload.name)}${querySuffix}`,
-        {
-          method: "GET",
-          headers,
-          signal: AbortSignal.timeout(10_000),
-        },
-      );
-      if (!opRes.ok) {
-        const bodyText = await opRes.text().catch(() => "");
-        throw buildGoogleHttpError(opRes.status, opRes.headers, bodyText);
-      }
-      const opJson = (await opRes.json()) as GoogleSttResponse;
-      if (opJson.done) {
-        if (opJson.error) {
-          throw new LeadCapturePipelineError(
-            opJson.error.message || "Google Speech-to-Text long-running operation failed.",
-            {
-              category:
-                opJson.error.code === 3 ? "invalid_audio" : "service_unavailable",
-              retryable: opJson.error.code !== 3,
-              upstreamStatus: opJson.error.code ?? null,
-            },
-          );
-        }
-        completedPayload = opJson;
-        break;
-      }
-    }
-
-    if (!completedPayload) {
-      throw new LeadCapturePipelineError(
-        "Speech-to-Text long-running transcription is still processing.",
-        { category: "timeout", retryable: true, upstreamStatus: 504 },
-      );
-    }
-    results = completedPayload.response?.results ?? completedPayload.results;
-  }
-
-  const transcript = extractTranscriptFromGoogleResults(results);
-  if (!transcript) {
-    throw new LeadCapturePipelineError(
-      "No speech could be transcribed from this voice recording.",
-      { category: "invalid_audio", retryable: false, upstreamStatus: 400 },
-    );
-  }
-
-  return {
-    transcript,
-    provider: "google_stt",
-    languageHints: [languageCode, ...alternativeLanguageCodes],
-  };
-}
-
-export async function transcribeWithGeminiFallback(
-  input: TranscribeAudioInput,
-  deps?: {
     apiKey?: string;
     model?: string;
+    fallbackModel?: string | null;
     generateFn?: (params: {
       model: string;
       base64Audio: string;
       mimeType: string;
+      prompt: string;
     }) => Promise<string>;
   },
 ): Promise<TranscribeAudioResult> {
-  const apiKey = deps?.apiKey ?? process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) {
+  const env = deps?.env ?? process.env;
+  const apiKey = deps?.apiKey ?? env.GEMINI_API_KEY?.trim();
+
+  if (!deps?.generateFn && !apiKey) {
     throw new LeadCapturePipelineError(
-      "Neither Google Cloud Speech-to-Text nor GEMINI_API_KEY fallback is configured on the server.",
-      { category: "stt_config_error", retryable: false },
+      "GEMINI_API_KEY is not configured on the server.",
+      { category: "config_error", retryable: false },
     );
   }
 
-  const model =
-    deps?.model ||
-    process.env.GEMINI_LEAD_MODEL?.trim() ||
-    process.env.GEMINI_MODEL?.trim() ||
-    "gemini-2.5-flash";
+  const primaryModel =
+    deps?.model?.trim() ||
+    env.GEMINI_LEAD_STT_MODEL?.trim() ||
+    DEFAULT_LEAD_STT_MODEL;
 
-  let rawTranscript = "";
-  if (deps?.generateFn) {
-    rawTranscript = await deps.generateFn({
-      model,
-      base64Audio: Buffer.from(input.audioBytes).toString("base64"),
-      mimeType: input.mimeType,
-    });
-  } else {
-    const ai = new GoogleGenAI({ apiKey });
+  const fallbackModel =
+    deps?.fallbackModel !== undefined
+      ? deps.fallbackModel?.trim() || null
+      : env.GEMINI_LEAD_STT_FALLBACK_MODEL !== undefined
+        ? env.GEMINI_LEAD_STT_FALLBACK_MODEL.trim() || null
+        : DEFAULT_LEAD_FALLBACK_MODEL;
+
+  const base64Audio = Buffer.from(input.audioBytes).toString("base64");
+  const prompt = buildTranscriptionPrompt();
+
+  const runModel = async (modelName: string): Promise<string> => {
+    if (deps?.generateFn) {
+      return deps.generateFn({
+        model: modelName,
+        base64Audio,
+        mimeType: input.mimeType,
+        prompt,
+      });
+    }
+    const ai = new GoogleGenAI({ apiKey: apiKey! });
     const response = await ai.models.generateContent({
-      model,
+      model: modelName,
       contents: [
         {
           role: "user",
@@ -402,21 +98,39 @@ export async function transcribeWithGeminiFallback(
             {
               inlineData: {
                 mimeType: input.mimeType,
-                data: Buffer.from(input.audioBytes).toString("base64"),
+                data: base64Audio,
               },
             },
-            {
-              text: "Transcribe this audio recording verbatim in the original spoken language(s) (Hindi, Hinglish, English, or Assamese). Preserve all customer names, numbers, and place names exactly as spoken. Return ONLY the verbatim transcript text with no commentary or markdown.",
-            },
+            { text: prompt },
           ],
         },
       ],
       config: {
         temperature: 0,
-        abortSignal: AbortSignal.timeout(30_000),
+        abortSignal: AbortSignal.timeout(45_000),
       },
     });
-    rawTranscript = response.text ?? "";
+    return response.text ?? "";
+  };
+
+  let rawTranscript = "";
+  let modelUsed = primaryModel;
+  let provider: SttProviderName = "gemini_transcribe";
+
+  try {
+    rawTranscript = await runModel(primaryModel);
+  } catch (err) {
+    const classified = classifyProviderError(err, "stt");
+    const canTryFallback =
+      Boolean(fallbackModel) &&
+      fallbackModel !== primaryModel &&
+      (classified.retryable || classified.upstreamStatus === 404);
+    if (!canTryFallback || !fallbackModel) {
+      throw err;
+    }
+    modelUsed = fallbackModel;
+    provider = "gemini_fallback";
+    rawTranscript = await runModel(fallbackModel);
   }
 
   const transcript = rawTranscript.trim();
@@ -429,51 +143,8 @@ export async function transcribeWithGeminiFallback(
 
   return {
     transcript,
-    provider: "gemini_stt_fallback",
-    languageHints: ["hi", "en", "as", "hinglish"],
+    provider,
+    modelUsed,
+    languageHints: ["hi", "hinglish", "en", "as"],
   };
-}
-
-export async function transcribeAudioStageA(
-  input: TranscribeAudioInput,
-  deps?: {
-    env?: Record<string, string | undefined>;
-    fetchFn?: typeof fetch;
-    geminiGenerateFn?: (params: {
-      model: string;
-      base64Audio: string;
-      mimeType: string;
-    }) => Promise<string>;
-  },
-): Promise<TranscribeAudioResult> {
-  const env = deps?.env ?? process.env;
-  const configuredMode = (env.LEAD_STT_PROVIDER?.trim() || "auto").toLowerCase();
-  const googleConfigured = isGoogleSttConfigured(env);
-
-  if (configuredMode === "google") {
-    return transcribeWithGoogleCloudStt(input, {
-      env,
-      fetchFn: deps?.fetchFn,
-    });
-  }
-
-  if (googleConfigured) {
-    return transcribeWithGoogleCloudStt(input, {
-      env,
-      fetchFn: deps?.fetchFn,
-    });
-  }
-
-  if (env.LEAD_STT_ALLOW_GEMINI_FALLBACK === "false") {
-    throw new LeadCapturePipelineError(
-      "Google Cloud Speech-to-Text is not configured and Gemini fallback is disabled.",
-      { category: "stt_config_error", retryable: false },
-    );
-  }
-
-  return transcribeWithGeminiFallback(input, {
-    apiKey: env.GEMINI_API_KEY?.trim(),
-    model: env.GEMINI_LEAD_MODEL?.trim() || env.GEMINI_MODEL?.trim(),
-    generateFn: deps?.geminiGenerateFn,
-  });
 }

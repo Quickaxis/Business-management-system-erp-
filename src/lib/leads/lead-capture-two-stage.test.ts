@@ -19,10 +19,13 @@ import {
   type LeadCaptureJobRecord,
 } from "./lead-capture-types.ts";
 import {
-  isGoogleSttConfigured,
+  isGeminiApiConfigured,
   transcribeAudioStageA,
 } from "./lead-transcription.ts";
-import { extractLeadFromTranscriptStageB } from "./lead-extraction.ts";
+import {
+  extractLeadFromTranscriptStageB,
+  normalizeRawLeadExtractionJson,
+} from "./lead-extraction.ts";
 
 function makeJobRow(
   overrides: Partial<DbLeadCaptureJobRow> = {},
@@ -149,8 +152,9 @@ function makePipelineHarness(overrides: Partial<LeadCaptureWorkerDeps> = {}) {
       calls.push("transcribeAudio");
       return {
         transcript: "Customer name Kamal bhai, Dibrugarh mein 2 katha plot chahiye 30 lakh budget.",
-        provider: "google_stt",
-        languageHints: ["en-IN", "hi-IN", "as-IN"],
+        provider: "gemini_transcribe",
+        modelUsed: "gemini-3.5-transcribe",
+        languageHints: ["hi", "hinglish", "en", "as"],
       };
     },
     saveTranscript: async (p) => {
@@ -191,52 +195,113 @@ function makePipelineHarness(overrides: Partial<LeadCaptureWorkerDeps> = {}) {
 }
 
 describe("AI Voice Lead Two-Stage Pipeline — Transcription, Extraction, Retry & UI", () => {
-  it("1. verifies dedicated Google Cloud STT credentials separately from GEMINI_API_KEY and transcribes sync audio", async () => {
-    assert.equal(
-      isGoogleSttConfigured({ GEMINI_API_KEY: "AIzaFakeGeminiKeyOnly" }),
-      false,
-    );
-    assert.equal(
-      isGoogleSttConfigured({ GOOGLE_CLOUD_STT_API_KEY: "AIzaGoogleSttKey" }),
-      true,
-    );
+  it("1. uses gemini-3.5-transcribe with GEMINI_API_KEY only and falls back to gemini-2.5-flash on 503", async () => {
+    assert.equal(isGeminiApiConfigured({}), false);
+    assert.equal(isGeminiApiConfigured({ GEMINI_API_KEY: "test-gemini-key" }), true);
 
-    let capturedBody: Record<string, unknown> = {};
+    const modelsCalled: string[] = [];
     const res = await transcribeAudioStageA(
       {
         audioBytes: new Uint8Array([0x1a, 0x45, 0xdf, 0xa3]),
         mimeType: "audio/webm",
-        durationSeconds: 12,
+        durationSeconds: 15,
       },
       {
-        env: { GOOGLE_CLOUD_STT_API_KEY: "test-stt-key" },
-        fetchFn: (async (_url: string | URL | Request, init?: RequestInit) => {
-          capturedBody = JSON.parse(String(init?.body ?? "{}")) as Record<
-            string,
-            unknown
-          >;
-          return new Response(
-            JSON.stringify({
-              results: [
-                {
-                  alternatives: [
-                    { transcript: "Customer ka naam Rahul hai, Dibrugarh plot." },
-                  ],
-                },
-              ],
-            }),
-            { status: 200, headers: { "Content-Type": "application/json" } },
-          );
-        }) as typeof fetch,
+        env: { GEMINI_API_KEY: "test-gemini-key" },
+        generateFn: async ({ model }) => {
+          modelsCalled.push(model);
+          if (model === "gemini-3.5-transcribe") {
+            throw Object.assign(new Error("Service Unavailable"), { status: 503 });
+          }
+          return "Customer ka naam Rahul hai, Dibrugarh mein plot chahiye.";
+        },
       },
     );
 
-    assert.equal(res.provider, "google_stt");
-    assert.equal(res.transcript, "Customer ka naam Rahul hai, Dibrugarh plot.");
-    const cfg = capturedBody.config as Record<string, unknown>;
-    assert.equal(cfg.encoding, "WEBM_OPUS");
-    assert.equal(cfg.languageCode, "en-IN");
-    assert.deepEqual(cfg.alternativeLanguageCodes, ["hi-IN", "as-IN"]);
+    assert.deepEqual(modelsCalled, ["gemini-3.5-transcribe", "gemini-2.5-flash"]);
+    assert.equal(res.provider, "gemini_fallback");
+    assert.equal(res.modelUsed, "gemini-2.5-flash");
+    assert.equal(
+      res.transcript,
+      "Customer ka naam Rahul hai, Dibrugarh mein plot chahiye.",
+    );
+  });
+
+  it("1b. normalizes raw Gemini JSON output before Zod validation and logs validation paths without transcript", async () => {
+    const transcript = "Customer name Kamal bhai, 25 lakh budget Dibrugarh.";
+    const normalized = normalizeRawLeadExtractionJson(
+      [
+        {
+          customer_name: "Kamal",
+          property_or_product_interest: "Plot",
+          budget_min_inr: null,
+          budget_max_inr: "2500000",
+          budget_text: "25 lakh",
+          preferred_location: "Dibrugarh",
+          plot_or_flat_size: null,
+          purchase_timeline: null,
+          customer_intent: "Plot inquiry",
+          customer_requirements: "Plot in Dibrugarh",
+          customer_objections: "None",
+          customer_statements: transcript,
+          agent_assumptions: [],
+          lead_temperature: "HOT",
+          lead_score: "88",
+          lead_score_explanation: "Clear budget.",
+          recommended_next_action: "Call back.",
+          suggested_follow_up_date: null,
+          spoken_language_summary: "Hinglish",
+          field_confidence: { customer_name: "HIGH" },
+        },
+      ],
+      transcript,
+    );
+
+    const loggedPaths: string[][] = [];
+    const { extraction, modelUsed } = await extractLeadFromTranscriptStageB(
+      {
+        transcript,
+        referenceDateIso: "2026-12-07",
+        apiKey: "mock-key",
+      },
+      {
+        generateTextJsonFn: async ({ model }) => {
+          assert.equal(model, "gemini-3.5-flash-lite");
+          return "```json\n" + JSON.stringify(normalized) + "\n```";
+        },
+        logValidationPaths: (paths) => loggedPaths.push(paths),
+      },
+    );
+
+    assert.equal(modelUsed, "gemini-3.5-flash-lite");
+    assert.equal(extraction.budget_max_inr, 2500000);
+    assert.equal(extraction.lead_temperature, "hot");
+    assert.equal(extraction.lead_score, 88);
+    assert.equal(loggedPaths.length, 0);
+
+    // Invalid schema logs ONLY paths without transcript/audio
+    await assert.rejects(
+      () =>
+        extractLeadFromTranscriptStageB(
+          {
+            transcript: "Sensitive customer secret transcript",
+            referenceDateIso: "2026-12-07",
+            apiKey: "mock-key",
+            fallbackModel: null,
+          },
+          {
+            generateTextJsonFn: async () =>
+              JSON.stringify({ customer_name: "x".repeat(200) }),
+            logValidationPaths: (paths) => loggedPaths.push(paths),
+          },
+        ),
+      /did not match/i,
+    );
+    assert.equal(loggedPaths.length, 1);
+    assert.equal(
+      JSON.stringify(loggedPaths[0]).includes("Sensitive customer"),
+      false,
+    );
   });
 
   it("2. handles Hindi and Hinglish transcripts in Stage B text-only extraction", async () => {
@@ -392,11 +457,11 @@ describe("AI Voice Lead Two-Stage Pipeline — Transcription, Extraction, Retry 
             mimeType: "audio/webm",
             durationSeconds: 5,
           },
-          { env: { LEAD_STT_PROVIDER: "google" } },
+          { env: {} },
         ),
       (err: unknown) =>
         err instanceof LeadCapturePipelineError &&
-        err.category === "stt_config_error" &&
+        err.category === "config_error" &&
         err.retryable === false,
     );
   });
