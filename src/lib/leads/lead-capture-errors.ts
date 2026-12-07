@@ -2,6 +2,7 @@ import { sanitizeLogMessage } from "../money/scan-error-classifier.ts";
 
 export type LeadCaptureErrorCategory =
   | "auth_error"
+  | "model_unavailable"
   | "stt_config_error"
   | "config_error"
   | "quota_exceeded"
@@ -254,6 +255,22 @@ export function classifyProviderError(
       upstreamStatus: status,
       retryAfterMs,
       detail: `Temporary network error contacting ${providerLabel}.`,
+      safeLogMessage,
+    };
+  }
+
+  if (
+    status === 404 ||
+    /not_found|is not found|no longer available|not supported for generatecontent/i.test(
+      combined,
+    )
+  ) {
+    return {
+      category: "model_unavailable",
+      retryable: false,
+      upstreamStatus: status ?? 404,
+      retryAfterMs: null,
+      detail: `Configured ${providerLabel} model is unavailable.`,
       safeLogMessage,
     };
   }

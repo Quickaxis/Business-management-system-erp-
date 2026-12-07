@@ -27,16 +27,39 @@ function stripJsonCodeFences(raw: string): string {
   return match ? match[1].trim() : trimmed;
 }
 
-function coerceOptionalNumber(val: unknown): number | null {
+export function parseIndianCurrencyAmount(val: unknown): number | null {
   if (typeof val === "number") {
-    return Number.isFinite(val) && val >= 0 ? val : null;
+    return Number.isFinite(val) && val >= 0 ? Math.round(val) : null;
   }
-  if (typeof val === "string") {
-    const cleaned = val.replace(/[,\s₹]/g, "").trim();
-    if (!cleaned || !/^\d+(\.\d+)?$/.test(cleaned)) return null;
+  if (typeof val !== "string") return null;
+
+  const cleaned = val
+    .toLowerCase()
+    .replace(/₹|rs\.?|inr/gi, "")
+    .replace(/,/g, "")
+    .trim();
+  if (!cleaned) return null;
+
+  const croreMatch = cleaned.match(/^(\d+(?:\.\d+)?)\s*(?:cr|crore|crores)$/);
+  if (croreMatch) {
+    return Math.round(Number(croreMatch[1]) * 10_000_000);
+  }
+
+  const lakhMatch = cleaned.match(/^(\d+(?:\.\d+)?)\s*(?:lac|lacs|lakh|lakhs|l)$/);
+  if (lakhMatch) {
+    return Math.round(Number(lakhMatch[1]) * 100_000);
+  }
+
+  const thousandMatch = cleaned.match(/^(\d+(?:\.\d+)?)\s*(?:k|thousand)$/);
+  if (thousandMatch) {
+    return Math.round(Number(thousandMatch[1]) * 1_000);
+  }
+
+  if (/^\d+(?:\.\d+)?$/.test(cleaned)) {
     const num = Number(cleaned);
-    return Number.isFinite(num) && num >= 0 ? num : null;
+    return Number.isFinite(num) && num >= 0 ? Math.round(num) : null;
   }
+
   return null;
 }
 
@@ -74,7 +97,7 @@ function coerceLeadTemperature(val: unknown): "hot" | "warm" | "cold" {
 
 /**
  * Normalizes raw Gemini JSON output before Zod validation so minor formatting quirks
- * (wrapped arrays, stringified numbers, case differences, missing confidence keys)
+ * (wrapped arrays, stringified INR amounts, case differences, missing confidence keys)
  * do not cause false schema rejections, without ever inventing customer data.
  */
 export function normalizeRawLeadExtractionJson(
@@ -87,7 +110,7 @@ export function normalizeRawLeadExtractionJson(
   }
 
   const obj = unwrapped as Record<string, unknown>;
-  const rawScore = coerceOptionalNumber(obj.lead_score);
+  const rawScore = parseIndianCurrencyAmount(obj.lead_score);
   const clampedScore =
     rawScore !== null ? Math.max(0, Math.min(100, Math.round(rawScore))) : 50;
 
@@ -98,8 +121,8 @@ export function normalizeRawLeadExtractionJson(
 
   return {
     ...obj,
-    budget_min_inr: coerceOptionalNumber(obj.budget_min_inr),
-    budget_max_inr: coerceOptionalNumber(obj.budget_max_inr),
+    budget_min_inr: parseIndianCurrencyAmount(obj.budget_min_inr),
+    budget_max_inr: parseIndianCurrencyAmount(obj.budget_max_inr),
     preferred_locations: coerceStringArray(obj.preferred_locations),
     landmarks_mentioned: coerceStringArray(obj.landmarks_mentioned),
     legal_terms: coerceStringArray(obj.legal_terms),
@@ -188,7 +211,7 @@ export async function extractLeadFromTranscriptStageB(
         promptText,
       });
     }
-    const ai = new GoogleGenAI({ apiKey: apiKey! });
+    const ai = new GoogleGenAI({ apiKey: apiKey!, apiVersion: "v1beta" });
     const response = await ai.models.generateContent({
       model: modelName,
       contents: [{ role: "user", parts: [{ text: promptText }] }],
@@ -207,12 +230,18 @@ export async function extractLeadFromTranscriptStageB(
   let modelUsed = primaryModel;
   try {
     rawText = await runModel(primaryModel);
+    if (!stripJsonCodeFences(rawText)) {
+      throw new LeadCapturePipelineError(
+        "Empty Gemini text extraction response.",
+        { category: "service_unavailable", retryable: true },
+      );
+    }
   } catch (err) {
     const classified = classifyProviderError(err, "extraction");
     const canTryFallback =
       Boolean(fallbackModel) &&
       fallbackModel !== primaryModel &&
-      (classified.retryable || classified.upstreamStatus === 404);
+      (classified.retryable || classified.category === "model_unavailable");
     if (!canTryFallback || !fallbackModel) {
       throw err;
     }

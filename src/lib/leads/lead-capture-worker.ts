@@ -320,7 +320,7 @@ export async function drainLeadCaptureQueue(options?: {
   }
 
   const startedAt = Date.now();
-  const followUpBudgetMs = options?.followUpBudgetMs ?? 25_000;
+  const followUpBudgetMs = options?.followUpBudgetMs ?? 0;
 
   async function runSinglePass() {
     if (!admin) {

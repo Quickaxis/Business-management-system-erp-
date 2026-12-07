@@ -101,21 +101,7 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const nowMs = Date.now();
   const typedRows = (rows ?? []) as DbLeadCaptureJobRow[];
-  const hasDrainable = typedRows.some(
-    (r) =>
-      r.retry_count < r.max_attempts &&
-      ((r.status === "queued" && new Date(r.next_retry_at).getTime() <= nowMs) ||
-        (r.status === "processing" &&
-          (!r.locked_until || new Date(r.locked_until).getTime() < nowMs))),
-  );
-
-  if (hasDrainable) {
-    after(async () => {
-      await drainLeadCaptureQueue({ limit: 5 });
-    });
-  }
 
   return NextResponse.json(
     {
@@ -413,9 +399,9 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  // 4. Kick off server-side processing immediately after sending 202 response
+  // 4. Kick off bounded single-pass worker processing after sending 202 response
   after(async () => {
-    await drainLeadCaptureQueue({ limit: 3 });
+    await drainLeadCaptureQueue({ limit: 1, followUpBudgetMs: 0 });
   });
 
   return NextResponse.json(

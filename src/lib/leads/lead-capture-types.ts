@@ -80,7 +80,7 @@ export function getLeadCaptureJobDisplayState(job: {
     job.processingStage === "extracting" ||
     (job.transcript && job.transcript.trim().length > 0)
   ) {
-    return { state: "extracting", label: "Extracting lead details" };
+    return { state: "extracting", label: "Extracting" };
   }
   return { state: "transcribing", label: "Transcribing" };
 }
@@ -97,20 +97,51 @@ export function formatLeadCaptureRetryTime(nextRetryAt: string): string | null {
 
 export function sanitizeLeadCaptureJobErrorMessage(job: {
   status: LeadCaptureJobStatus;
+  retryCount?: number;
+  nextRetryAt?: string | null;
   errorMessage: string | null;
 }): string | null {
   if (!job.errorMessage) return null;
   const trimmed = job.errorMessage.trim();
   if (!trimmed) return null;
-  if (job.status === "failed") {
-    // Never show "Retry scheduled automatically" on a permanently failed job
+  const isActuallyRetrying =
+    job.status === "queued" &&
+    Number(job.retryCount ?? 0) > 0 &&
+    Boolean(job.nextRetryAt && Number.isFinite(Date.parse(job.nextRetryAt)));
+
+  if (!isActuallyRetrying) {
+    // Never show "Retry scheduled automatically" unless status is queued and next_retry_at exists
     const cleaned = trimmed
       .replace(/\s*Retry scheduled automatically\.?/gi, "")
       .replace(/\s*Automatic retry \d+\/\d+ scheduled\.?/gi, "")
       .trim();
-    return cleaned || "Voice lead processing failed. Click Retry to try again.";
+    if (job.status === "failed") {
+      return cleaned || "Voice lead processing failed. Click Retry to try again.";
+    }
+    return cleaned || null;
   }
   return trimmed;
+}
+
+export function deduplicateVisibleLeadJobs(
+  jobs: LeadCaptureJobRecord[],
+): LeadCaptureJobRecord[] {
+  const seenHashes = new Set<string>();
+  const result: LeadCaptureJobRecord[] = [];
+  for (const job of jobs) {
+    if (
+      job.status !== "queued" &&
+      job.status !== "processing" &&
+      job.status !== "failed"
+    ) {
+      continue;
+    }
+    const key = job.contentHash?.trim() || job.id;
+    if (seenHashes.has(key)) continue;
+    seenHashes.add(key);
+    result.push(job);
+  }
+  return result;
 }
 
 export function formatLeadCaptureJobSummary(job: LeadCaptureJobRecord): string {

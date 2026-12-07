@@ -185,7 +185,7 @@ describe("AI Quick Lead Capture — Retry, Recovery & Leads Visibility", () => {
         processingStage: "extracting",
         retryCount: 1,
       }).label,
-      "Extracting lead details",
+      "Extracting",
     );
     assert.equal(
       getLeadCaptureJobDisplayState({ status: "completed", retryCount: 1 }).label,

@@ -14,6 +14,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
+  deduplicateVisibleLeadJobs,
   formatLeadCaptureJobSummary,
   getLeadCaptureJobDisplayState,
   sanitizeLeadCaptureJobErrorMessage,
@@ -139,12 +140,7 @@ export function LeadCaptureJobsBanner({
     }
   }
 
-  const visibleJobs = jobs.filter(
-    (j) =>
-      j.status === "queued" ||
-      j.status === "processing" ||
-      j.status === "failed",
-  );
+  const visibleJobs = deduplicateVisibleLeadJobs(jobs);
 
   if (visibleJobs.length === 0) {
     return null;

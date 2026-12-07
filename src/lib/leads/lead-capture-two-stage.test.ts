@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { inspectFileSignature, normalizeR2MimeType } from "../r2/storage-validation.ts";
 import {
   classifyProviderError,
   computeRetryDelayMs,
@@ -13,6 +14,7 @@ import {
 } from "./lead-capture-pipeline.ts";
 import type { LeadCaptureExtraction } from "./lead-capture-schema.ts";
 import {
+  deduplicateVisibleLeadJobs,
   formatLeadCaptureJobSummary,
   getLeadCaptureJobDisplayState,
   sanitizeLeadCaptureJobErrorMessage,
@@ -25,6 +27,7 @@ import {
 import {
   extractLeadFromTranscriptStageB,
   normalizeRawLeadExtractionJson,
+  parseIndianCurrencyAmount,
 } from "./lead-extraction.ts";
 
 function makeJobRow(
@@ -152,8 +155,8 @@ function makePipelineHarness(overrides: Partial<LeadCaptureWorkerDeps> = {}) {
       calls.push("transcribeAudio");
       return {
         transcript: "Customer name Kamal bhai, Dibrugarh mein 2 katha plot chahiye 30 lakh budget.",
-        provider: "gemini_transcribe",
-        modelUsed: "gemini-3.5-transcribe",
+        provider: "gemini_stt",
+        modelUsed: "gemini-3.5-flash",
         languageHints: ["hi", "hinglish", "en", "as"],
       };
     },
@@ -195,11 +198,52 @@ function makePipelineHarness(overrides: Partial<LeadCaptureWorkerDeps> = {}) {
 }
 
 describe("AI Voice Lead Two-Stage Pipeline — Transcription, Extraction, Retry & UI", () => {
-  it("1. uses gemini-3.5-transcribe with GEMINI_API_KEY only and falls back to gemini-2.5-flash on 503", async () => {
+  it("1. validates realistic WebM/Opus and M4A/OGG/MP3/WAV audio signatures and MIME normalization", () => {
+    const webmMime = normalizeR2MimeType("audio/webm;codecs=opus");
+    assert.equal(webmMime, "audio/webm");
+    assert.equal(
+      inspectFileSignature(new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x01]), webmMime).ok,
+      true,
+    );
+
+    const mp4Mime = normalizeR2MimeType("audio/x-m4a");
+    assert.equal(mp4Mime, "audio/mp4");
+    assert.equal(
+      inspectFileSignature(
+        new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x4d, 0x34, 0x41, 0x20]),
+        mp4Mime,
+      ).ok,
+      true,
+    );
+
+    assert.equal(
+      inspectFileSignature(new Uint8Array([0x4f, 0x67, 0x67, 0x53]), "audio/ogg").ok,
+      true,
+    );
+    assert.equal(
+      inspectFileSignature(new Uint8Array([0x49, 0x44, 0x33, 0x03]), "audio/mpeg").ok,
+      true,
+    );
+    assert.equal(
+      inspectFileSignature(
+        new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45]),
+        "audio/wav",
+      ).ok,
+      true,
+    );
+    assert.equal(
+      inspectFileSignature(new Uint8Array([0x00, 0x01, 0x02, 0x03]), "audio/webm").ok,
+      false,
+    );
+  });
+
+  it("1a. uses gemini-3.5-flash with GEMINI_API_KEY only, tries gemini-3.5-flash-lite fallback on empty/503, and handles 404", async () => {
     assert.equal(isGeminiApiConfigured({}), false);
     assert.equal(isGeminiApiConfigured({ GEMINI_API_KEY: "test-gemini-key" }), true);
 
     const modelsCalled: string[] = [];
+    let capturedBase64 = "";
+    let capturedMime = "";
     const res = await transcribeAudioStageA(
       {
         audioBytes: new Uint8Array([0x1a, 0x45, 0xdf, 0xa3]),
@@ -208,9 +252,11 @@ describe("AI Voice Lead Two-Stage Pipeline — Transcription, Extraction, Retry 
       },
       {
         env: { GEMINI_API_KEY: "test-gemini-key" },
-        generateFn: async ({ model }) => {
+        generateFn: async ({ model, base64Audio, mimeType }) => {
           modelsCalled.push(model);
-          if (model === "gemini-3.5-transcribe") {
+          capturedBase64 = base64Audio;
+          capturedMime = mimeType;
+          if (model === "gemini-3.5-flash") {
             throw Object.assign(new Error("Service Unavailable"), { status: 503 });
           }
           return "Customer ka naam Rahul hai, Dibrugarh mein plot chahiye.";
@@ -218,25 +264,55 @@ describe("AI Voice Lead Two-Stage Pipeline — Transcription, Extraction, Retry 
       },
     );
 
-    assert.deepEqual(modelsCalled, ["gemini-3.5-transcribe", "gemini-2.5-flash"]);
-    assert.equal(res.provider, "gemini_fallback");
-    assert.equal(res.modelUsed, "gemini-2.5-flash");
-    assert.equal(
-      res.transcript,
-      "Customer ka naam Rahul hai, Dibrugarh mein plot chahiye.",
+    assert.deepEqual(modelsCalled, ["gemini-3.5-flash", "gemini-3.5-flash-lite"]);
+    assert.equal(res.provider, "gemini_stt_fallback");
+    assert.equal(res.modelUsed, "gemini-3.5-flash-lite");
+    assert.equal(capturedMime, "audio/webm");
+    assert.equal(capturedBase64, Buffer.from([0x1a, 0x45, 0xdf, 0xa3]).toString("base64"));
+
+    // Empty primary response tries fallback before failing
+    const emptyModels: string[] = [];
+    const fallbackOnEmpty = await transcribeAudioStageA(
+      {
+        audioBytes: new Uint8Array([0x1a, 0x45, 0xdf, 0xa3]),
+        mimeType: "audio/webm",
+        durationSeconds: 5,
+      },
+      {
+        env: { GEMINI_API_KEY: "test-gemini-key" },
+        generateFn: async ({ model }) => {
+          emptyModels.push(model);
+          return model === "gemini-3.5-flash" ? "   " : "Kamal bhai called.";
+        },
+      },
     );
+    assert.deepEqual(emptyModels, ["gemini-3.5-flash", "gemini-3.5-flash-lite"]);
+    assert.equal(fallbackOnEmpty.transcript, "Kamal bhai called.");
+
+    // 404 model_unavailable is classified non-retryable
+    const err404 = classifyProviderError(
+      Object.assign(new Error("models/foo is not found"), { status: 404 }),
+      "stt",
+    );
+    assert.equal(err404.category, "model_unavailable");
+    assert.equal(err404.retryable, false);
   });
 
-  it("1b. normalizes raw Gemini JSON output before Zod validation and logs validation paths without transcript", async () => {
+  it("1b. normalizes INR amounts and raw Gemini JSON output before Zod validation without logging transcript", async () => {
+    assert.equal(parseIndianCurrencyAmount("₹20 lakh"), 2_000_000);
+    assert.equal(parseIndianCurrencyAmount("20,00,000"), 2_000_000);
+    assert.equal(parseIndianCurrencyAmount("25 lacs"), 2_500_000);
+    assert.equal(parseIndianCurrencyAmount("1.5 cr"), 15_000_000);
+
     const transcript = "Customer name Kamal bhai, 25 lakh budget Dibrugarh.";
     const normalized = normalizeRawLeadExtractionJson(
       [
         {
           customer_name: "Kamal",
           property_or_product_interest: "Plot",
-          budget_min_inr: null,
-          budget_max_inr: "2500000",
-          budget_text: "25 lakh",
+          budget_min_inr: "₹20 lakh",
+          budget_max_inr: "25 lacs",
+          budget_text: "20-25 lakh",
           preferred_location: "Dibrugarh",
           plot_or_flat_size: null,
           purchase_timeline: null,
@@ -274,7 +350,8 @@ describe("AI Voice Lead Two-Stage Pipeline — Transcription, Extraction, Retry 
     );
 
     assert.equal(modelUsed, "gemini-3.5-flash-lite");
-    assert.equal(extraction.budget_max_inr, 2500000);
+    assert.equal(extraction.budget_min_inr, 2_000_000);
+    assert.equal(extraction.budget_max_inr, 2_500_000);
     assert.equal(extraction.lead_temperature, "hot");
     assert.equal(extraction.lead_score, 88);
     assert.equal(loggedPaths.length, 0);
@@ -638,7 +715,7 @@ describe("AI Voice Lead Two-Stage Pipeline — Transcription, Extraction, Retry 
         processingStage: "extracting",
         transcript: "Hello",
       }).label,
-      "Extracting lead details",
+      "Extracting",
     );
     assert.equal(
       getLeadCaptureJobDisplayState({
@@ -653,7 +730,7 @@ describe("AI Voice Lead Two-Stage Pipeline — Transcription, Extraction, Retry 
       /Retrying \+91 9876543210 \(attempt 2\/6 · next retry at/i,
     );
     assert.equal(
-      getLeadCaptureJobDisplayState({ ...base, status: "completed" }).label,
+      getLeadCaptureJobDisplayState({ status: "completed", retryCount: 1 }).label,
       "Completed",
     );
     assert.equal(
@@ -665,9 +742,19 @@ describe("AI Voice Lead Two-Stage Pipeline — Transcription, Extraction, Retry 
       "Failed — action required",
     );
 
+    // Deduplicate stale jobs sharing the same contentHash
+    const deduped = deduplicateVisibleLeadJobs([
+      { ...base, id: "newer-job", status: "queued", retryCount: 1 },
+      { ...base, id: "stale-failed", status: "failed", retryCount: 3 },
+    ]);
+    assert.equal(deduped.length, 1);
+    assert.equal(deduped[0].id, "newer-job");
+
     // Legacy failed row with old misleading text must never show "Retry scheduled automatically"
     const sanitized = sanitizeLeadCaptureJobErrorMessage({
       status: "failed",
+      retryCount: 3,
+      nextRetryAt: "2026-12-07T15:05:00.000Z",
       errorMessage:
         "Gemini AI is temporarily experiencing high demand. Retry scheduled automatically.",
     });

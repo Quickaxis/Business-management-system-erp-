@@ -176,12 +176,19 @@ export async function processLeadCaptureJobWithDeps(
     return "completed";
   }
 
+  const log =
+    deps.logInfo ??
+    ((event, payload) => console.info(event, JSON.stringify(payload)));
+
   const handleFailure = async (opts: {
     category: string;
     detail: string;
     retryable: boolean;
     retryAfterMs?: number | null;
     nextStage: LeadCaptureProcessingStage;
+    provider?: string | null;
+    modelId?: string | null;
+    httpStatus?: number | null;
   }): Promise<"retried" | "failed"> => {
     const maxAttempts = Math.max(1, Number(job.max_attempts ?? 6));
     const nextRetryCount = Number(job.retry_count ?? 0) + 1;
@@ -191,6 +198,20 @@ export async function processLeadCaptureJobWithDeps(
       nextRetryCount,
       maxAttempts,
       detail: opts.detail,
+    });
+
+    log("[lead-capture-worker]", {
+      jobId: job.id,
+      processingStage: opts.nextStage,
+      provider: opts.provider ?? null,
+      modelId: opts.modelId ?? null,
+      httpStatus: opts.httpStatus ?? null,
+      errorCategory: opts.category,
+      attemptNumber: nextRetryCount,
+      durationMs: nowMs() - startedAt,
+      mimeType: job.mime_type,
+      fileSizeBytes: Number(job.file_size_bytes),
+      outcome: canRetry ? "retried" : "failed",
     });
 
     if (canRetry) {
@@ -271,6 +292,8 @@ export async function processLeadCaptureJobWithDeps(
         retryable: classified.retryable,
         retryAfterMs: classified.retryAfterMs,
         nextStage: "queued",
+        provider: "gemini_stt",
+        httpStatus: classified.upstreamStatus,
       });
     }
 
@@ -312,6 +335,8 @@ export async function processLeadCaptureJobWithDeps(
       retryable: classified.retryable,
       retryAfterMs: classified.retryAfterMs,
       nextStage: "extracting",
+      provider: "gemini_extraction",
+      httpStatus: classified.upstreamStatus,
     });
   }
 
@@ -351,18 +376,21 @@ export async function processLeadCaptureJobWithDeps(
     });
   }
 
-  const log =
-    deps.logInfo ??
-    ((event, payload) => console.info(event, JSON.stringify(payload)));
   log("[lead-capture-worker]", {
     jobId: job.id,
+    processingStage: "completed",
+    provider: transcriptProvider ?? "gemini_stt",
+    modelId: modelUsed,
+    httpStatus: 200,
+    errorCategory: null,
+    attemptNumber: Number(job.retry_count ?? 0) + 1,
+    durationMs: nowMs() - startedAt,
+    mimeType: job.mime_type,
+    fileSizeBytes: Number(job.file_size_bytes),
     leadId: completeRes.leadId,
     matchedExistingLead: completeRes.matchedExistingLead,
-    transcriptProvider,
-    modelUsed,
     temperature: ext.lead_temperature,
     score: ext.lead_score,
-    durationMs: nowMs() - startedAt,
   });
 
   return "completed";

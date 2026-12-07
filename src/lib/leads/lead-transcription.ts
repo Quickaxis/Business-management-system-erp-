@@ -4,11 +4,11 @@ import {
   LeadCapturePipelineError,
 } from "./lead-capture-errors.ts";
 import {
-  DEFAULT_LEAD_FALLBACK_MODEL,
+  DEFAULT_LEAD_STT_FALLBACK_MODEL,
   DEFAULT_LEAD_STT_MODEL,
 } from "./lead-capture-schema.ts";
 
-export type SttProviderName = "gemini_transcribe" | "gemini_fallback";
+export type SttProviderName = "gemini_stt" | "gemini_stt_fallback";
 
 export interface TranscribeAudioInput {
   audioBytes: Uint8Array;
@@ -31,9 +31,10 @@ export function isGeminiApiConfigured(
 
 export function buildTranscriptionPrompt(): string {
   return [
-    "Transcribe this sales call / voice note audio verbatim.",
+    "Transcribe this sales call or voice note audio verbatim.",
     "The speaker may use Hindi, Hinglish, English, Assamese, or code-switching between them.",
-    "Preserve all customer names, phone numbers, local Assam/Dibrugarh place names, and rupee amounts accurately as spoken.",
+    "Preserve all customer names, phone numbers, Indian locations, rupee amounts, property measurements, and spoken dates or timelines accurately as spoken.",
+    "Do not extract CRM fields or summarize.",
     "Return ONLY the verbatim transcript text with no commentary, labels, or markdown formatting.",
     "If the audio contains only silence or no intelligible speech, return an empty string.",
   ].join(" ");
@@ -64,6 +65,13 @@ export async function transcribeAudioStageA(
     );
   }
 
+  if (input.audioBytes.byteLength === 0) {
+    throw new LeadCapturePipelineError(
+      "Audio recording is empty.",
+      { category: "invalid_audio", retryable: false, upstreamStatus: 400 },
+    );
+  }
+
   const primaryModel =
     deps?.model?.trim() ||
     env.GEMINI_LEAD_STT_MODEL?.trim() ||
@@ -74,7 +82,7 @@ export async function transcribeAudioStageA(
       ? deps.fallbackModel?.trim() || null
       : env.GEMINI_LEAD_STT_FALLBACK_MODEL !== undefined
         ? env.GEMINI_LEAD_STT_FALLBACK_MODEL.trim() || null
-        : DEFAULT_LEAD_FALLBACK_MODEL;
+        : DEFAULT_LEAD_STT_FALLBACK_MODEL;
 
   const base64Audio = Buffer.from(input.audioBytes).toString("base64");
   const prompt = buildTranscriptionPrompt();
@@ -88,7 +96,7 @@ export async function transcribeAudioStageA(
         prompt,
       });
     }
-    const ai = new GoogleGenAI({ apiKey: apiKey! });
+    const ai = new GoogleGenAI({ apiKey: apiKey!, apiVersion: "v1beta" });
     const response = await ai.models.generateContent({
       model: modelName,
       contents: [
@@ -115,22 +123,38 @@ export async function transcribeAudioStageA(
 
   let rawTranscript = "";
   let modelUsed = primaryModel;
-  let provider: SttProviderName = "gemini_transcribe";
+  let provider: SttProviderName = "gemini_stt";
+
+  const tryFallback = async (reasonErr: unknown): Promise<void> => {
+    const canTryFallback =
+      Boolean(fallbackModel) && fallbackModel !== primaryModel;
+    if (!canTryFallback || !fallbackModel) {
+      if (reasonErr instanceof Error) throw reasonErr;
+      throw new LeadCapturePipelineError(
+        "No speech could be transcribed from this voice recording.",
+        { category: "invalid_audio", retryable: false, upstreamStatus: 400 },
+      );
+    }
+    modelUsed = fallbackModel;
+    provider = "gemini_stt_fallback";
+    rawTranscript = await runModel(fallbackModel);
+  };
 
   try {
     rawTranscript = await runModel(primaryModel);
+    if (!rawTranscript.trim()) {
+      await tryFallback(null);
+    }
   } catch (err) {
     const classified = classifyProviderError(err, "stt");
-    const canTryFallback =
-      Boolean(fallbackModel) &&
-      fallbackModel !== primaryModel &&
-      (classified.retryable || classified.upstreamStatus === 404);
-    if (!canTryFallback || !fallbackModel) {
+    if (
+      classified.retryable ||
+      classified.category === "model_unavailable"
+    ) {
+      await tryFallback(err);
+    } else {
       throw err;
     }
-    modelUsed = fallbackModel;
-    provider = "gemini_fallback";
-    rawTranscript = await runModel(fallbackModel);
   }
 
   const transcript = rawTranscript.trim();
