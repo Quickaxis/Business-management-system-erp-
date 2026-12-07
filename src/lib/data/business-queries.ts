@@ -1641,13 +1641,28 @@ export async function getLeadsList(
   const supabase = await createSupabaseServerClient();
   const wsMap = workspaceLookup(workspaces);
 
-  const { data, error } = await supabase
+  const primaryRes = await supabase
     .from("leads")
     .select(
-      "id, workspace_id, linked_person_id, lead_name, mobile, email, source, interest, location, budget, expected_value, priority, stage, next_follow_up_at, converted_at, created_at",
+      "id, workspace_id, linked_person_id, project_id, lead_name, mobile, email, source, interest, location, budget, expected_value, priority, stage, next_follow_up_at, converted_at, created_at",
     )
     .in("workspace_id", scopedWorkspaceIds)
     .order("created_at", { ascending: false });
+
+  let rows: Record<string, unknown>[] = (primaryRes.data ?? []) as Record<string, unknown>[];
+  let error = primaryRes.error;
+
+  if (error && /column .*project_id/i.test(error.message ?? "")) {
+    const fallbackRes = await supabase
+      .from("leads")
+      .select(
+        "id, workspace_id, linked_person_id, lead_name, mobile, email, source, interest, location, budget, expected_value, priority, stage, next_follow_up_at, converted_at, created_at",
+      )
+      .in("workspace_id", scopedWorkspaceIds)
+      .order("created_at", { ascending: false });
+    rows = (fallbackRes.data ?? []) as Record<string, unknown>[];
+    error = fallbackRes.error;
+  }
 
   if (isMissingSchemaError(error)) {
     return { data: [], schemaPending: true };
@@ -1656,29 +1671,55 @@ export async function getLeadsList(
     return { data: [], schemaPending: false, errorMessage: error.message };
   }
 
+  const projectIds = Array.from(
+    new Set(
+      rows
+        .map((r) => (typeof r.project_id === "string" ? r.project_id : null))
+        .filter((id): id is string => Boolean(id)),
+    ),
+  );
+  const projectMap = new Map<string, string>();
+  if (projectIds.length > 0) {
+    const { data: projRows } = await supabase
+      .from("projects")
+      .select("id, name")
+      .in("id", projectIds);
+    for (const pr of projRows ?? []) {
+      projectMap.set(pr.id, pr.name);
+    }
+  }
+
   return {
     schemaPending: false,
-    data: (data ?? []).map((l) => ({
-      id: l.id,
-      workspaceId: l.workspace_id,
-      workspaceName: wsMap.get(l.workspace_id)?.name ?? "Workspace",
-      linkedPersonId: l.linked_person_id,
-      leadName: l.lead_name,
-      mobile: l.mobile,
-      email: l.email,
-      source: l.source,
-      interest: l.interest,
-      requirements: null,
-      location: l.location,
-      budget: l.budget !== null ? Number(l.budget) : null,
-      expectedValue: l.expected_value !== null ? Number(l.expected_value) : null,
-      priority: l.priority,
-      stage: l.stage,
-      nextFollowUpAt: l.next_follow_up_at,
-      notes: null,
-      convertedAt: l.converted_at,
-      createdAt: l.created_at,
-    })),
+    data: rows.map((l) => {
+      const projId = typeof l.project_id === "string" ? l.project_id : null;
+      return {
+        id: String(l.id),
+        workspaceId: String(l.workspace_id),
+        workspaceName: wsMap.get(String(l.workspace_id))?.name ?? "Workspace",
+        linkedPersonId: l.linked_person_id ? String(l.linked_person_id) : null,
+        projectId: projId,
+        projectName: projId ? (projectMap.get(projId) ?? null) : null,
+        leadName: String(l.lead_name),
+        mobile: l.mobile ? String(l.mobile) : null,
+        email: l.email ? String(l.email) : null,
+        source: l.source as LeadRecord["source"],
+        interest: l.interest ? String(l.interest) : null,
+        requirements: null,
+        location: l.location ? String(l.location) : null,
+        budget: l.budget !== null && l.budget !== undefined ? Number(l.budget) : null,
+        expectedValue:
+          l.expected_value !== null && l.expected_value !== undefined
+            ? Number(l.expected_value)
+            : null,
+        priority: l.priority as LeadRecord["priority"],
+        stage: l.stage as LeadRecord["stage"],
+        nextFollowUpAt: l.next_follow_up_at ? String(l.next_follow_up_at) : null,
+        notes: null,
+        convertedAt: l.converted_at ? String(l.converted_at) : null,
+        createdAt: String(l.created_at),
+      };
+    }),
   };
 }
 
@@ -1747,6 +1788,18 @@ export async function getLeadDetail(
         createdAt: String(v.created_at),
       }));
 
+  const rawLeadProjectId = (leadRow as { project_id?: string | null }).project_id ?? null;
+  let resolvedProjectName: string | null = null;
+  if (rawLeadProjectId) {
+    const { data: projRow } = await supabase
+      .from("projects")
+      .select("name")
+      .eq("id", rawLeadProjectId)
+      .eq("workspace_id", leadRow.workspace_id)
+      .maybeSingle();
+    resolvedProjectName = projRow?.name ?? null;
+  }
+
   return {
     schemaPending: false,
     data: {
@@ -1755,6 +1808,8 @@ export async function getLeadDetail(
         workspaceId: leadRow.workspace_id,
         workspaceName: wsMap.get(leadRow.workspace_id)?.name ?? "Workspace",
         linkedPersonId: leadRow.linked_person_id,
+        projectId: rawLeadProjectId,
+        projectName: resolvedProjectName,
         leadName: leadRow.lead_name,
         mobile: leadRow.mobile,
         email: leadRow.email,
@@ -1824,12 +1879,14 @@ export async function getWorkspaceEntityOptions(
       .in("workspace_id", scopedWorkspaceIds)
       .order("created_at", { ascending: false })
       .limit(150),
-    supabase
-      .from("projects")
-      .select("id, workspace_id, name")
-      .in("workspace_id", scopedWorkspaceIds)
-      .order("name", { ascending: true })
-      .limit(150),
+    runExcludingRecycled((activeOnly) => {
+      let q = supabase
+        .from("projects")
+        .select("id, workspace_id, name")
+        .in("workspace_id", scopedWorkspaceIds);
+      if (activeOnly) q = q.is("deleted_at", null);
+      return q.order("name", { ascending: true }).limit(150);
+    }),
     includeTransactions
       ? runExcludingRecycled((activeOnly) => {
         let q = supabase
@@ -5579,12 +5636,14 @@ export async function getBudgetsListData(
     supabase.rpc("get_budgets_actual_totals", {
       p_workspace_ids: scopedWorkspaceIds,
     }),
-    supabase
-      .from("projects")
-      .select("id, workspace_id, name")
-      .in("workspace_id", scopedWorkspaceIds)
-      .order("name", { ascending: true })
-      .limit(150),
+    runExcludingRecycled((activeOnly) => {
+      let q = supabase
+        .from("projects")
+        .select("id, workspace_id, name")
+        .in("workspace_id", scopedWorkspaceIds);
+      if (activeOnly) q = q.is("deleted_at", null);
+      return q.order("name", { ascending: true }).limit(150);
+    }),
     getWorkspaceCustomCategoriesMap(scopedWorkspaceIds),
     supabase.rpc("get_monthly_cashflow_series", {
       p_workspace_ids: scopedWorkspaceIds,
@@ -5715,12 +5774,14 @@ export async function getBudgetDetailData(
     supabase.rpc("get_budgets_actual_totals", {
       p_workspace_ids: scopedWorkspaceIds,
     }),
-    supabase
-      .from("projects")
-      .select("id, workspace_id, name")
-      .in("workspace_id", scopedWorkspaceIds)
-      .order("name", { ascending: true })
-      .limit(150),
+    runExcludingRecycled((activeOnly) => {
+      let q = supabase
+        .from("projects")
+        .select("id, workspace_id, name")
+        .in("workspace_id", scopedWorkspaceIds);
+      if (activeOnly) q = q.is("deleted_at", null);
+      return q.order("name", { ascending: true }).limit(150);
+    }),
     getWorkspaceCustomCategoriesMap(scopedWorkspaceIds),
   ]);
 

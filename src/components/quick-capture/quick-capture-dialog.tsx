@@ -29,6 +29,11 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useWorkspace } from "@/context/workspace-context";
 import {
+  ProjectSelectorField,
+  resolveProjectSelectionOnWorkspaceChange,
+  type ProjectOption,
+} from "@/components/projects/project-selector-field";
+import {
   resolveDefaultDestinationWorkspaceId,
   WorkspaceDestinationField,
 } from "@/components/workspace/workspace-destination-field";
@@ -160,10 +165,19 @@ export function QuickCaptureDialog() {
   >(null);
   const targetWorkspaceId = workspaceOverride ?? defaultWorkspaceId;
 
-  // Quick people cache for selected workspace
+  // Quick people & projects cache for selected workspace
   const [peopleOptions, setPeopleOptions] = React.useState<
     { id: string; fullName: string; mobile: string | null }[]
   >([]);
+  const [projectOptions, setProjectOptions] = React.useState<ProjectOption[]>(
+    [],
+  );
+  const [loadedProjectsWorkspaceId, setLoadedProjectsWorkspaceId] =
+    React.useState<string | null>(null);
+  const loadingProjects =
+    Boolean(targetWorkspaceId) &&
+    loadedProjectsWorkspaceId !== targetWorkspaceId;
+  const [projectId, setProjectId] = React.useState("");
 
   // Money In / Money Out / Expense fields
   const [personId, setPersonId] = React.useState("");
@@ -360,6 +374,24 @@ export function QuickCaptureDialog() {
       .catch(() => {
         if (!cancelled) setPeopleOptions([]);
       });
+    fetch(
+      `/api/workspace/entity-options?includeTransactions=0&workspaceIds=${encodeURIComponent(
+        targetWorkspaceId,
+      )}`,
+    )
+      .then((r) => (r.ok ? r.json() : { projects: [] }))
+      .then((d) => {
+        if (!cancelled) {
+          setProjectOptions(d.projects ?? []);
+          setLoadedProjectsWorkspaceId(targetWorkspaceId);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setProjectOptions([]);
+          setLoadedProjectsWorkspaceId(targetWorkspaceId);
+        }
+      });
     return () => {
       cancelled = true;
     };
@@ -367,6 +399,7 @@ export function QuickCaptureDialog() {
 
   function resetFields() {
     setPersonId("");
+    setProjectId("");
     setInlineNewPerson(false);
     setNewPersonName("");
     setNewPersonMobile("");
@@ -431,6 +464,7 @@ export function QuickCaptureDialog() {
         newPersonName: inlineNewPerson ? newPersonName : "",
         newPersonMobile: inlineNewPerson ? newPersonMobile : "",
         newPersonRole,
+        projectId: projectId || undefined,
       });
 
       res = txRes;
@@ -462,6 +496,7 @@ export function QuickCaptureDialog() {
         interest: leadInterest,
         budget: leadBudget ? Number(leadBudget) : undefined,
         nextFollowUpAt: leadFollowUp,
+        projectId: projectId || undefined,
         priority: "warm",
         stage: "new",
       });
@@ -579,6 +614,13 @@ export function QuickCaptureDialog() {
             onChange={(id) => {
               setWorkspaceOverride(id);
               setPersonId("");
+              setProjectId((prev) =>
+                resolveProjectSelectionOnWorkspaceChange(
+                  projectOptions,
+                  id,
+                  prev,
+                ),
+              );
               setPeopleOptions([]);
             }}
           />
@@ -824,6 +866,23 @@ export function QuickCaptureDialog() {
                     </div>
                   )}
                 </div>
+
+                <ProjectSelectorField
+                  id="qc-tx-project"
+                  label="Related Project (optional)"
+                  workspaceId={targetWorkspaceId}
+                  workspaces={workspaces}
+                  projects={projectOptions}
+                  value={projectId}
+                  onChange={setProjectId}
+                  loading={loadingProjects}
+                  onProjectCreated={(created) =>
+                    setProjectOptions((prev) => [
+                      created,
+                      ...prev.filter((p) => p.id !== created.id),
+                    ])
+                  }
+                />
               </div>
             )}
 
@@ -887,6 +946,23 @@ export function QuickCaptureDialog() {
                   />
                 </div>
               </div>
+
+              <ProjectSelectorField
+                id="qc-lead-project"
+                label="Related Project (optional)"
+                workspaceId={targetWorkspaceId}
+                workspaces={workspaces}
+                projects={projectOptions}
+                value={projectId}
+                onChange={setProjectId}
+                loading={loadingProjects}
+                onProjectCreated={(created) =>
+                  setProjectOptions((prev) => [
+                    created,
+                    ...prev.filter((p) => p.id !== created.id),
+                  ])
+                }
+              />
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>

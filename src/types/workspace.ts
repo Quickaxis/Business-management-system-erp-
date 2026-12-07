@@ -304,6 +304,8 @@ export interface LeadRecord {
   workspaceId: string;
   workspaceName: string;
   linkedPersonId: string | null;
+  projectId?: string | null;
+  projectName?: string | null;
   leadName: string;
   mobile: string | null;
   email: string | null;

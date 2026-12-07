@@ -12,6 +12,11 @@ import {
   X,
 } from "lucide-react";
 import {
+  ProjectSelectorField,
+  resolveProjectSelectionOnWorkspaceChange,
+  type ProjectOption,
+} from "@/components/projects/project-selector-field";
+import {
   resolveDefaultDestinationWorkspaceId,
   WorkspaceDestinationField,
 } from "@/components/workspace/workspace-destination-field";
@@ -176,10 +181,13 @@ export function RecordTransactionModal({
     });
   }, [people, targetWorkspaceId, personSearch]);
 
-  const workspaceProjects = React.useMemo(
-    () => projects.filter((p) => p.workspaceId === targetWorkspaceId),
-    [projects, targetWorkspaceId],
-  );
+  const [localProjects, setLocalProjects] = React.useState<ProjectOption[]>([]);
+  const allProjects = React.useMemo(() => {
+    const map = new Map<string, ProjectOption>();
+    for (const p of projects) map.set(p.id, p);
+    for (const p of localProjects) map.set(p.id, p);
+    return Array.from(map.values());
+  }, [projects, localProjects]);
 
   const workspaceOpenObligations = React.useMemo(
     () =>
@@ -376,7 +384,7 @@ export function RecordTransactionModal({
             ? newPersonName.trim() || null
             : null,
       projectId: projectId || null,
-      projectName: projects.find((p) => p.id === projectId)?.name ?? null,
+      projectName: allProjects.find((p) => p.id === projectId)?.name ?? null,
       obligationId: obligationId || null,
       direction,
       amount: Number(trimmedAmount),
@@ -535,7 +543,13 @@ export function RecordTransactionModal({
               onChange={(id) => {
                 setTargetWorkspaceId(id);
                 setPersonId("");
-                setProjectId("");
+                setProjectId((prev) =>
+                  resolveProjectSelectionOnWorkspaceChange(
+                    allProjects,
+                    id,
+                    prev,
+                  ),
+                );
                 setObligationId("");
               }}
             />
@@ -777,9 +791,13 @@ export function RecordTransactionModal({
             </div>
 
             {/* 5. Settle Existing Payable / Receivable & Related Project */}
-            {(workspaceOpenObligations.length > 0 ||
-              workspaceProjects.length > 0) && (
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {(workspaceOpenObligations.length > 0 || Boolean(targetWorkspaceId)) && (
+              <div
+                className={cn(
+                  "grid grid-cols-1 gap-3",
+                  workspaceOpenObligations.length > 0 && "sm:grid-cols-2",
+                )}
+              >
                 {workspaceOpenObligations.length > 0 && (
                   <div className="space-y-1.5">
                     <label className="text-xs font-medium text-[var(--foreground)]">
@@ -824,24 +842,22 @@ export function RecordTransactionModal({
                   </div>
                 )}
 
-                {workspaceProjects.length > 0 && (
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-medium text-[var(--foreground)]">
-                      Related Project (optional)
-                    </label>
-                    <select
-                      value={projectId}
-                      onChange={(e) => setProjectId(e.target.value)}
-                      className={SELECT_CONTROL_CLASS}
-                    >
-                      <option value="">None</option>
-                      {workspaceProjects.map((pr) => (
-                        <option key={pr.id} value={pr.id}>
-                          {pr.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                {targetWorkspaceId && (
+                  <ProjectSelectorField
+                    id="money-tx-project"
+                    label="Related Project (optional)"
+                    workspaceId={targetWorkspaceId}
+                    workspaces={workspaces}
+                    projects={allProjects}
+                    value={projectId}
+                    onChange={setProjectId}
+                    onProjectCreated={(created) =>
+                      setLocalProjects((prev) => [
+                        created,
+                        ...prev.filter((p) => p.id !== created.id),
+                      ])
+                    }
+                  />
                 )}
               </div>
             )}

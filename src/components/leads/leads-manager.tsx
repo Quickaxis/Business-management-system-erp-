@@ -40,6 +40,11 @@ import { TablePagination } from "@/components/ui/table-pagination";
 import { Textarea } from "@/components/ui/textarea";
 import { useWorkspace } from "@/context/workspace-context";
 import {
+  ProjectSelectorField,
+  resolveProjectSelectionOnWorkspaceChange,
+  type ProjectOption,
+} from "@/components/projects/project-selector-field";
+import {
   resolveDefaultDestinationWorkspaceId,
   WorkspaceDestinationField,
 } from "@/components/workspace/workspace-destination-field";
@@ -90,10 +95,12 @@ function waUrl(phone: string | null): string | null {
 
 export function LeadsManager({
   initialLeads,
+  initialProjects = [],
   schemaPending,
   errorMessage,
 }: {
   initialLeads: LeadRecord[];
+  initialProjects?: ProjectOption[];
   schemaPending: boolean;
   errorMessage?: string;
 }) {
@@ -147,6 +154,14 @@ export function LeadsManager({
 
   // Form state
   const [targetWorkspaceId, setTargetWorkspaceId] = React.useState("");
+  const [projectId, setProjectId] = React.useState("");
+  const [localProjects, setLocalProjects] = React.useState<ProjectOption[]>([]);
+  const allProjects = React.useMemo(() => {
+    const map = new Map<string, ProjectOption>();
+    for (const p of initialProjects) map.set(p.id, p);
+    for (const p of localProjects) map.set(p.id, p);
+    return Array.from(map.values());
+  }, [initialProjects, localProjects]);
   const [leadName, setLeadName] = React.useState("");
   const [mobile, setMobile] = React.useState("");
   const [email, setEmail] = React.useState("");
@@ -163,9 +178,12 @@ export function LeadsManager({
   const [err, setErr] = React.useState<string | null>(null);
 
   function openAdd() {
-    setTargetWorkspaceId(
-      resolveDefaultDestinationWorkspaceId(workspaces, activeWorkspace),
+    const nextWs = resolveDefaultDestinationWorkspaceId(
+      workspaces,
+      activeWorkspace,
     );
+    setTargetWorkspaceId(nextWs);
+    setProjectId("");
     setErr(null);
     setAddOpen(true);
   }
@@ -192,6 +210,7 @@ export function LeadsManager({
       priority,
       stage,
       nextFollowUpAt,
+      projectId: projectId || undefined,
       requirements,
     });
     setSaving(false);
@@ -208,6 +227,8 @@ export function LeadsManager({
         workspaceId: targetWorkspaceId,
         workspaceName: targetWs?.name ?? "Workspace",
         linkedPersonId: null,
+        projectId: projectId || null,
+        projectName: allProjects.find((p) => p.id === projectId)?.name ?? null,
         leadName: leadName.trim(),
         mobile: mobile.trim() || null,
         email: email.trim() || null,
@@ -235,6 +256,7 @@ export function LeadsManager({
     setExpectedValue("");
     setNextFollowUpAt("");
     setRequirements("");
+    setProjectId("");
     setAddOpen(false);
     invalidateModulesForDomain("lead");
   }
@@ -583,6 +605,9 @@ export function LeadsManager({
                         {l.leadName}
                       </Link>
                       <Badge variant="outline">{l.workspaceName}</Badge>
+                      {l.projectName && (
+                        <Badge variant="info">{l.projectName}</Badge>
+                      )}
                       <Badge
                         variant={
                           l.priority === "hot"
@@ -680,7 +705,32 @@ export function LeadsManager({
               id="add-lead-workspace"
               label="Company / Workspace *"
               value={targetWorkspaceId}
-              onChange={setTargetWorkspaceId}
+              onChange={(nextWs) => {
+                setTargetWorkspaceId(nextWs);
+                setProjectId((prev) =>
+                  resolveProjectSelectionOnWorkspaceChange(
+                    allProjects,
+                    nextWs,
+                    prev,
+                  ),
+                );
+              }}
+            />
+
+            <ProjectSelectorField
+              id="add-lead-project"
+              label="Related Project (optional)"
+              workspaceId={targetWorkspaceId}
+              workspaces={workspaces}
+              projects={allProjects}
+              value={projectId}
+              onChange={setProjectId}
+              onProjectCreated={(created) =>
+                setLocalProjects((prev) => [
+                  created,
+                  ...prev.filter((p) => p.id !== created.id),
+                ])
+              }
             />
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

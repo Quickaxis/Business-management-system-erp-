@@ -6,7 +6,10 @@ import {
   LeadsManager,
 } from "@/components/leads/leads-manager";
 import { requireAuthenticatedAppContext } from "@/lib/auth/session";
-import { getLeadsList } from "@/lib/data/business-queries";
+import {
+  getLeadsList,
+  getWorkspaceEntityOptions,
+} from "@/lib/data/business-queries";
 
 export const metadata: Metadata = {
   title: "Leads & Follow-ups",
@@ -15,7 +18,12 @@ export const metadata: Metadata = {
 async function LeadsContent() {
   const { workspaces, scopedWorkspaceIds } =
     await requireAuthenticatedAppContext();
-  const res = await getLeadsList(scopedWorkspaceIds, workspaces);
+  const [res, entityOptions] = await Promise.all([
+    getLeadsList(scopedWorkspaceIds, workspaces),
+    getWorkspaceEntityOptions(scopedWorkspaceIds, {
+      includeTransactions: false,
+    }),
+  ]);
 
   return (
     <>
@@ -26,6 +34,7 @@ async function LeadsContent() {
       />
       <LeadsManager
         initialLeads={res.data}
+        initialProjects={entityOptions.projects}
         schemaPending={res.schemaPending}
         errorMessage={res.errorMessage}
       />

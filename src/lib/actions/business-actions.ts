@@ -1107,6 +1107,44 @@ export async function checkPaymentDuplicateAction(input: unknown): Promise<
   }
 }
 
+async function assertProjectBelongsToWorkspace(
+  supabase: Awaited<ReturnType<typeof requireAuthedUserAndWorkspace>>["supabase"],
+  workspaceId: string,
+  projectId: string | null | undefined,
+): Promise<{ ok: true } | { ok: false; message: string }> {
+  if (!projectId) {
+    return { ok: true };
+  }
+
+  let { data, error } = await supabase
+    .from("projects")
+    .select("id")
+    .eq("id", projectId)
+    .eq("workspace_id", workspaceId)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (isMissingColumnError(error)) {
+    ({ data, error } = await supabase
+      .from("projects")
+      .select("id")
+      .eq("id", projectId)
+      .eq("workspace_id", workspaceId)
+      .maybeSingle());
+  }
+
+  if (error) {
+    return { ok: false, message: formatDbError(error) };
+  }
+  if (!data) {
+    return {
+      ok: false,
+      message: "Selected project does not belong to the chosen company.",
+    };
+  }
+  return { ok: true };
+}
+
 export async function recordTransactionAction(
   input: unknown,
 ): Promise<
@@ -1133,6 +1171,17 @@ export async function recordTransactionAction(
       parsed.data.workspaceId,
     );
     const authMs = Date.now() - authStartMs;
+
+    if (parsed.data.projectId) {
+      const projectCheck = await assertProjectBelongsToWorkspace(
+        supabase,
+        parsed.data.workspaceId,
+        parsed.data.projectId,
+      );
+      if (!projectCheck.ok) {
+        return { status: "error", message: projectCheck.message };
+      }
+    }
 
     const precheckStartMs = Date.now();
     const norm =
@@ -1452,17 +1501,33 @@ export async function updateTransactionAction(
       parsed.data.workspaceId,
     );
 
+    if (parsed.data.projectId) {
+      const projectCheck = await assertProjectBelongsToWorkspace(
+        supabase,
+        parsed.data.workspaceId,
+        parsed.data.projectId,
+      );
+      if (!projectCheck.ok) {
+        return { status: "error", message: projectCheck.message };
+      }
+    }
+
+    const updatePayload: Record<string, unknown> = {
+      purpose: parsed.data.purpose,
+      category: parsed.data.category,
+      payment_method: parsed.data.paymentMethod,
+      reference_number: parsed.data.referenceNumber,
+      status: parsed.data.status,
+      notes: parsed.data.notes,
+      transaction_date: normalizeTransactionDateForStorage(parsed.data.transactionDate),
+      ...(parsed.data.projectId !== undefined
+        ? { project_id: parsed.data.projectId }
+        : {}),
+    };
+
     let { error } = await supabase
       .from("transactions")
-      .update({
-        purpose: parsed.data.purpose,
-        category: parsed.data.category,
-        payment_method: parsed.data.paymentMethod,
-        reference_number: parsed.data.referenceNumber,
-        status: parsed.data.status,
-        notes: parsed.data.notes,
-        transaction_date: normalizeTransactionDateForStorage(parsed.data.transactionDate),
-      })
+      .update(updatePayload)
       .eq("id", parsed.data.transactionId)
       .eq("workspace_id", parsed.data.workspaceId)
       .is("deleted_at", null);
@@ -1470,15 +1535,7 @@ export async function updateTransactionAction(
     if (isMissingColumnError(error)) {
       ({ error } = await supabase
         .from("transactions")
-        .update({
-          purpose: parsed.data.purpose,
-          category: parsed.data.category,
-          payment_method: parsed.data.paymentMethod,
-          reference_number: parsed.data.referenceNumber,
-          status: parsed.data.status,
-          notes: parsed.data.notes,
-          transaction_date: normalizeTransactionDateForStorage(parsed.data.transactionDate),
-        })
+        .update(updatePayload)
         .eq("id", parsed.data.transactionId)
         .eq("workspace_id", parsed.data.workspaceId));
     }
@@ -1620,32 +1677,56 @@ export async function createLeadAction(
       parsed.data.workspaceId,
     );
 
+    if (parsed.data.projectId) {
+      const projectCheck = await assertProjectBelongsToWorkspace(
+        supabase,
+        parsed.data.workspaceId,
+        parsed.data.projectId,
+      );
+      if (!projectCheck.ok) {
+        return { status: "error", message: projectCheck.message };
+      }
+    }
+
     const normalizedMobile = normalizeMobileNumber(parsed.data.mobile);
 
-    const { data, error } = await supabase
+    const leadInsertBase = {
+      workspace_id: parsed.data.workspaceId,
+      lead_name: parsed.data.leadName,
+      mobile: parsed.data.mobile,
+      normalized_mobile: normalizedMobile,
+      email: parsed.data.email,
+      source: parsed.data.source,
+      interest: parsed.data.interest,
+      requirements: parsed.data.requirements,
+      location: parsed.data.location,
+      budget: parsed.data.budget,
+      expected_value: parsed.data.expectedValue,
+      priority: parsed.data.priority,
+      stage: parsed.data.stage,
+      next_follow_up_at: parsed.data.nextFollowUpAt
+        ? new Date(parsed.data.nextFollowUpAt).toISOString()
+        : null,
+      notes: parsed.data.notes,
+      created_by: user.id,
+    };
+
+    let { data, error } = await supabase
       .from("leads")
       .insert({
-        workspace_id: parsed.data.workspaceId,
-        lead_name: parsed.data.leadName,
-        mobile: parsed.data.mobile,
-        normalized_mobile: normalizedMobile,
-        email: parsed.data.email,
-        source: parsed.data.source,
-        interest: parsed.data.interest,
-        requirements: parsed.data.requirements,
-        location: parsed.data.location,
-        budget: parsed.data.budget,
-        expected_value: parsed.data.expectedValue,
-        priority: parsed.data.priority,
-        stage: parsed.data.stage,
-        next_follow_up_at: parsed.data.nextFollowUpAt
-          ? new Date(parsed.data.nextFollowUpAt).toISOString()
-          : null,
-        notes: parsed.data.notes,
-        created_by: user.id,
+        ...leadInsertBase,
+        project_id: parsed.data.projectId ?? null,
       })
       .select("id")
       .single();
+
+    if (error && !parsed.data.projectId && isMissingColumnError(error)) {
+      ({ data, error } = await supabase
+        .from("leads")
+        .insert(leadInsertBase)
+        .select("id")
+        .single());
+    }
 
     if (error || !data) {
       return { status: "error", message: formatDbError(error) };
@@ -1737,6 +1818,10 @@ const leadDetailsUpdateSchema = z.object({
   followUpTime: z.string().trim().max(40).nullable().optional(),
   followUpPurpose: z.string().trim().max(200).nullable().optional(),
   followUpStatus: z.enum(["Planned", "Completed", "Pending", "Not Scheduled"]).nullable().optional(),
+  projectId: z
+    .union([z.string().uuid("Select a valid project."), z.literal("")])
+    .nullish()
+    .transform((v) => (v && v.length > 0 ? v : null)),
   requirementsNotes: z.string().trim().max(2500).nullable().optional(),
 });
 
@@ -1755,6 +1840,17 @@ export async function updateLeadDetailsAction(
     const { supabase } = await requireAuthedUserAndWorkspace(
       parsed.data.workspaceId,
     );
+
+    if (parsed.data.projectId) {
+      const projectCheck = await assertProjectBelongsToWorkspace(
+        supabase,
+        parsed.data.workspaceId,
+        parsed.data.projectId,
+      );
+      if (!projectCheck.ok) {
+        return { status: "error", message: projectCheck.message };
+      }
+    }
 
     const { data: existingRow, error: fetchErr } = await supabase
       .from("leads")
@@ -1840,6 +1936,9 @@ export async function updateLeadDetailsAction(
       next_follow_up_at: nextFollowUpAtIso,
       ai_insights: nextInsights,
       ...(parsed.data.priority ? { priority: parsed.data.priority } : {}),
+      ...(parsed.data.projectId !== undefined
+        ? { project_id: parsed.data.projectId }
+        : {}),
     };
 
     let { error: updErr } = await supabase
@@ -1848,9 +1947,18 @@ export async function updateLeadDetailsAction(
       .eq("id", parsed.data.leadId)
       .eq("workspace_id", parsed.data.workspaceId);
 
-    if (updErr && /column .*ai_insights/i.test(updErr.message ?? "")) {
+    if (
+      updErr &&
+      (/column .*ai_insights/i.test(updErr.message ?? "") ||
+        (!parsed.data.projectId && /column .*project_id/i.test(updErr.message ?? "")))
+    ) {
       const basePayload = { ...updatePayload };
-      delete basePayload.ai_insights;
+      if (/column .*ai_insights/i.test(updErr.message ?? "")) {
+        delete basePayload.ai_insights;
+      }
+      if (!parsed.data.projectId && /column .*project_id/i.test(updErr.message ?? "")) {
+        delete basePayload.project_id;
+      }
       const retry = await supabase
         .from("leads")
         .update(basePayload)
@@ -2092,7 +2200,14 @@ export async function updateTaskStatusAction(
 
 export async function createProjectAction(
   input: unknown,
-): Promise<ActionResult> {
+): Promise<
+  ActionResult<{
+    id: string;
+    workspaceId: string;
+    name: string;
+    status: string;
+  }>
+> {
   const parsed = projectCreateSchema.safeParse(input);
   if (!parsed.success) {
     return {
@@ -2106,24 +2221,37 @@ export async function createProjectAction(
       parsed.data.workspaceId,
     );
 
-    const { error } = await supabase.from("projects").insert({
-      workspace_id: parsed.data.workspaceId,
-      name: parsed.data.name,
-      location: parsed.data.location,
-      description: parsed.data.description,
-      status: parsed.data.status,
-      start_date: parsed.data.startDate,
-      expected_completion_date: parsed.data.expectedCompletionDate,
-      budget: parsed.data.budget,
-      created_by: user.id,
-    });
+    const { data, error } = await supabase
+      .from("projects")
+      .insert({
+        workspace_id: parsed.data.workspaceId,
+        name: parsed.data.name,
+        location: parsed.data.location,
+        description: parsed.data.description,
+        status: parsed.data.status,
+        start_date: parsed.data.startDate,
+        expected_completion_date: parsed.data.expectedCompletionDate,
+        budget: parsed.data.budget,
+        created_by: user.id,
+      })
+      .select("id, workspace_id, name, status")
+      .single();
 
-    if (error) {
+    if (error || !data) {
       return { status: "error", message: formatDbError(error) };
     }
 
     revalidateAllModules();
-    return { status: "success", message: "Project created." };
+    return {
+      status: "success",
+      message: "Project created.",
+      data: {
+        id: data.id,
+        workspaceId: data.workspace_id,
+        name: data.name,
+        status: data.status,
+      },
+    };
   } catch (err) {
     return {
       status: "error",
