@@ -28,12 +28,13 @@ describe("AI Quick Lead Capture — Retry, Recovery & Leads Visibility", () => {
     assert.equal(err401.category, "auth_error");
     assert.equal(err401.retryable, false);
 
-    const workerSrc = fs.readFileSync(
-      path.join(process.cwd(), "src/lib/leads/lead-capture-worker.ts"),
+    const errorsSrc = fs.readFileSync(
+      path.join(process.cwd(), "src/lib/leads/lead-capture-errors.ts"),
       "utf8",
     );
-    assert.equal(/enter the transaction manually/i.test(workerSrc), false);
-    assert.match(workerSrc, /Retry scheduled automatically/);
+    assert.equal(/enter the transaction manually/i.test(errorsSrc), false);
+    assert.match(errorsSrc, /Automatic retry/);
+    assert.match(errorsSrc, /Action required: click Retry/);
   });
 
   it("simulates Gemini 503 and 429 retries, max-attempt exhaustion, and expired lease recovery", () => {
@@ -168,15 +169,23 @@ describe("AI Quick Lead Capture — Retry, Recovery & Leads Visibility", () => {
     assert.equal(getLeadCaptureJobDisplayState(base).label, "Queued");
     assert.equal(
       getLeadCaptureJobDisplayState({ status: "queued", retryCount: 1 }).label,
-      "Retry scheduled",
+      "Retrying",
     );
     assert.match(
       formatLeadCaptureJobSummary({ ...base, retryCount: 1 }),
-      /Retry scheduled.*1\/3/,
+      /Retrying.*1\/3/,
     );
     assert.equal(
       getLeadCaptureJobDisplayState({ status: "processing", retryCount: 1 }).label,
-      "Processing",
+      "Transcribing",
+    );
+    assert.equal(
+      getLeadCaptureJobDisplayState({
+        status: "processing",
+        processingStage: "extracting",
+        retryCount: 1,
+      }).label,
+      "Extracting lead details",
     );
     assert.equal(
       getLeadCaptureJobDisplayState({ status: "completed", retryCount: 1 }).label,
@@ -184,7 +193,7 @@ describe("AI Quick Lead Capture — Retry, Recovery & Leads Visibility", () => {
     );
     assert.equal(
       getLeadCaptureJobDisplayState({ status: "failed", retryCount: 3 }).label,
-      "Failed",
+      "Failed — action required",
     );
 
     const bannerSrc = fs.readFileSync(

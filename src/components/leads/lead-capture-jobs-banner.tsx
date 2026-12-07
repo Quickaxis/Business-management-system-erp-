@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import {
   formatLeadCaptureJobSummary,
   getLeadCaptureJobDisplayState,
+  sanitizeLeadCaptureJobErrorMessage,
   type LeadCaptureJobRecord,
 } from "@/lib/leads/lead-capture-types";
 
@@ -167,6 +168,13 @@ export function LeadCaptureJobsBanner({
       <div className="space-y-1.5">
         {visibleJobs.slice(0, 4).map((job) => {
           const display = getLeadCaptureJobDisplayState(job);
+          const safeError = sanitizeLeadCaptureJobErrorMessage(job);
+          const isActiveProcessing =
+            display.state === "transcribing" || display.state === "extracting";
+          const isWaiting =
+            display.state === "uploaded" ||
+            display.state === "queued" ||
+            display.state === "retry_scheduled";
           return (
             <div
               key={job.id}
@@ -184,13 +192,10 @@ export function LeadCaptureJobsBanner({
                     }
                     className="gap-1"
                   >
-                    {display.state === "processing" && (
+                    {isActiveProcessing && (
                       <Loader2 className="h-3 w-3 animate-spin" />
                     )}
-                    {(display.state === "queued" ||
-                      display.state === "retry_scheduled") && (
-                      <Clock className="h-3 w-3" />
-                    )}
+                    {isWaiting && <Clock className="h-3 w-3" />}
                     {display.state === "completed" && (
                       <CheckCircle2 className="h-3 w-3" />
                     )}
@@ -203,11 +208,11 @@ export function LeadCaptureJobsBanner({
                     {formatLeadCaptureJobSummary(job)}
                   </span>
                 </div>
-                {job.errorMessage &&
+                {safeError &&
                   (display.state === "retry_scheduled" ||
                     display.state === "failed") && (
                     <p className="text-[11px] text-[var(--muted-foreground)]">
-                      {job.errorMessage}
+                      {safeError}
                     </p>
                   )}
               </div>

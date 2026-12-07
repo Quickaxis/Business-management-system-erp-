@@ -387,6 +387,7 @@ export async function POST(request: NextRequest) {
       phone_number: phoneRaw,
       normalized_mobile: normalizedMobile,
       status: "queued",
+      max_attempts: 6,
     })
     .select("*")
     .single();
