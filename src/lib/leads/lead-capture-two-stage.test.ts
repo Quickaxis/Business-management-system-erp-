@@ -677,4 +677,51 @@ describe("AI Voice Lead Two-Stage Pipeline — Transcription, Extraction, Retry 
       "Gemini AI is temporarily experiencing high demand.",
     );
   });
+  it("uses Gemini Flash Lite as the default transcription model", async () => {
+    const calls: string[] = [];
+    const result = await transcribeAudioStageA(
+      {
+        audioBytes: new Uint8Array([1, 2, 3]),
+        mimeType: "audio/webm",
+        durationSeconds: 4,
+      },
+      {
+        env: { GEMINI_API_KEY: "test-key" },
+        generateFn: async ({ model }) => {
+          calls.push(model);
+          return "Customer wants a plot in Dibrugarh.";
+        },
+      },
+    );
+    assert.deepEqual(calls, ["gemini-3.5-flash-lite"]);
+    assert.equal(result.modelUsed, "gemini-3.5-flash-lite");
+    assert.match(result.transcript, /Dibrugarh/);
+  });
+
+  it("tries the fallback model when the primary returns an empty HTTP-200 transcript", async () => {
+    const calls: string[] = [];
+    const result = await transcribeAudioStageA(
+      {
+        audioBytes: new Uint8Array([1, 2, 3]),
+        mimeType: "audio/webm",
+        durationSeconds: 4,
+      },
+      {
+        env: { GEMINI_API_KEY: "test-key" },
+        model: "gemini-3.5-transcribe",
+        fallbackModel: "gemini-2.5-flash",
+        generateFn: async ({ model }) => {
+          calls.push(model);
+          return model === "gemini-3.5-transcribe"
+            ? ""
+            : "Kamal wants a two-katha plot in Dibrugarh.";
+        },
+      },
+    );
+    assert.deepEqual(calls, ["gemini-3.5-transcribe", "gemini-2.5-flash"]);
+    assert.equal(result.modelUsed, "gemini-2.5-flash");
+    assert.match(result.transcript, /Kamal/);
+  });
+
+
 });
