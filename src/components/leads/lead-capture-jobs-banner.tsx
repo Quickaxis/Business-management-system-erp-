@@ -118,7 +118,7 @@ export function LeadCaptureJobsBanner({
     if (!pollingActive) return;
     const intervalId = setInterval(() => {
       void loadJobs();
-    }, 5_000);
+    }, 2_000);
     return () => clearInterval(intervalId);
   }, [pollingActive, loadJobs]);
 
@@ -156,7 +156,7 @@ export function LeadCaptureJobsBanner({
         {pollingActive && (
           <span className="inline-flex items-center gap-1 text-[11px] text-[var(--muted-foreground)]">
             <Loader2 className="h-3 w-3 animate-spin" />
-            Checking status…
+            Live status…
           </span>
         )}
       </div>
