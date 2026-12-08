@@ -17,22 +17,23 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: {
-    default: "Business OS — Private Multi-Business Command Centre",
-    template: "%s · Business OS",
+    default: "BizFlow — Modern Business Management Platform",
+    template: "%s · BizFlow",
   },
   description:
-    "Private command centre for multi-business cash flow, people, leads, projects, tasks, and isolated personal operations.",
-  applicationName: "Business OS",
+    "Modern business management platform for multi-business cash flow, people, leads, projects, tasks, and operations.",
+  applicationName: "BizFlow",
   appleWebApp: {
     capable: true,
     statusBarStyle: "default",
-    title: "Business OS",
+    title: "BizFlow",
   },
   icons: {
     icon: [
+      { url: "/icons/favicon-64.png", sizes: "64x64", type: "image/png" },
       { url: "/icons/icon-192.png", sizes: "192x192", type: "image/png" },
-      { url: "/icons/icon.svg", type: "image/svg+xml" },
     ],
+    shortcut: ["/icons/favicon-64.png"],
     apple: [
       {
         url: "/icons/apple-touch-icon.png",
@@ -46,7 +47,7 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  themeColor: "#191a17",
+  themeColor: "#030116",
   viewportFit: "cover",
 };
 

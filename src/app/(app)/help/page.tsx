@@ -37,7 +37,7 @@ export default function HelpPage() {
               <Keyboard className="h-4 w-4 text-[#79591C]" />
               Keyboard Shortcuts
             </CardTitle>
-            <CardDescription>Fast actions anywhere in Business OS</CardDescription>
+            <CardDescription>Fast actions anywhere in BizFlow</CardDescription>
           </CardHeader>
           <CardContent className="pt-4 space-y-3 text-xs">
             <div className="flex items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)]/45 px-3 py-2.5">

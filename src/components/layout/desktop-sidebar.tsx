@@ -1,9 +1,10 @@
 "use client";
 
 import * as React from "react";
+import Image from "next/image";
 import Link, { useLinkStatus } from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { Command, PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { useWorkspace } from "@/context/workspace-context";
 import {
   getModuleCacheKeyForHref,
@@ -76,19 +77,28 @@ export function DesktopSidebar() {
       >
         <Link
           href="/"
+          aria-label="BizFlow Home"
           className="flex min-w-0 items-center gap-2.5 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--sidebar-accent)]/50"
         >
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--sidebar-accent)] text-[#191A17] shadow-xs">
-            <Command className="h-4 w-4" strokeWidth={2.2} />
-          </div>
-          {!isSidebarCollapsed && (
-            <div className="min-w-0">
-              <div className="truncate text-sm font-semibold tracking-tight text-[var(--sidebar-fg)]">
-                Business OS
-              </div>
-              <div className="truncate text-[11px] text-[var(--sidebar-muted)]">
-                Private Command
-              </div>
+          {isSidebarCollapsed ? (
+            <Image
+              src="/brand/bizflow-icon.png"
+              alt="BizFlow"
+              width={32}
+              height={32}
+              className="h-8 w-8 shrink-0 rounded-lg object-cover shadow-xs ring-1 ring-white/10"
+              priority
+            />
+          ) : (
+            <div className="flex min-w-0 items-center overflow-hidden rounded-lg bg-[#030116]">
+              <Image
+                src="/brand/bizflow-wordmark.png"
+                alt="BizFlow"
+                width={126}
+                height={42}
+                className="h-9 w-auto object-contain"
+                priority
+              />
             </div>
           )}
         </Link>

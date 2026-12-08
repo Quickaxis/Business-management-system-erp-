@@ -91,7 +91,7 @@ export async function GET(request: NextRequest) {
     timeZone: "Asia/Kolkata",
   }).format(new Date());
   const ext = format === "excel" ? "xls" : "csv";
-  const filename = `business-os-${dataset}-${validated.preset}-${dateSlug}.${ext}`;
+  const filename = `bizflow-${dataset}-${validated.preset}-${dateSlug}.${ext}`;
 
   // Fetch filtered transactions only when exporting transactions or full summary Excel workbook
   const needTransactions =

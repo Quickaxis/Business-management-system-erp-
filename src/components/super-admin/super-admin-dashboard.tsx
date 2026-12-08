@@ -1301,7 +1301,7 @@ export function SuperAdminDashboard({
                   Recent Workspace Registrations
                 </CardTitle>
                 <CardDescription className="text-slate-500">
-                  Latest customer tenants — click Manage to open a workspace in Business OS
+                  Latest customer tenants — click Manage to open a workspace in BizFlow
                 </CardDescription>
               </div>
               <Link

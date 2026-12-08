@@ -924,7 +924,7 @@ async function generateBrandedPaymentPdfBytes(
     }
   } else {
     page1.drawText(
-      `Generated from Business OS  |  ${documentNumber}`,
+      `Generated from BizFlow  |  ${documentNumber}`,
       {
         x: footerCenterX,
         y: 26,

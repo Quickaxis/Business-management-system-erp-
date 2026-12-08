@@ -39,6 +39,10 @@ import {
 import { getSafeClientActionError } from "@/lib/actions/action-error-utils";
 import { invalidateModulesForDomain } from "@/lib/cache/module-data-cache";
 import { prepareScreenshotForAiScan } from "@/lib/money/scan-image-client";
+import type {
+  DuplicateScanJobSummary,
+  ScanDuplicateKind,
+} from "@/lib/money/scan-duplicate-check";
 import { useWorkspace } from "@/context/workspace-context";
 import { shareFileWithSystemSheet, triggerBrowserFileDownload } from "@/lib/documents/share-utils";
 import { toPaise } from "@/lib/finance/financial-rules";
@@ -78,6 +82,8 @@ const METHOD_LABELS: Record<PaymentMethod, string> = {
 };
 
 interface DuplicateWarningState {
+  duplicateKind?: ScanDuplicateKind;
+  message?: string | null;
   duplicateTransaction: {
     id: string;
     purpose: string;
@@ -91,6 +97,7 @@ interface DuplicateWarningState {
     title: string;
     fileName: string;
   } | null;
+  duplicateJob?: DuplicateScanJobSummary | null;
 }
 
 export function ScanPaymentModal({
@@ -725,11 +732,12 @@ export function ScanPaymentModal({
               <div className="space-y-3 md:col-span-7">
                 {duplicateWarning &&
                   (duplicateWarning.duplicateTransaction ||
-                    duplicateWarning.duplicateDocument) && (
+                    duplicateWarning.duplicateDocument ||
+                    duplicateWarning.duplicateJob) && (
                     <div className="space-y-1 rounded-xl bg-[var(--money-out-bg)] px-3 py-2.5 text-xs text-[var(--money-out-text)]">
                       <p className="flex items-center gap-1.5 font-semibold">
                         <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                        Possible Duplicate Detected
+                        {duplicateWarning.message ?? "Possible Duplicate Detected"}
                       </p>
                       {duplicateWarning.duplicateTransaction && (
                         <p className="text-[11px]">
@@ -750,6 +758,21 @@ export function ScanPaymentModal({
                           </Link>
                         </p>
                       )}
+                      {duplicateWarning.duplicateJob &&
+                        (duplicateWarning.duplicateJob.transactionId ||
+                          duplicateWarning.duplicateJob.duplicateTransactionId) && (
+                          <p className="text-[11px]">
+                            <Link
+                              href={`/money/${
+                                duplicateWarning.duplicateJob.transactionId ??
+                                duplicateWarning.duplicateJob.duplicateTransactionId
+                              }`}
+                              className="underline font-semibold"
+                            >
+                              View Existing Transaction
+                            </Link>
+                          </p>
+                        )}
                       {duplicateWarning.duplicateDocument && (
                         <p className="text-[11px]">
                           Identical screenshot already uploaded:{" "}

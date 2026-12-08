@@ -11,6 +11,14 @@
     {
       "path": "/api/notifications/cron",
       "schedule": "0 21 * * *"
+    },
+    {
+      "path": "/api/money/scan-jobs/worker",
+      "schedule": "0 22 * * *"
+    },
+    {
+      "path": "/api/leads/capture-jobs/worker",
+      "schedule": "0 23 * * *"
     }
   ],
   "headers": [
