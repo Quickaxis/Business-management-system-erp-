@@ -72,7 +72,7 @@ export function SuperAdminShell({
               Platform Control
             </div>
             <div className="truncate text-[11px] font-medium text-violet-700">
-              Business OS Super Admin
+              BizFlow Super Admin
             </div>
           </div>
         </div>

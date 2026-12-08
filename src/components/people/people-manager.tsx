@@ -961,7 +961,7 @@ export function PeopleManager({
                 )}
 
                 <p className="text-[11px] leading-relaxed text-[var(--muted-foreground)]">
-                  Supported mobile browsers launch your installed UPI app automatically. On desktop or unsupported browsers, use <strong>Copy UPI ID</strong> and pay via any UPI app. Business OS never marks a payment as paid, completed, or verified until you manually record it in Money Out.
+                  Supported mobile browsers launch your installed UPI app automatically. On desktop or unsupported browsers, use <strong>Copy UPI ID</strong> and pay via any UPI app. BizFlow never marks a payment as paid, completed, or verified until you manually record it in Money Out.
                 </p>
 
                 {upiError && (

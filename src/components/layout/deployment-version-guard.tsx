@@ -59,7 +59,7 @@ export function DeploymentVersionGuard({
       className="sticky top-0 z-50 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--pending-border)] bg-[var(--pending-bg)] px-4 py-2 text-xs text-[var(--pending-text)]"
     >
       <span className="font-medium">
-        A new version of Business ERP is available. Refresh to continue.
+        A new version of BizFlow is available. Refresh to continue.
       </span>
       <Button
         type="button"

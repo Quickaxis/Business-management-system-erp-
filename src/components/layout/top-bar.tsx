@@ -1,13 +1,13 @@
 "use client";
 
 import * as React from "react";
+import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   Bell,
   Building2,
   CheckCheck,
-  Command,
   LogOut,
   Plus,
   Search,
@@ -168,10 +168,16 @@ export function TopBar() {
       <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-2.5">
         <Link
           href="/"
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--sidebar-bg)] text-[var(--sidebar-accent)] md:hidden"
-          aria-label="Business OS Home"
+          className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-[#030116] ring-1 ring-black/10 md:hidden"
+          aria-label="BizFlow Home"
         >
-          <Command className="h-4 w-4" strokeWidth={2.1} />
+          <Image
+            src="/brand/bizflow-icon.png"
+            alt="BizFlow"
+            width={32}
+            height={32}
+            className="h-8 w-8 object-cover"
+          />
         </Link>
 
         <div className="min-w-0">

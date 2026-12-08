@@ -258,10 +258,14 @@ export function computeSha256Hex(bytes: Uint8Array): string {
   return crypto.createHash("sha256").update(bytes).digest("hex").toLowerCase();
 }
 
+const EMPTY_BUFFER_SHA256_HEX =
+  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
 export async function findActiveDocumentByContentHashInWorkspace(
   supabase: ServerSupabaseClient,
   workspaceId: string,
   contentHash: string | null | undefined,
+  options?: { excludeDocumentIds?: string[] },
 ): Promise<{
   id: string;
   objectKey: string;
@@ -271,9 +275,15 @@ export async function findActiveDocumentByContentHashInWorkspace(
   title: string;
 } | null> {
   const normalized = contentHash?.trim().toLowerCase();
-  if (!normalized || !/^[a-f0-9]{64}$/.test(normalized)) {
+  if (
+    !normalized ||
+    !/^[a-f0-9]{64}$/.test(normalized) ||
+    normalized === EMPTY_BUFFER_SHA256_HEX
+  ) {
     return null;
   }
+
+  const excluded = new Set(options?.excludeDocumentIds ?? []);
 
   const [{ data: settingsRow }, { data: docs }] = await Promise.all([
     supabase
@@ -304,6 +314,7 @@ export async function findActiveDocumentByContentHashInWorkspace(
   );
 
   for (const [docId, hash] of Object.entries(rawHashes as Record<string, unknown>)) {
+    if (excluded.has(docId)) continue;
     if (typeof hash === "string" && hash.trim().toLowerCase() === normalized) {
       const match = activeById.get(docId);
       if (match) {
@@ -350,7 +361,13 @@ export async function assignDocumentContentHashInSettings(
   contentHash: string | null | undefined,
 ): Promise<void> {
   const normalized = contentHash?.trim().toLowerCase();
-  if (!normalized || !/^[a-f0-9]{64}$/.test(normalized)) return;
+  if (
+    !normalized ||
+    !/^[a-f0-9]{64}$/.test(normalized) ||
+    normalized === EMPTY_BUFFER_SHA256_HEX
+  ) {
+    return;
+  }
 
   const { data: row } = await supabase
     .from("workspace_settings")

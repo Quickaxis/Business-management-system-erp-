@@ -17,7 +17,7 @@ export function getSafeClientActionError(
   if (isDeploymentMismatchError(err)) {
     return {
       message:
-        "A new version of Business ERP is available. Please refresh the page to continue.",
+        "A new version of BizFlow is available. Please refresh the page to continue.",
       isDeploymentMismatch: true,
     };
   }

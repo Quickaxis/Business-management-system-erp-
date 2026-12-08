@@ -14,8 +14,8 @@ export default function LoginPage() {
 
   return (
     <AuthShell
-      title="Business OS"
-      description="Sign in to continue to your workspace."
+      title="BizFlow"
+      description="Sign in to continue to your modern business management platform."
       missingEnvVars={missingEnvVars}
     >
       <Suspense fallback={<Skeleton className="h-48 w-full" />}>

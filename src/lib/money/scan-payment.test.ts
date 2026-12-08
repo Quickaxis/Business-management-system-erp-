@@ -15,6 +15,7 @@ import {
   sanitizeLogMessage,
   withTransientRetry,
 } from "./scan-error-classifier.ts";
+import { formatScanJobSummary, type PaymentScanJobRecord } from "./scan-jobs-types.ts";
 import { generatePaymentReceiptPdfBytes } from "../finance/voucher-pdf.ts";
 import { resolveVoucherIdentity } from "../finance/voucher.ts";
 
@@ -379,5 +380,60 @@ describe("Gemini Error Classification & Transient Retry", () => {
       /API_KEY_INVALID/,
     );
     assert.equal(attempts, 1);
+  });
+});
+
+describe("Background Payment Scan Job Summaries", () => {
+  const baseJob: PaymentScanJobRecord = {
+    id: "11111111-1111-1111-1111-111111111111",
+    userId: "22222222-2222-2222-2222-222222222222",
+    workspaceId: "33333333-3333-3333-3333-333333333333",
+    documentId: "44444444-4444-4444-4444-444444444444",
+    fileName: "gpay.png",
+    mimeType: "image/png",
+    fileSizeBytes: 12345,
+    contentHash: "abc",
+    status: "queued",
+    retryCount: 0,
+    maxAttempts: 3,
+    errorCategory: null,
+    errorMessage: null,
+    transactionId: null,
+    duplicateTransactionId: null,
+    extractedPayload: null,
+    createdAt: "2026-12-03T12:00:00Z",
+    startedAt: null,
+    completedAt: null,
+  };
+
+  it("formats queued, saved Money Out, saved Money In, and needs_review summaries cleanly", () => {
+    assert.match(formatScanJobSummary(baseJob), /background/i);
+
+    const savedOut: PaymentScanJobRecord = {
+      ...baseJob,
+      status: "saved",
+      transactionId: "tx-1",
+      extractedPayload: {
+        extraction: paymentScreenshotExtractionSchema.parse({
+          document_type: "upi_payment_screenshot",
+          transaction_direction: "money_out",
+          amount_paise: 64800,
+          receiver_name: "Hostinger",
+          status_shown_on_screenshot: "completed",
+        }),
+        reviewReasons: [],
+        resolvedPartyName: "Hostinger",
+      },
+    };
+    assert.match(formatScanJobSummary(savedOut), /648.*paid to Hostinger/i);
+
+    const needsReview: PaymentScanJobRecord = {
+      ...baseJob,
+      status: "needs_review",
+    };
+    assert.equal(
+      formatScanJobSummary(needsReview),
+      "Payment details need your review.",
+    );
   });
 });

@@ -19,6 +19,7 @@ import {
   UploadCloud,
 } from "lucide-react";
 import { useWorkspace } from "@/context/workspace-context";
+import { ScanJobsHistory } from "@/components/money/scan-jobs-history";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -28,6 +29,11 @@ import {
 import { getSafeClientActionError } from "@/lib/actions/action-error-utils";
 import { invalidateModulesForDomain } from "@/lib/cache/module-data-cache";
 import { prepareScreenshotForAiScan } from "@/lib/money/scan-image-client";
+import type {
+  DuplicateScanJobSummary,
+  ScanDuplicateKind,
+} from "@/lib/money/scan-duplicate-check";
+import type { PaymentScanJobRecord } from "@/lib/money/scan-jobs-types";
 import {
   shareFileWithSystemSheet,
   triggerBrowserFileDownload,
@@ -55,7 +61,14 @@ import type {
   Workspace,
 } from "@/types/workspace";
 
-type AiPhase = "idle" | "scanning" | "duplicate" | "auto_saved" | "needs_review" | "error";
+type AiPhase =
+  | "idle"
+  | "scanning"
+  | "queued_background"
+  | "duplicate"
+  | "auto_saved"
+  | "needs_review"
+  | "error";
 
 export function QuickCaptureAiPayment({
   workspaceId,
@@ -89,11 +102,14 @@ export function QuickCaptureAiPayment({
   const [reviewReasons, setReviewReasons] = React.useState<string[]>([]);
 
   const [duplicateInfo, setDuplicateInfo] = React.useState<{
+    duplicateKind?: ScanDuplicateKind;
+    message?: string | null;
     txId?: string;
     purpose?: string;
     amount?: number;
     referenceNumber?: string;
     docTitle?: string;
+    jobFileName?: string;
   } | null>(null);
 
   const [savedTx, setSavedTx] = React.useState<TransactionRecord | null>(null);
@@ -105,6 +121,14 @@ export function QuickCaptureAiPayment({
     "Reading payment details...",
   );
   const [isDeploymentMismatch, setIsDeploymentMismatch] = React.useState(false);
+  const [uploadProgress, setUploadProgress] = React.useState<number>(0);
+  const [queuedJob, setQueuedJob] = React.useState<PaymentScanJobRecord | null>(
+    null,
+  );
+  const [uploadDurationMs, setUploadDurationMs] = React.useState<number | null>(
+    null,
+  );
+  const [jobsRefreshTrigger, setJobsRefreshTrigger] = React.useState(0);
   const [generatingPdf, setGeneratingPdf] = React.useState(false);
   const savingLockRef = React.useRef(false);
 
@@ -139,6 +163,9 @@ export function QuickCaptureAiPayment({
     setDuplicateInfo(null);
     setSavedTx(null);
     setProofWarning(null);
+    setQueuedJob(null);
+    setUploadProgress(0);
+    setUploadDurationMs(null);
     setIsDeploymentMismatch(false);
     setErrorText(null);
     setPhase("idle");
@@ -328,9 +355,153 @@ export function QuickCaptureAiPayment({
     setScreenshotFile(file);
     setErrorText(null);
     setProofWarning(null);
+    setQueuedJob(null);
+    setUploadProgress(0);
+    setUploadDurationMs(null);
     setIsDeploymentMismatch(false);
-    setScanStageLabel("Optimizing image for AI scanner...");
     setPhase("scanning");
+
+    // Durable Asynchronous Path (when private storage is configured):
+    // Upload original full-quality screenshot -> queue durable job -> safe to close app immediately!
+    if (r2Configured) {
+      setScanStageLabel("Uploading screenshot to private storage (0%)...");
+      const uploadRes = await new Promise<{
+        ok: boolean;
+        status: number;
+        job?: PaymentScanJobRecord;
+        uploadMs?: number;
+        error?: string;
+        duplicate?: boolean;
+        duplicateKind?: ScanDuplicateKind;
+        duplicateJob?: DuplicateScanJobSummary | null;
+        duplicateDocument?: { id: string; title: string; fileName: string } | null;
+        duplicateTransaction?: {
+          id: string;
+          purpose: string;
+          amount: number;
+          referenceNumber: string;
+        } | null;
+      }>((resolve) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", "/api/money/scan-jobs");
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable && ev.total > 0) {
+            const pct = Math.min(99, Math.round((ev.loaded / ev.total) * 100));
+            setUploadProgress(pct);
+            setScanStageLabel(`Uploading screenshot to private storage (${pct}%)...`);
+          }
+        };
+        xhr.onload = () => {
+          try {
+            const parsed = JSON.parse(xhr.responseText || "{}") as {
+              ok?: boolean;
+              job?: PaymentScanJobRecord;
+              uploadMs?: number;
+              error?: string;
+              duplicate?: boolean;
+              duplicateKind?: ScanDuplicateKind;
+              duplicateJob?: DuplicateScanJobSummary | null;
+              duplicateDocument?: { id: string; title: string; fileName: string } | null;
+              duplicateTransaction?: {
+                id: string;
+                purpose: string;
+                amount: number;
+                referenceNumber: string;
+              } | null;
+            };
+            if (xhr.status >= 200 && xhr.status < 300 && parsed.ok && parsed.job) {
+              setUploadProgress(100);
+              resolve({
+                ok: true,
+                status: xhr.status,
+                job: parsed.job,
+                uploadMs: parsed.uploadMs,
+              });
+            } else {
+              resolve({
+                ok: false,
+                status: xhr.status,
+                error:
+                  parsed.error ??
+                  "Upload failed before queuing background scan.",
+                duplicate: Boolean(parsed.duplicate),
+                duplicateKind: parsed.duplicateKind,
+                duplicateJob: parsed.duplicateJob ?? null,
+                duplicateDocument: parsed.duplicateDocument ?? null,
+                duplicateTransaction: parsed.duplicateTransaction ?? null,
+              });
+            }
+          } catch {
+            resolve({
+              ok: false,
+              status: xhr.status,
+              error: "Invalid server response while queuing background scan.",
+            });
+          }
+        };
+        xhr.onerror = () =>
+          resolve({
+            ok: false,
+            status: 0,
+            error:
+              "Upload was interrupted before the background job could be queued. Check your connection and retry.",
+          });
+        xhr.onabort = () =>
+          resolve({
+            ok: false,
+            status: 0,
+            error: "Upload was cancelled before queuing.",
+          });
+
+        const fd = new FormData();
+        fd.set("file", file);
+        fd.set("workspaceId", workspaceId);
+        xhr.send(fd);
+      });
+
+      if (uploadRes.ok && uploadRes.job) {
+        setQueuedJob(uploadRes.job);
+        setUploadDurationMs(uploadRes.uploadMs ?? null);
+        setJobsRefreshTrigger((n) => n + 1);
+        setPhase("queued_background");
+        return;
+      }
+
+      if (uploadRes.status === 409 && uploadRes.duplicate) {
+        const linkedTxId =
+          uploadRes.duplicateTransaction?.id ??
+          uploadRes.duplicateJob?.transactionId ??
+          uploadRes.duplicateJob?.duplicateTransactionId ??
+          undefined;
+        setDuplicateInfo({
+          duplicateKind: uploadRes.duplicateKind,
+          message: uploadRes.error ?? null,
+          txId: linkedTxId,
+          purpose: uploadRes.duplicateTransaction?.purpose,
+          amount: uploadRes.duplicateTransaction?.amount,
+          referenceNumber: uploadRes.duplicateTransaction?.referenceNumber,
+          docTitle: uploadRes.duplicateDocument?.title,
+          jobFileName: uploadRes.duplicateJob?.fileName,
+        });
+        setJobsRefreshTrigger((n) => n + 1);
+        setPhase("duplicate");
+        return;
+      }
+
+      // If migration hasn't been applied yet (500 migration message), fall back only if not a network interrupt
+      if (uploadRes.status === 0 || uploadRes.status < 500) {
+        setErrorText(uploadRes.error ?? "Unable to upload payment screenshot.");
+        setPhase("error");
+        return;
+      }
+      if (!/migration/i.test(uploadRes.error ?? "")) {
+        setErrorText(uploadRes.error ?? "Unable to queue background scan.");
+        setPhase("error");
+        return;
+      }
+    }
+
+    setScanStageLabel("Optimizing image for AI scanner...");
 
     // Stage 2: Resize/compress copy ONLY for AI scan (original `file` stays untouched for proof)
     const scanFile = await prepareScreenshotForAiScan(file);
@@ -394,15 +565,26 @@ export function QuickCaptureAiPayment({
       if (
         dupRes.status === "success" &&
         dupRes.data &&
-        (dupRes.data.duplicateTransaction || dupRes.data.duplicateDocument)
+        (dupRes.data.duplicateKind !== "none" ||
+          dupRes.data.duplicateTransaction ||
+          dupRes.data.duplicateDocument ||
+          dupRes.data.duplicateJob)
       ) {
+        const linkedTxId =
+          dupRes.data.duplicateTransaction?.id ??
+          dupRes.data.duplicateJob?.transactionId ??
+          dupRes.data.duplicateJob?.duplicateTransactionId ??
+          undefined;
         setDuplicateInfo({
-          txId: dupRes.data.duplicateTransaction?.id,
+          duplicateKind: dupRes.data.duplicateKind,
+          message: dupRes.data.message,
+          txId: linkedTxId,
           purpose: dupRes.data.duplicateTransaction?.purpose,
           amount: dupRes.data.duplicateTransaction?.amount,
           referenceNumber:
             dupRes.data.duplicateTransaction?.referenceNumber ?? bestRef,
           docTitle: dupRes.data.duplicateDocument?.title,
+          jobFileName: dupRes.data.duplicateJob?.fileName,
         });
         setPhase("duplicate");
         return;
@@ -744,9 +926,62 @@ export function QuickCaptureAiPayment({
             <p className="text-sm font-semibold text-[var(--foreground)]">
               {scanStageLabel}
             </p>
+            {uploadProgress > 0 && uploadProgress < 100 && (
+              <div className="mx-auto mt-2 h-1.5 w-48 overflow-hidden rounded-full bg-[var(--border)]">
+                <div
+                  className="h-full bg-[var(--primary)] transition-all"
+                  style={{ width: `${uploadProgress}%` }}
+                />
+              </div>
+            )}
             <p className="text-xs text-[var(--muted-foreground)]">
-              Detecting Money In / Out, counterparty, amount, and UTR
+              Uploading original screenshot securely before queuing
             </p>
+          </div>
+        </div>
+      )}
+
+      {/* BACKGROUND QUEUED — SAFE TO CLOSE APP */}
+      {phase === "queued_background" && queuedJob && (
+        <div className="space-y-4 rounded-2xl border border-[var(--money-in-border)] bg-[var(--money-in-bg)]/55 p-4 text-xs">
+          <div className="flex items-start gap-3">
+            {previewUrl && (
+              /* eslint-disable-next-line @next/next/no-img-element */
+              <img
+                src={previewUrl}
+                alt={queuedJob.fileName}
+                className="h-14 w-14 shrink-0 rounded-xl border border-[var(--border)] bg-white object-contain"
+              />
+            )}
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--money-in-text)]">
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--money-in-accent)]" />
+                <span>Upload complete!</span>
+              </div>
+              <p className="text-xs font-medium text-[var(--foreground)]">
+                AI is processing your payment in the background. You can safely
+                close this app.
+              </p>
+              <p className="text-[11px] text-[var(--muted-foreground)]">
+                Job #{queuedJob.id.slice(0, 8).toUpperCase()} ·{" "}
+                {queuedJob.fileName}
+                {uploadDurationMs ? ` · Uploaded in ${uploadDurationMs}ms` : ""}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Button type="button" size="sm" onClick={onClose}>
+              Done
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={resetAiFlow}
+            >
+              Upload Another
+            </Button>
           </div>
         </div>
       )}
@@ -758,9 +993,19 @@ export function QuickCaptureAiPayment({
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
             <div className="space-y-1">
               <p className="text-sm font-semibold">
-                This transaction has already been recorded.
+                {duplicateInfo.message ??
+                  (duplicateInfo.duplicateKind === "recorded_transaction" ||
+                  (duplicateInfo.txId && duplicateInfo.purpose)
+                    ? "A transaction with this payment reference has already been recorded."
+                    : duplicateInfo.duplicateKind === "queued_job"
+                      ? "This screenshot is already waiting to be processed."
+                      : duplicateInfo.duplicateKind === "processing_job"
+                        ? "This screenshot is currently being processed."
+                        : duplicateInfo.duplicateKind === "completed_scan"
+                          ? "This screenshot has already been scanned."
+                          : "This screenshot has already been uploaded.")}
               </p>
-              {duplicateInfo.txId && (
+              {duplicateInfo.txId && duplicateInfo.purpose && (
                 <p>
                   Existing record:{" "}
                   <strong>
@@ -774,12 +1019,18 @@ export function QuickCaptureAiPayment({
                     : ""}
                 </p>
               )}
-              {!duplicateInfo.txId && duplicateInfo.docTitle && (
+              {!duplicateInfo.purpose && duplicateInfo.docTitle && (
                 <p>
-                  Identical screenshot already exists:{" "}
-                  <strong>{duplicateInfo.docTitle}</strong>
+                  Existing document: <strong>{duplicateInfo.docTitle}</strong>
                 </p>
               )}
+              {!duplicateInfo.purpose &&
+                !duplicateInfo.docTitle &&
+                duplicateInfo.jobFileName && (
+                  <p>
+                    File: <strong>{duplicateInfo.jobFileName}</strong>
+                  </p>
+                )}
             </div>
           </div>
 
@@ -1153,6 +1404,14 @@ export function QuickCaptureAiPayment({
           </div>
         </div>
       )}
+
+      {/* Recent Background Scan Jobs */}
+      <ScanJobsHistory
+        workspaceId={workspaceId}
+        refreshTrigger={jobsRefreshTrigger}
+        compact
+        onJobSaved={onTransactionCreated}
+      />
     </div>
   );
 }

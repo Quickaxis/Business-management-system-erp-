@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Image from "next/image";
 import Link, { useLinkStatus } from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { Home, IndianRupee, Menu, Plus, Users, X } from "lucide-react";
@@ -76,13 +77,22 @@ export function MobileBottomNav() {
             <div className="shrink-0 px-4 pt-3 pb-3 border-b border-[var(--border)]">
               <div className="mx-auto mb-2.5 h-1 w-10 rounded-full bg-[var(--border-strong)]" />
               <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="text-sm font-semibold text-[var(--foreground)]">
-                    All Modules
-                  </h2>
-                  <p className="text-[11px] text-[var(--muted-foreground)]">
-                    Navigate workspaces and operations
-                  </p>
+                <div className="flex items-center gap-2.5">
+                  <Image
+                    src="/brand/bizflow-icon.png"
+                    alt="BizFlow"
+                    width={32}
+                    height={32}
+                    className="h-8 w-8 rounded-lg object-cover ring-1 ring-black/10"
+                  />
+                  <div>
+                    <h2 className="text-sm font-semibold text-[var(--foreground)]">
+                      BizFlow Modules
+                    </h2>
+                    <p className="text-[11px] text-[var(--muted-foreground)]">
+                      Navigate workspaces and operations
+                    </p>
+                  </div>
                 </div>
                 <button
                   type="button"
@@ -156,7 +166,7 @@ export function MobileBottomNav() {
               <button
                 type="button"
                 onClick={() => openQuickCapture("money_out")}
-                className="-mt-4 flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--sidebar-accent)] text-[#191A17] shadow-[0_6px_16px_rgba(25,26,23,0.4)] ring-4 ring-[var(--sidebar-bg)] transition-transform active:scale-95 cursor-pointer"
+                className="-mt-4 flex h-11 w-11 items-center justify-center rounded-2xl bg-gradient-to-br from-[#38bdf8] via-[#4f46e5] to-[#7c3aed] text-white shadow-[0_6px_16px_rgba(79,70,229,0.45)] ring-4 ring-[var(--sidebar-bg)] transition-transform active:scale-95 cursor-pointer"
                 aria-label="Quick Add"
               >
                 <Plus className="h-5 w-5" strokeWidth={2.3} />

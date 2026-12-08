@@ -105,7 +105,7 @@ async function AuthenticatedAppShell({
 function AppShellFallback() {
   return (
     <div className="mx-auto min-h-dvh max-w-[1440px] bg-[var(--background)] px-4 py-8 sm:px-6">
-      <InlineRoutePendingState title="Business OS" description="Loading your workspace..." />
+      <InlineRoutePendingState title="BizFlow" description="Loading your workspace..." />
     </div>
   );
 }

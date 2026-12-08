@@ -23,6 +23,7 @@ import {
   useCachedModuleSnapshot,
 } from "@/components/cache/module-cache-bridge";
 import { MoneyReportingPanel } from "@/components/money/money-reporting-panel";
+import { ScanJobsHistory } from "@/components/money/scan-jobs-history";
 import { SchemaPendingNotice } from "@/components/feedback/schema-pending-notice";
 import {
   EmptyState,
@@ -622,6 +623,15 @@ export function MoneyManager({
           )}
         </>
       )}
+
+      {/* Background AI Payment Scan Jobs */}
+      <ScanJobsHistory
+        workspaceId={
+          activeWorkspace.kind !== "consolidated"
+            ? activeWorkspace.id
+            : undefined
+        }
+      />
 
       {/* Tabs */}
       <Tabs value={tab} onValueChange={setTab} className="space-y-4">

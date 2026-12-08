@@ -134,12 +134,12 @@ export const requireAuthenticatedAppContext = cache(
 
     const consolidatedView: Workspace = {
       id: "all-companies",
-      name: "Business OS",
-      shortLabel: "Business OS",
+      name: "BizFlow",
+      shortLabel: "BizFlow",
       kind: "consolidated",
       businessType: null,
       industryOrSubtitle: "General and all accessible companies",
-      accentHex: "#0f172a",
+      accentHex: "#4f46e5",
       currency: "INR",
     };
 

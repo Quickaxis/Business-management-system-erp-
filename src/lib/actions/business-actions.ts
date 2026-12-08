@@ -11,7 +11,6 @@ import {
 import {
   cleanupStorageObjectAfterPermanentDelete,
   assignDocumentCustomCategoryInSettings,
-  findActiveDocumentByContentHashInWorkspace,
   getActiveStorageProvider,
   getStorageObjectHeaderBytes,
   headStorageObject,
@@ -20,6 +19,11 @@ import {
   isStorageConfigured,
   type StorageProviderId,
 } from "@/lib/storage/service";
+import { checkScreenshotDuplicateInWorkspace } from "@/lib/money/scan-duplicate-server";
+import type {
+  DuplicateScanJobSummary,
+  ScanDuplicateKind,
+} from "@/lib/money/scan-duplicate-check";
 import { createSupabaseActionClient } from "@/lib/supabase/action";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { validatePersonInsertContext } from "@/lib/people/central-people-rules";
@@ -1018,6 +1022,8 @@ const paymentDuplicateCheckSchema = z.object({
 
 export async function checkPaymentDuplicateAction(input: unknown): Promise<
   ActionResult<{
+    duplicateKind: ScanDuplicateKind;
+    message: string | null;
     duplicateTransaction: {
       id: string;
       purpose: string;
@@ -1031,6 +1037,7 @@ export async function checkPaymentDuplicateAction(input: unknown): Promise<
       title: string;
       fileName: string;
     } | null;
+    duplicateJob: DuplicateScanJobSummary | null;
   }>
 > {
   const parsed = paymentDuplicateCheckSchema.safeParse(input);
@@ -1043,57 +1050,28 @@ export async function checkPaymentDuplicateAction(input: unknown): Promise<
       parsed.data.workspaceId,
     );
 
-    const ref = parsed.data.referenceNumber?.trim() ?? "";
-    let duplicateTransaction: {
-      id: string;
-      purpose: string;
-      amount: number;
-      transactionDate: string;
-      referenceNumber: string;
-      direction: "in" | "out";
-    } | null = null;
+    const dupCheck = await checkScreenshotDuplicateInWorkspace({
+      supabase,
+      workspaceId: parsed.data.workspaceId,
+      referenceNumber: parsed.data.referenceNumber ?? null,
+      contentHash: parsed.data.contentHash ?? null,
+    });
 
-    if (ref.length >= 4) {
-      const { data: txMatches } = await supabase
-        .from("transactions")
-        .select("id, purpose, amount, transaction_date, reference_number, direction")
-        .eq("workspace_id", parsed.data.workspaceId)
-        .is("deleted_at", null)
-        .ilike("reference_number", ref)
-        .limit(1);
-
-      const hit = txMatches?.[0];
-      if (hit) {
-        duplicateTransaction = {
-          id: hit.id,
-          purpose: hit.purpose,
-          amount: Number(hit.amount ?? 0),
-          transactionDate: hit.transaction_date,
-          referenceNumber: hit.reference_number ?? ref,
-          direction: hit.direction === "in" ? "in" : "out",
-        };
-      }
+    if (!dupCheck.ok) {
+      return {
+        status: "error",
+        message: dupCheck.error ?? "Invalid duplicate check input.",
+      };
     }
-
-    const dupDoc = parsed.data.contentHash
-      ? await findActiveDocumentByContentHashInWorkspace(
-          supabase,
-          parsed.data.workspaceId,
-          parsed.data.contentHash,
-        )
-      : null;
 
     return {
       status: "success",
       data: {
-        duplicateTransaction,
-        duplicateDocument: dupDoc
-          ? {
-              id: dupDoc.id,
-              title: dupDoc.title,
-              fileName: dupDoc.fileName,
-            }
-          : null,
+        duplicateKind: dupCheck.result.duplicateKind,
+        message: dupCheck.result.message,
+        duplicateTransaction: dupCheck.result.duplicateTransaction,
+        duplicateDocument: dupCheck.result.duplicateDocument,
+        duplicateJob: dupCheck.result.duplicateJob,
       },
     };
   } catch (err) {

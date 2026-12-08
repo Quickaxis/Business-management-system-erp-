@@ -11,19 +11,23 @@
   --border-strong: #d8cbb8;
   --muted-foreground: #777164;
 
-  /* Primary Charcoal CTA & Active Focus */
-  --primary: #191a17;
-  --primary-hover: #30312b;
-  --primary-foreground: #fffcf6;
+  /* Primary BizFlow Indigo CTA & Active Focus */
+  --primary: #4f46e5;
+  --primary-hover: #4338ca;
+  --primary-foreground: #fcfcfb;
+  --brand-blue: #38bdf8;
+  --brand-indigo: #4f46e5;
+  --brand-purple: #7c3aed;
+  --brand-gradient: linear-gradient(135deg, #38bdf8 0%, #4f46e5 55%, #7c3aed 100%);
 
-  /* Dark Charcoal Sidebar Navigation */
-  --sidebar-bg: #191a17;
-  --sidebar-fg: #f5f0e6;
-  --sidebar-muted: #b8b3a8;
-  --sidebar-hover: #30312b;
-  --sidebar-active: #35372f;
-  --sidebar-accent: #f1b6d2;
-  --sidebar-border: #2c2d27;
+  /* Deep Navy-Black BizFlow Sidebar Navigation */
+  --sidebar-bg: #030116;
+  --sidebar-fg: #f8fafc;
+  --sidebar-muted: #94a3b8;
+  --sidebar-hover: #0e0c2b;
+  --sidebar-active: #17143d;
+  --sidebar-accent: #6366f1;
+  --sidebar-border: #1b1844;
 
   /* Pastel Dashboard Accents */
   --pastel-yellow: #f5de78;
