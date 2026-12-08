@@ -416,3 +416,62 @@ export async function drainLeadCaptureQueue(options?: {
     failed: first.failed + followUp.failed,
   };
 }
+
+export function hasDueLeadCaptureJobs(
+  rows: Pick<
+    DbLeadCaptureJobRow,
+    "status" | "retry_count" | "max_attempts" | "next_retry_at" | "locked_until"
+  >[],
+  nowMs = Date.now(),
+): boolean {
+  return rows.some((row) => {
+    const retryCount = Number(row.retry_count ?? 0);
+    const maxAttempts = Number(row.max_attempts ?? 6);
+    if (retryCount >= maxAttempts) return false;
+
+    if (row.status === "queued") {
+      const nextTs = Date.parse(row.next_retry_at);
+      return !Number.isFinite(nextTs) || nextTs <= nowMs;
+    }
+
+    if (row.status === "processing") {
+      if (!row.locked_until) return true;
+      const lockTs = Date.parse(row.locked_until);
+      return !Number.isFinite(lockTs) || lockTs < nowMs;
+    }
+
+    return false;
+  });
+}
+
+const LEAD_DRAIN_GLOBAL_KEY = "__businessOsLeadCaptureDrainPromise";
+
+export async function triggerLeadCaptureDrainInBackground(options?: {
+  limit?: number;
+  leaseSeconds?: number;
+  followUpBudgetMs?: number;
+}): Promise<void> {
+  const g = globalThis as Record<string, unknown>;
+  if (g[LEAD_DRAIN_GLOBAL_KEY]) {
+    try {
+      await (g[LEAD_DRAIN_GLOBAL_KEY] as Promise<unknown>);
+    } catch {
+      // Ignore errors from in-flight drain
+    }
+    return;
+  }
+
+  const runPromise = drainLeadCaptureQueue(options)
+    .catch((err) => {
+      console.error(
+        "[lead-capture-worker] Background drain failed:",
+        err instanceof Error ? err.message : String(err),
+      );
+    })
+    .finally(() => {
+      delete g[LEAD_DRAIN_GLOBAL_KEY];
+    });
+
+  g[LEAD_DRAIN_GLOBAL_KEY] = runPromise;
+  await runPromise;
+}

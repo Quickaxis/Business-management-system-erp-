@@ -203,7 +203,10 @@ export async function extractLeadFromTranscriptStageB(
     transcript,
   ].join("\n");
 
-  const runModel = async (modelName: string): Promise<string> => {
+  const runModel = async (
+    modelName: string,
+    isFallback = false,
+  ): Promise<string> => {
     if (deps?.generateTextJsonFn) {
       return deps.generateTextJsonFn({
         model: modelName,
@@ -220,7 +223,7 @@ export async function extractLeadFromTranscriptStageB(
         responseMimeType: "application/json",
         responseJsonSchema: LEAD_CAPTURE_RESPONSE_JSON_SCHEMA,
         temperature: 0.1,
-        abortSignal: AbortSignal.timeout(25_000),
+        abortSignal: AbortSignal.timeout(isFallback ? 15_000 : 18_000),
       },
     });
     return response.text?.trim() ?? "";
@@ -246,7 +249,7 @@ export async function extractLeadFromTranscriptStageB(
       throw err;
     }
     modelUsed = fallbackModel;
-    rawText = await runModel(fallbackModel);
+    rawText = await runModel(fallbackModel, true);
   }
 
   const cleanedJsonText = stripJsonCodeFences(rawText);

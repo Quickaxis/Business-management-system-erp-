@@ -8,8 +8,9 @@ import {
 } from "@/lib/leads/lead-capture-schema";
 import {
   createLeadCaptureServiceRoleClient,
-  drainLeadCaptureQueue,
+  hasDueLeadCaptureJobs,
   mapLeadCaptureJobRow,
+  triggerLeadCaptureDrainInBackground,
   type DbLeadCaptureJobRow,
 } from "@/lib/leads/lead-capture-worker";
 import {
@@ -102,6 +103,15 @@ export async function GET(request: NextRequest) {
   }
 
   const typedRows = (rows ?? []) as DbLeadCaptureJobRow[];
+
+  if (hasDueLeadCaptureJobs(typedRows)) {
+    after(async () => {
+      await triggerLeadCaptureDrainInBackground({
+        limit: 3,
+        followUpBudgetMs: 0,
+      });
+    });
+  }
 
   return NextResponse.json(
     {
@@ -399,9 +409,12 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  // 4. Kick off bounded single-pass worker processing after sending 202 response
+  // 4. Kick off immediate worker processing after sending 202 response
   after(async () => {
-    await drainLeadCaptureQueue({ limit: 1, followUpBudgetMs: 0 });
+    await triggerLeadCaptureDrainInBackground({
+      limit: 2,
+      followUpBudgetMs: 18_000,
+    });
   });
 
   return NextResponse.json(

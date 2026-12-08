@@ -6,7 +6,22 @@ import {
 import {
   DEFAULT_LEAD_STT_FALLBACK_MODEL,
   DEFAULT_LEAD_STT_MODEL,
+  MAX_LEAD_AUDIO_BYTES,
 } from "./lead-capture-schema.ts";
+
+export function computeSttTimeoutMs(
+  audioBytesLength: number,
+  durationSeconds: number | null,
+  isFallback = false,
+): number {
+  if (isFallback) {
+    return 18_000;
+  }
+  const isLongAudio =
+    audioBytesLength > 1_500_000 ||
+    (typeof durationSeconds === "number" && durationSeconds > 60);
+  return isLongAudio ? 32_000 : 24_000;
+}
 
 export type SttProviderName = "gemini_stt" | "gemini_stt_fallback";
 
@@ -72,6 +87,13 @@ export async function transcribeAudioStageA(
     );
   }
 
+  if (input.audioBytes.byteLength > MAX_LEAD_AUDIO_BYTES) {
+    throw new LeadCapturePipelineError(
+      "Audio recording exceeds the maximum 15 MB limit.",
+      { category: "invalid_audio", retryable: false, upstreamStatus: 400 },
+    );
+  }
+
   const primaryModel =
     deps?.model?.trim() ||
     env.GEMINI_LEAD_STT_MODEL?.trim() ||
@@ -87,7 +109,10 @@ export async function transcribeAudioStageA(
   const base64Audio = Buffer.from(input.audioBytes).toString("base64");
   const prompt = buildTranscriptionPrompt();
 
-  const runModel = async (modelName: string): Promise<string> => {
+  const runModel = async (
+    modelName: string,
+    isFallback = false,
+  ): Promise<string> => {
     if (deps?.generateFn) {
       return deps.generateFn({
         model: modelName,
@@ -96,6 +121,11 @@ export async function transcribeAudioStageA(
         prompt,
       });
     }
+    const timeoutMs = computeSttTimeoutMs(
+      input.audioBytes.byteLength,
+      input.durationSeconds,
+      isFallback,
+    );
     const ai = new GoogleGenAI({ apiKey: apiKey!, apiVersion: "v1beta" });
     const response = await ai.models.generateContent({
       model: modelName,
@@ -115,7 +145,7 @@ export async function transcribeAudioStageA(
       ],
       config: {
         temperature: 0,
-        abortSignal: AbortSignal.timeout(45_000),
+        abortSignal: AbortSignal.timeout(timeoutMs),
       },
     });
     return response.text ?? "";
@@ -137,7 +167,7 @@ export async function transcribeAudioStageA(
     }
     modelUsed = fallbackModel;
     provider = "gemini_stt_fallback";
-    rawTranscript = await runModel(fallbackModel);
+    rawTranscript = await runModel(fallbackModel, true);
   };
 
   try {

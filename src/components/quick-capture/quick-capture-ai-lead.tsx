@@ -1,9 +1,11 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import {
   AlertCircle,
   CheckCircle2,
+  ExternalLink,
   Loader2,
   Mic,
   Phone,
@@ -13,7 +15,12 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import type { LeadCaptureJobRecord } from "@/lib/leads/lead-capture-types";
+import {
+  formatLeadCaptureJobSummary,
+  getLeadCaptureJobDisplayState,
+  sanitizeLeadCaptureJobErrorMessage,
+  type LeadCaptureJobRecord,
+} from "@/lib/leads/lead-capture-types";
 import { cn } from "@/lib/utils";
 
 function formatDuration(seconds: number): string {
@@ -68,6 +75,7 @@ export function QuickCaptureAiLead({
   const [uploadProgress, setUploadProgress] = React.useState(0);
   const [uploadedJob, setUploadedJob] =
     React.useState<LeadCaptureJobRecord | null>(null);
+  const [retryingJob, setRetryingJob] = React.useState(false);
   const [errorText, setErrorText] = React.useState<string | null>(null);
 
   const mediaRecorderRef = React.useRef<MediaRecorder | null>(null);
@@ -281,37 +289,175 @@ export function QuickCaptureAiLead({
     setErrorText(uploadRes.error ?? "Unable to upload voice note.");
   }
 
+    const uploadedJobId = uploadedJob?.id ?? null;
+  const uploadedJobStatus = uploadedJob?.status ?? null;
+
+  React.useEffect(() => {
+    if (
+      !uploadedJobId ||
+      (uploadedJobStatus !== "queued" && uploadedJobStatus !== "processing")
+    ) {
+      return;
+    }
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const res = await fetch(
+          `/api/leads/capture-jobs?workspaceId=${encodeURIComponent(workspaceId)}&limit=8`,
+          { cache: "no-store" },
+        );
+        if (!res.ok || cancelled) return;
+        const json = (await res.json()) as {
+          ok?: boolean;
+          jobs?: LeadCaptureJobRecord[];
+        };
+        const latest = json.jobs?.find((j) => j.id === uploadedJobId);
+        if (!latest || cancelled) return;
+        setUploadedJob(latest);
+        if (latest.status === "completed") {
+          onLeadQueued?.(workspaceId);
+        }
+      } catch {
+        // Ignore transient polling errors
+      }
+    };
+
+    const initialTimer = setTimeout(() => {
+      void poll();
+    }, 900);
+    const intervalId = setInterval(() => {
+      void poll();
+    }, 2_000);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(initialTimer);
+      clearInterval(intervalId);
+    };
+  }, [uploadedJobId, uploadedJobStatus, workspaceId, onLeadQueued]);
+
+  async function handleRetryUploadedJob() {
+    if (!uploadedJob || retryingJob) return;
+    setRetryingJob(true);
+    try {
+      const res = await fetch(`/api/leads/capture-jobs/${uploadedJob.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "retry" }),
+      });
+      if (res.ok) {
+        const json = (await res.json()) as {
+          ok?: boolean;
+          job?: LeadCaptureJobRecord;
+        };
+        if (json.ok && json.job) {
+          setUploadedJob(json.job);
+        }
+      }
+    } finally {
+      setRetryingJob(false);
+    }
+  }
+
   if (uploadedJob) {
+    const display = getLeadCaptureJobDisplayState(uploadedJob);
+    const safeError = sanitizeLeadCaptureJobErrorMessage(uploadedJob);
+    const isFailed = uploadedJob.status === "failed";
+    const isCompleted = uploadedJob.status === "completed";
+    const isProcessingNow =
+      uploadedJob.status === "queued" || uploadedJob.status === "processing";
+
     return (
       <div className="space-y-4">
-        <div className="space-y-3 rounded-2xl border border-[var(--money-in-border)] bg-[var(--money-in-bg)]/60 p-4 text-xs text-[var(--money-in-text)]">
+        <div
+          className={cn(
+            "space-y-3 rounded-2xl border p-4 text-xs",
+            isFailed
+              ? "border-[var(--money-out-border)] bg-[var(--money-out-bg)]/70 text-[var(--money-out-text)]"
+              : "border-[var(--money-in-border)] bg-[var(--money-in-bg)]/60 text-[var(--money-in-text)]",
+          )}
+        >
           <div className="flex items-start gap-2.5">
-            <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0" />
+            {isCompleted ? (
+              <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0" />
+            ) : isFailed ? (
+              <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" />
+            ) : (
+              <Loader2 className="mt-0.5 h-5 w-5 shrink-0 animate-spin" />
+            )}
             <div className="space-y-1">
               <p className="text-sm font-semibold">
-                Upload complete! AI is extracting lead details.
+                {isCompleted
+                  ? formatLeadCaptureJobSummary(uploadedJob)
+                  : isFailed
+                    ? "Voice lead processing failed"
+                    : display.state === "extracting"
+                      ? "Extracting lead details..."
+                      : display.state === "transcribing"
+                        ? "Transcribing voice note..."
+                        : display.state === "retry_scheduled"
+                          ? formatLeadCaptureJobSummary(uploadedJob)
+                          : "Processing voice note..."}
               </p>
               <p>
-                You can safely close this app now. Processing continues on the
-                server for <strong>{uploadedJob.phoneNumber}</strong>
-                {uploadedJob.durationSeconds !== null
-                  ? ` (${formatDuration(uploadedJob.durationSeconds)})`
-                  : ""}
-                .
+                {isCompleted
+                  ? "Lead has been saved with transcript and AI insights."
+                  : isFailed
+                    ? safeError || "Click Retry to process this voice note again."
+                    : safeError
+                      ? safeError
+                      : (
+                        <>
+                          Processing on the server for{" "}
+                          <strong>{uploadedJob.phoneNumber}</strong>
+                          {uploadedJob.durationSeconds !== null
+                            ? ` (${formatDuration(uploadedJob.durationSeconds)})`
+                            : ""}
+                          . You can close this dialog anytime.
+                        </>
+                      )}
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 pt-1">
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={resetCapture}
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              Capture Another Lead
-            </Button>
+            {isCompleted && uploadedJob.leadId && (
+              <Link
+                href={`/leads/${uploadedJob.leadId}`}
+                onClick={onClose}
+                className="inline-flex h-8 items-center gap-1.5 rounded-[10px] bg-[var(--primary)] px-3 text-xs font-semibold text-[var(--primary-foreground)] hover:opacity-90"
+              >
+                Open Lead
+                <ExternalLink className="h-3.5 w-3.5" />
+              </Link>
+            )}
+            {isFailed && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={retryingJob}
+                onClick={() => void handleRetryUploadedJob()}
+              >
+                {retryingJob ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RotateCcw className="h-3.5 w-3.5" />
+                )}
+                Retry
+              </Button>
+            )}
+            {!isProcessingNow && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={resetCapture}
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Capture Another Lead
+              </Button>
+            )}
             <Button type="button" size="sm" variant="ghost" onClick={onClose}>
               Close
             </Button>

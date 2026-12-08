@@ -1,8 +1,8 @@
 import { after, NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import {
-  drainLeadCaptureQueue,
   mapLeadCaptureJobRow,
+  triggerLeadCaptureDrainInBackground,
   type DbLeadCaptureJobRow,
 } from "@/lib/leads/lead-capture-worker";
 import { createSupabaseActionClient } from "@/lib/supabase/action";
@@ -81,7 +81,10 @@ export async function PATCH(
   }
 
   after(async () => {
-    await drainLeadCaptureQueue({ limit: 1, followUpBudgetMs: 0 });
+    await triggerLeadCaptureDrainInBackground({
+      limit: 2,
+      followUpBudgetMs: 18_000,
+    });
   });
 
   return NextResponse.json(
