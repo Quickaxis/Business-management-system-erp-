@@ -213,10 +213,12 @@ export const transactionUpdateSchema = z.object({
   referenceNumber: optionalTrimmed(120),
   status: z.enum(PAYMENT_STATUSES),
   notes: optionalTrimmed(2000),
-  transactionDate: z
-    .string()
-    .trim()
-    .refine((v) => !Number.isNaN(Date.parse(v)), "Enter a valid date."),
+  projectId: optionalUuid("Select a valid project."),
+  transactionDate:
+    z
+      .string()
+      .trim()
+      .refine((v) => !Number.isNaN(Date.parse(v)), "Enter a valid date."),
 });
 
 export const obligationCreateSchema = z.object({
@@ -247,6 +249,7 @@ export const leadCreateSchema = z.object({
   priority: z.enum(LEAD_PRIORITIES).default("warm"),
   stage: z.enum(LEAD_STAGES).default("new"),
   nextFollowUpAt: optionalTrimmed(40),
+  projectId: optionalUuid("Select a valid project."),
   notes: optionalTrimmed(2000),
 });
 

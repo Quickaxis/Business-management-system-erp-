@@ -46,6 +46,10 @@ import {
   deleteTransactionDocumentAction,
   updateTransactionAction,
 } from "@/lib/actions/business-actions";
+import {
+  ProjectSelectorField,
+  type ProjectOption,
+} from "@/components/projects/project-selector-field";
 import { invalidateModulesForDomain } from "@/lib/cache/module-data-cache";
 import {
   formatPaymentDateOnly,
@@ -175,11 +179,13 @@ export function TransactionDetailView({
   auditLogs,
   documents,
   voucherBrandingByWorkspace = {},
+  projects = [],
 }: {
   transaction: TransactionRecord;
   auditLogs: AuditLogItem[];
   documents: DocumentMetadataRecord[];
   voucherBrandingByWorkspace?: Record<string, WorkspaceVoucherBranding>;
+  projects?: ProjectOption[];
 }) {
   const router = useRouter();
   const { user, workspaces, r2Configured } = useWorkspace();
@@ -196,6 +202,9 @@ export function TransactionDetailView({
   );
   const [txDate, setTxDate] = React.useState(() =>
     toIstDateInputValue(transaction.transactionDate),
+  );
+  const [editProjectId, setEditProjectId] = React.useState(
+    transaction.projectId ?? "",
   );
   const [notes, setNotes] = React.useState(transaction.notes ?? "");
   const [saving, setSaving] = React.useState(false);
@@ -276,6 +285,7 @@ export function TransactionDetailView({
     setStatus(transaction.status);
     setReferenceNumber(transaction.referenceNumber ?? "");
     setTxDate(toIstDateInputValue(transaction.transactionDate));
+    setEditProjectId(transaction.projectId ?? "");
     setNotes(transaction.notes ?? "");
     setMessage(null);
     setIsEditing(false);
@@ -302,6 +312,7 @@ export function TransactionDetailView({
       status,
       referenceNumber,
       transactionDate: submitDate,
+      projectId: editProjectId || null,
       notes,
     });
     setSaving(false);
@@ -1114,6 +1125,17 @@ export function TransactionDetailView({
                   value={txDate}
                   onChange={(e) => setTxDate(e.target.value)}
                   required
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <ProjectSelectorField
+                  id="edit-tx-project"
+                  label="Related Project (optional)"
+                  workspaceId={transaction.workspaceId}
+                  workspaces={workspaces}
+                  projects={projects}
+                  value={editProjectId}
+                  onChange={setEditProjectId}
                 />
               </div>
               <div className="sm:col-span-2">

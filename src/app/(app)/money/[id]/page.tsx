@@ -6,6 +6,7 @@ import { TransactionDetailView } from "@/components/money/transaction-detail-vie
 import { requireAuthenticatedAppContext } from "@/lib/auth/session";
 import {
   getTransactionDetail,
+  getWorkspaceEntityOptions,
   getWorkspaceVoucherBrandingMap,
 } from "@/lib/data/business-queries";
 
@@ -41,12 +42,18 @@ async function TransactionDetailContent({
     notFound();
   }
 
+  const entityOptions = await getWorkspaceEntityOptions(
+    [res.data.transaction.workspaceId],
+    { includeTransactions: false },
+  );
+
   return (
     <TransactionDetailView
       transaction={res.data.transaction}
       auditLogs={res.data.auditLogs}
       documents={res.data.documents}
       voucherBrandingByWorkspace={voucherBrandingByWorkspace}
+      projects={entityOptions.projects}
     />
   );
 }

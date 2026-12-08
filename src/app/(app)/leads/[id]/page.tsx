@@ -3,7 +3,10 @@ import { notFound } from "next/navigation";
 import { InlineRoutePendingState } from "@/components/feedback/status-states";
 import { LeadDetailView } from "@/components/leads/lead-detail-view";
 import { requireAuthenticatedAppContext } from "@/lib/auth/session";
-import { getLeadDetail } from "@/lib/data/business-queries";
+import {
+  getLeadDetail,
+  getWorkspaceEntityOptions,
+} from "@/lib/data/business-queries";
 
 async function LeadDetailContent({
   params,
@@ -18,10 +21,16 @@ async function LeadDetailContent({
     notFound();
   }
 
+  const entityOptions = await getWorkspaceEntityOptions(
+    [res.data.lead.workspaceId],
+    { includeTransactions: false },
+  );
+
   return (
     <LeadDetailView
       lead={res.data.lead}
       activities={res.data.activities}
+      projects={entityOptions.projects}
     />
   );
 }

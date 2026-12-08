@@ -22,6 +22,10 @@ import {
   UserCheck,
 } from "lucide-react";
 import { LeadVoiceAudioPlayer } from "@/components/leads/lead-voice-audio-player";
+import {
+  ProjectSelectorField,
+  type ProjectOption,
+} from "@/components/projects/project-selector-field";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
@@ -114,9 +118,11 @@ function TranscriptBlock({ transcript }: { transcript: string }) {
 export function LeadDetailView({
   lead,
   activities,
+  projects = [],
 }: {
   lead: LeadRecord;
   activities: LeadActivityRecord[];
+  projects?: ProjectOption[];
 }) {
   const router = useRouter();
   const [activityType, setActivityType] = React.useState<
@@ -145,6 +151,9 @@ export function LeadDetailView({
   const ai = lead.aiInsights;
 
   const [editName, setEditName] = React.useState(lead.leadName);
+  const [editProjectId, setEditProjectId] = React.useState(
+    lead.projectId ?? "",
+  );
   const [editInterest, setEditInterest] = React.useState(
     lead.interest ?? ai?.property_or_product_interest ?? "",
   );
@@ -300,6 +309,7 @@ export function LeadDetailView({
       followUpTime: editFollowUpTime.trim() || null,
       followUpPurpose: editFollowUpPurpose.trim() || null,
       followUpStatus: editFollowUpStatus,
+      projectId: editProjectId || null,
       requirementsNotes: editNotesText.trim() || null,
     });
 
@@ -365,6 +375,9 @@ export function LeadDetailView({
                 {lead.leadName}
               </h1>
               <Badge variant="outline">{lead.workspaceName}</Badge>
+              {lead.projectName && (
+                <Badge variant="info">{lead.projectName}</Badge>
+              )}
               <Badge variant="pink" className="capitalize">
                 {lead.stage.replace("_", " ")}
               </Badge>
@@ -1062,6 +1075,16 @@ export function LeadDetailView({
                   value={editInterest}
                   onChange={(e) => setEditInterest(e.target.value)}
                   placeholder="Land, Residential Plot, Flat..."
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <ProjectSelectorField
+                  id="edit-lead-project"
+                  label="Related Project (optional)"
+                  workspaceId={lead.workspaceId}
+                  projects={projects}
+                  value={editProjectId}
+                  onChange={setEditProjectId}
                 />
               </div>
               <div>
