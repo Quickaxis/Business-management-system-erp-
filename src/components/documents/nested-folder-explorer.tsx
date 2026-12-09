@@ -69,6 +69,7 @@ export function NestedFolderExplorer({
   scopeType,
   projectId = null,
   propertyId = null,
+  collectionId = null,
   rootLabel,
   breadcrumbPrefix = [],
   onBackToParent,
@@ -76,11 +77,13 @@ export function NestedFolderExplorer({
   documents: initialDocuments,
   r2Configured,
   virtualProjectsFolder,
+  extraToolbarFilters,
 }: {
   workspaceId: string;
   scopeType: DocumentFolderScopeType;
   projectId?: string | null;
   propertyId?: string | null;
+  collectionId?: string | null;
   rootLabel: string;
   breadcrumbPrefix?: Array<{ label: string; onClick: () => void }>;
   onBackToParent?: () => void;
@@ -90,7 +93,9 @@ export function NestedFolderExplorer({
   virtualProjectsFolder?: {
     projects: Array<{ id: string; name: string; status: string }>;
     onOpenProject: (projectId: string) => void;
+    onNewProject?: () => void;
   };
+  extraToolbarFilters?: React.ReactNode;
 }) {
   const router = useRouter();
   const [folderOverrides, setFolderOverrides] = React.useState<{
@@ -126,7 +131,7 @@ export function NestedFolderExplorer({
     [initialDocuments, docFolderOverrides],
   );
 
-  const scopeKey = `${workspaceId}:${scopeType}:${projectId ?? ""}:${propertyId ?? ""}`;
+  const scopeKey = `${workspaceId}:${scopeType}:${projectId ?? ""}:${propertyId ?? ""}:${collectionId ?? ""}`;
   const [navState, setNavState] = React.useState<{
     scopeKey: string;
     currentFolderId: string | null;
@@ -218,9 +223,10 @@ export function NestedFolderExplorer({
           f.workspaceId === workspaceId &&
           f.scopeType === scopeType &&
           (f.projectId ?? null) === (projectId ?? null) &&
-          (f.propertyId ?? null) === (propertyId ?? null),
+          (f.propertyId ?? null) === (propertyId ?? null) &&
+          (f.collectionId ?? null) === (collectionId ?? null),
       ),
-    [folders, workspaceId, scopeType, projectId, propertyId],
+    [folders, workspaceId, scopeType, projectId, propertyId, collectionId],
   );
 
   const breadcrumbs = React.useMemo(
@@ -283,6 +289,7 @@ export function NestedFolderExplorer({
       scopeType,
       projectId,
       propertyId,
+      collectionId,
       name: newFolderName.trim(),
     });
     setCreating(false);
@@ -311,6 +318,7 @@ export function NestedFolderExplorer({
       scopeType,
       projectId,
       propertyId,
+      collectionId,
       parentFolderId: currentFolderId,
     });
     setSeeding(false);
@@ -445,16 +453,34 @@ export function NestedFolderExplorer({
     let successCount = 0;
     const errors: string[] = [];
 
+    const mappedDocSection =
+      scopeType === "payment_proof"
+        ? "financial_proof"
+        : scopeType === "other"
+          ? "unsorted"
+          : scopeType === "personal" ||
+              scopeType === "company" ||
+              scopeType === "project" ||
+              scopeType === "property"
+            ? scopeType
+            : null;
+
     for (const file of uploadFiles) {
       const res = await uploadDocumentToR2Client({
         file,
         workspaceId,
-        category: uploadCategory,
+        category:
+          scopeType === "payment_proof"
+            ? "payment_proofs"
+            : scopeType === "audio"
+              ? "audio_notes"
+              : uploadCategory,
         title: file.name.replace(/\.[^/.]+$/, ""),
         projectId,
         propertyId,
         folderId: currentFolderId,
-        docSection: scopeType,
+        collectionId,
+        docSection: mappedDocSection,
         isPersonalVault: scopeType === "personal",
       });
       if (res.ok) {
@@ -578,16 +604,19 @@ export function NestedFolderExplorer({
         </div>
       </div>
 
-      {/* Toolbar: Folder Search + Grid/List Toggle */}
+      {/* Toolbar: Folder Search + Optional Filters + Grid/List Toggle */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="relative w-full sm:max-w-xs">
-          <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-[var(--muted-foreground)]" />
-          <Input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Filter this folder..."
-            className="h-8 pl-8 text-xs"
-          />
+        <div className="flex flex-1 flex-wrap items-center gap-2">
+          <div className="relative w-full sm:max-w-xs">
+            <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+            <Input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Filter this folder..."
+              className="h-8 pl-8 text-xs"
+            />
+          </div>
+          {extraToolbarFilters}
         </div>
         <div className="flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5">
           <button
@@ -635,6 +664,17 @@ export function NestedFolderExplorer({
       {/* Virtual Projects View inside a Company */}
       {inVirtualProjects && virtualProjectsFolder ? (
         <div className="space-y-3">
+          {virtualProjectsFolder.onNewProject && (
+            <div className="flex justify-end">
+              <Button
+                type="button"
+                size="sm"
+                onClick={virtualProjectsFolder.onNewProject}
+              >
+                <FolderPlus className="h-3.5 w-3.5" />+ New Project
+              </Button>
+            </div>
+          )}
           {virtualProjectsFolder.projects.length === 0 ? (
             <Card className="p-6 text-center text-xs text-[var(--muted-foreground)]">
               No projects found in this company yet.

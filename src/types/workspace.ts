@@ -490,6 +490,7 @@ export interface DocumentMetadataRecord {
   projectFolderId?: string | null;
   projectFolderName?: string | null;
   folderId?: string | null;
+  collectionId?: string | null;
   docSection?: DocumentSection | null;
   isPersonalVault?: boolean;
   lastAccessedAt?: string | null;
@@ -584,7 +585,24 @@ export type DocumentFolderScopeType =
   | "personal"
   | "company"
   | "project"
-  | "property";
+  | "property"
+  | "audio"
+  | "payment_proof"
+  | "other"
+  | "collection";
+
+export interface DocumentCollectionRecord {
+  id: string;
+  workspaceId: string;
+  name: string;
+  description: string | null;
+  icon: string | null;
+  color: string | null;
+  createdBy: string | null;
+  archivedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface DocumentFolderRecord {
   id: string;
@@ -593,6 +611,7 @@ export interface DocumentFolderRecord {
   scopeType: DocumentFolderScopeType;
   projectId: string | null;
   propertyId: string | null;
+  collectionId?: string | null;
   name: string;
   createdBy: string | null;
   createdAt: string;

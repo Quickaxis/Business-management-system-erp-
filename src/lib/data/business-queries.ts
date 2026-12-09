@@ -45,6 +45,7 @@ import type {
   ComparisonMode,
   DateRangePreset,
   DocumentAssociationRecord,
+  DocumentCollectionRecord,
   DocumentFolderRecord,
   DocumentFolderScopeType,
   DocumentMetadataRecord,
@@ -2250,6 +2251,8 @@ export async function getDocumentsAndNotes(
             (d as { project_folder_id?: string | null }).project_folder_id ??
             null,
           folderId: (d as { folder_id?: string | null }).folder_id ?? null,
+          collectionId:
+            (d as { collection_id?: string | null }).collection_id ?? null,
           docSection:
             ((d as { doc_section?: string | null }).doc_section as
               | DocumentSection
@@ -7038,6 +7041,7 @@ export async function getPropertyDetail(
         scopeType: String(f.scope_type) as DocumentFolderScopeType,
         projectId: f.project_id ? String(f.project_id) : null,
         propertyId: f.property_id ? String(f.property_id) : null,
+        collectionId: f.collection_id ? String(f.collection_id) : null,
         name: String(f.name),
         createdBy: f.created_by ? String(f.created_by) : null,
         createdAt: String(f.created_at),
@@ -7054,9 +7058,18 @@ export async function getDmsReferenceData(
   workspaces: Workspace[],
 ): Promise<{
   properties: PropertyRecord[];
-  projects: { id: string; workspaceId: string; name: string; status: string; description: string | null }[];
+  projects: {
+    id: string;
+    workspaceId: string;
+    name: string;
+    status: string;
+    description: string | null;
+    location: string | null;
+  }[];
   projectFolders: ProjectFolderRecord[];
   documentFolders: DocumentFolderRecord[];
+  documentCollections: DocumentCollectionRecord[];
+  scanJobDocumentIds: string[];
   people: { id: string; workspaceId: string; fullName: string }[];
   leads: { id: string; workspaceId: string; leadName: string }[];
   transactions: { id: string; workspaceId: string; purpose: string; amount: number }[];
@@ -7067,6 +7080,8 @@ export async function getDmsReferenceData(
       projects: [],
       projectFolders: [],
       documentFolders: [],
+      documentCollections: [],
+      scanJobDocumentIds: [],
       people: [],
       leads: [],
       transactions: [],
@@ -7074,16 +7089,25 @@ export async function getDmsReferenceData(
   }
 
   const supabase = await createSupabaseServerClient();
-  const [propRes, entityOptions, projDetailRes, foldersRes, docFoldersRes] = await Promise.all([
+  const [
+    propRes,
+    entityOptions,
+    projDetailRes,
+    foldersRes,
+    docFoldersRes,
+    docColsRes,
+    scanDocsRes,
+  ] = await Promise.all([
     getPropertiesList(scopedWorkspaceIds, workspaces),
     getWorkspaceEntityOptions(scopedWorkspaceIds, { includeTransactions: true }),
-    supabase
-      .from("projects")
-      .select("id, workspace_id, name, status, description")
-      .in("workspace_id", scopedWorkspaceIds)
-      .is("deleted_at", null)
-      .order("name", { ascending: true })
-      .limit(150),
+    runExcludingRecycled((activeOnly) => {
+      let q = supabase
+        .from("projects")
+        .select("id, workspace_id, name, status, description, location")
+        .in("workspace_id", scopedWorkspaceIds);
+      if (activeOnly) q = q.is("deleted_at", null);
+      return q.order("name", { ascending: true }).limit(200);
+    }),
     supabase
       .from("project_folders")
       .select("*")
@@ -7094,6 +7118,17 @@ export async function getDmsReferenceData(
       .select("*")
       .in("workspace_id", scopedWorkspaceIds)
       .order("name", { ascending: true }),
+    supabase
+      .from("document_collections")
+      .select("*")
+      .in("workspace_id", scopedWorkspaceIds)
+      .is("archived_at", null)
+      .order("created_at", { ascending: true }),
+    supabase
+      .from("payment_scan_jobs")
+      .select("source_document_id")
+      .in("workspace_id", scopedWorkspaceIds)
+      .not("source_document_id", "is", null),
   ]);
 
   return {
@@ -7104,6 +7139,7 @@ export async function getDmsReferenceData(
       name: p.name,
       status: p.status,
       description: p.description ?? null,
+      location: (p as { location?: string | null }).location ?? null,
     })),
     projectFolders: (foldersRes.data ?? []).map((f) => ({
       id: f.id,
@@ -7119,11 +7155,31 @@ export async function getDmsReferenceData(
       scopeType: String(f.scope_type) as DocumentFolderScopeType,
       projectId: f.project_id ? String(f.project_id) : null,
       propertyId: f.property_id ? String(f.property_id) : null,
+      collectionId: f.collection_id ? String(f.collection_id) : null,
       name: String(f.name),
       createdBy: f.created_by ? String(f.created_by) : null,
       createdAt: String(f.created_at),
       updatedAt: String(f.updated_at),
     })),
+    documentCollections: (docColsRes.data ?? []).map((c) => ({
+      id: String(c.id),
+      workspaceId: String(c.workspace_id),
+      name: String(c.name),
+      description: c.description ? String(c.description) : null,
+      icon: c.icon ? String(c.icon) : null,
+      color: c.color ? String(c.color) : null,
+      createdBy: c.created_by ? String(c.created_by) : null,
+      archivedAt: c.archived_at ? String(c.archived_at) : null,
+      createdAt: String(c.created_at),
+      updatedAt: String(c.updated_at),
+    })),
+    scanJobDocumentIds: Array.from(
+      new Set(
+        (scanDocsRes.data ?? [])
+          .map((r) => (r as { source_document_id?: string | null }).source_document_id)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    ),
     people: entityOptions.people,
     leads: entityOptions.leads,
     transactions: entityOptions.transactions,

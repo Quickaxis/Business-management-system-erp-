@@ -36,6 +36,7 @@ export async function uploadDocumentToR2Client({
   leadId = null,
   projectFolderId = null,
   folderId = null,
+  collectionId = null,
   docSection = null,
   isPersonalVault = false,
   onProgress,
@@ -53,6 +54,7 @@ export async function uploadDocumentToR2Client({
   leadId?: string | null;
   projectFolderId?: string | null;
   folderId?: string | null;
+  collectionId?: string | null;
   docSection?: string | null;
   isPersonalVault?: boolean;
   onProgress?: (label: string) => void;
@@ -105,6 +107,7 @@ export async function uploadDocumentToR2Client({
       if (leadId) formData.set("leadId", leadId);
       if (projectFolderId) formData.set("projectFolderId", projectFolderId);
       if (folderId) formData.set("folderId", folderId);
+      if (collectionId) formData.set("collectionId", collectionId);
       if (docSection) formData.set("docSection", docSection);
       if (isPersonalVault) formData.set("isPersonalVault", "true");
 
