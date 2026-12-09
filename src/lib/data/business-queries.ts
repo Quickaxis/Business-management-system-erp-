@@ -7128,9 +7128,9 @@ export async function getDmsReferenceData(
       .order("created_at", { ascending: true }),
     supabase
       .from("payment_scan_jobs")
-      .select("source_document_id")
+      .select("document_id")
       .in("workspace_id", scopedWorkspaceIds)
-      .not("source_document_id", "is", null),
+      .not("document_id", "is", null),
   ]);
 
   return {
@@ -7178,7 +7178,7 @@ export async function getDmsReferenceData(
     scanJobDocumentIds: Array.from(
       new Set(
         (scanDocsRes.data ?? [])
-          .map((r) => (r as { source_document_id?: string | null }).source_document_id)
+          .map((r) => (r as { document_id?: string | null }).document_id)
           .filter((id): id is string => Boolean(id)),
       ),
     ),
