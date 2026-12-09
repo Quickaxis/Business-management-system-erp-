@@ -63,6 +63,7 @@ import {
 import { SELECT_CONTROL_CLASS } from "@/lib/theme/palette";
 import { LEAD_PRIORITIES, LEAD_STAGES } from "@/lib/validation/business-constants";
 import type {
+  DocumentMetadataRecord,
   LeadActivityRecord,
   LeadPriority,
   LeadRecord,
@@ -119,10 +120,12 @@ export function LeadDetailView({
   lead,
   activities,
   projects = [],
+  leadDocuments = [],
 }: {
   lead: LeadRecord;
   activities: LeadActivityRecord[];
   projects?: ProjectOption[];
+  leadDocuments?: DocumentMetadataRecord[];
 }) {
   const router = useRouter();
   const [activityType, setActivityType] = React.useState<
@@ -131,6 +134,14 @@ export function LeadDetailView({
   const [summary, setSummary] = React.useState("");
   const [savingAct, setSavingAct] = React.useState(false);
   const [converting, setConverting] = React.useState(false);
+  const [convertDialogOpen, setConvertDialogOpen] = React.useState(false);
+  const [selectedLinkDocIds, setSelectedLinkDocIds] = React.useState<string[]>(
+    [],
+  );
+  const shareableLeadDocs = React.useMemo(
+    () => leadDocuments.filter((d) => d.category !== "audio_notes"),
+    [leadDocuments],
+  );
   const [statusMsg, setStatusMsg] = React.useState<string | null>(null);
   const [timelineExpanded, setTimelineExpanded] = React.useState(false);
 
@@ -340,17 +351,31 @@ export function LeadDetailView({
     router.refresh();
   }
 
-  async function handleConvert() {
+  async function runConvert(linkDocumentIds?: string[]) {
     setConverting(true);
     setStatusMsg(null);
-    const res = await convertLeadToPersonAction(lead.id, lead.workspaceId);
+    const res = await convertLeadToPersonAction(
+      lead.id,
+      lead.workspaceId,
+      linkDocumentIds,
+    );
     setConverting(false);
+    setConvertDialogOpen(false);
     setStatusMsg(res.message ?? null);
     if (res.status !== "error") {
       invalidateModulesForDomain("lead");
       invalidateModulesForDomain("person");
     }
     router.refresh();
+  }
+
+  function handleConvert() {
+    if (shareableLeadDocs.length > 0) {
+      setSelectedLinkDocIds(shareableLeadDocs.map((d) => d.id));
+      setConvertDialogOpen(true);
+      return;
+    }
+    void runConvert();
   }
 
   const primaryLocationLabel =
@@ -1288,6 +1313,70 @@ export function LeadDetailView({
               </Button>
             </div>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={convertDialogOpen} onOpenChange={setConvertDialogOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Convert Lead to Customer</DialogTitle>
+            <DialogDescription>
+              Historical lead attachments and internal voice notes stay
+              preserved on this lead. Select any non-voice documents you want to
+              also link to the new customer profile.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 text-xs">
+            <div className="max-h-56 space-y-2 overflow-y-auto rounded-lg border border-[var(--border)] p-2.5">
+              {shareableLeadDocs.map((doc) => {
+                const checked = selectedLinkDocIds.includes(doc.id);
+                return (
+                  <label
+                    key={doc.id}
+                    className="flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 hover:bg-[var(--surface-subtle)]"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(e) => {
+                        setSelectedLinkDocIds((prev) =>
+                          e.target.checked
+                            ? [...prev, doc.id]
+                            : prev.filter((id) => id !== doc.id),
+                        );
+                      }}
+                    />
+                    <span className="truncate font-medium text-[var(--foreground)]">
+                      {doc.title || doc.fileName}
+                    </span>
+                    <span className="ml-auto shrink-0 text-[10px] text-[var(--muted-foreground)]">
+                      {doc.category}
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setConvertDialogOpen(false)}
+                disabled={converting}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={converting}
+                onClick={() => void runConvert(selectedLinkDocIds)}
+              >
+                {converting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                Convert &amp; Link Selected ({selectedLinkDocIds.length})
+              </Button>
+            </div>
+          </div>
         </DialogContent>
       </Dialog>
     </div>

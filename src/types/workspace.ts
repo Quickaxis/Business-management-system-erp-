@@ -240,6 +240,8 @@ export interface TransactionRecord {
   personName: string | null;
   projectId: string | null;
   projectName: string | null;
+  propertyId?: string | null;
+  propertyName?: string | null;
   obligationId: string | null;
   direction: "in" | "out";
   amount: number;
@@ -481,7 +483,121 @@ export interface DocumentMetadataRecord {
   transactionPurpose?: string | null;
   projectId: string | null;
   projectName?: string | null;
+  propertyId?: string | null;
+  propertyName?: string | null;
+  leadId?: string | null;
+  leadName?: string | null;
+  projectFolderId?: string | null;
+  projectFolderName?: string | null;
+  docSection?: DocumentSection | null;
+  isPersonalVault?: boolean;
+  lastAccessedAt?: string | null;
+  associations?: DocumentAssociationRecord[];
   sourceDocumentId?: string | null;
+  createdAt: string;
+}
+
+export type DocumentSection =
+  | "personal"
+  | "customer"
+  | "lead"
+  | "project"
+  | "property"
+  | "company"
+  | "financial_proof"
+  | "unsorted";
+
+export type PropertyType =
+  | "land"
+  | "plot"
+  | "residential"
+  | "commercial"
+  | "agricultural"
+  | "mixed_use"
+  | "other";
+
+export type PropertyStatus =
+  | "prospect"
+  | "acquired"
+  | "developing"
+  | "ready_for_sale"
+  | "partially_sold"
+  | "sold"
+  | "active"
+  | "on_hold"
+  | "archived";
+
+export type PropertyAreaUnit =
+  | "sqft"
+  | "sqm"
+  | "sqyd"
+  | "katha"
+  | "bigha"
+  | "lecha"
+  | "acre"
+  | "hectare"
+  | "decimal"
+  | "other";
+
+export interface PropertyRecord {
+  id: string;
+  workspaceId: string;
+  workspaceName: string;
+  projectId: string | null;
+  projectName: string | null;
+  name: string;
+  propertyType: PropertyType;
+  status: PropertyStatus;
+  location: string | null;
+  address: string | null;
+  areaValue: number | null;
+  areaUnit: PropertyAreaUnit | null;
+  ownershipStatus: string | null;
+  acquisitionDate: string | null;
+  possessionDate: string | null;
+  notes: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PropertyBudgetRecord {
+  id: string;
+  workspaceId: string;
+  propertyId: string;
+  category: string;
+  budgetAmount: number;
+  notes: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectFolderRecord {
+  id: string;
+  workspaceId: string;
+  projectId: string;
+  name: string;
+  createdAt: string;
+}
+
+export interface DocumentAssociationRecord {
+  id: string;
+  workspaceId: string;
+  documentId: string;
+  contextType:
+    | "personal"
+    | "customer"
+    | "lead"
+    | "project"
+    | "property"
+    | "company"
+    | "financial_proof";
+  personId: string | null;
+  leadId: string | null;
+  projectId: string | null;
+  propertyId: string | null;
+  transactionId: string | null;
+  projectFolderId: string | null;
+  docType: string | null;
   createdAt: string;
 }
 

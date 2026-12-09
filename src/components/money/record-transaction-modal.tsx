@@ -84,6 +84,12 @@ interface RecordTransactionModalProps {
     associatedWorkspaceIds: string[];
   }[];
   projects: { id: string; workspaceId: string; name: string }[];
+  properties?: {
+    id: string;
+    workspaceId: string;
+    name: string;
+    projectId: string | null;
+  }[];
   obligations: ObligationRecord[];
   upiAccounts?: PersonUpiRecord[];
   customCategoriesByWorkspace?: Record<string, WorkspaceCustomCategory[]>;
@@ -101,6 +107,7 @@ export function RecordTransactionModal({
   r2Configured,
   people,
   projects,
+  properties = [],
   obligations,
   customCategoriesByWorkspace = {},
   onCategoryCreated,
@@ -138,6 +145,7 @@ export function RecordTransactionModal({
   const [projectId, setProjectId] = React.useState(
     () => prefillObligation?.projectId ?? "",
   );
+  const [propertyId, setPropertyId] = React.useState("");
   const [obligationId, setObligationId] = React.useState(
     () => prefillObligation?.id ?? "",
   );
@@ -338,6 +346,7 @@ export function RecordTransactionModal({
         newPersonRole:
           recipientMode === "new" && newPersonRole ? newPersonRole : undefined,
         projectId: projectId || undefined,
+        propertyId: propertyId || undefined,
         obligationId: obligationId || undefined,
       });
     } catch (err) {
@@ -385,6 +394,8 @@ export function RecordTransactionModal({
             : null,
       projectId: projectId || null,
       projectName: allProjects.find((p) => p.id === projectId)?.name ?? null,
+      propertyId: propertyId || null,
+      propertyName: properties.find((p) => p.id === propertyId)?.name ?? null,
       obligationId: obligationId || null,
       direction,
       amount: Number(trimmedAmount),
@@ -411,6 +422,7 @@ export function RecordTransactionModal({
           transactionId: res.data.id,
           personId: savedRecord.personId,
           projectId: projectId || null,
+          propertyId: propertyId || null,
         });
         if (uploadRes.ok) {
           uploadedCount += 1;
@@ -550,6 +562,7 @@ export function RecordTransactionModal({
                     prev,
                   ),
                 );
+                setPropertyId("");
                 setObligationId("");
               }}
             />
@@ -859,6 +872,33 @@ export function RecordTransactionModal({
                     }
                   />
                 )}
+
+                {targetWorkspaceId &&
+                  properties.some((p) => p.workspaceId === targetWorkspaceId) && (
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="money-tx-property"
+                        className="text-xs font-medium text-[var(--foreground)]"
+                      >
+                        Property / Land Asset (optional)
+                      </label>
+                      <select
+                        id="money-tx-property"
+                        value={propertyId}
+                        onChange={(e) => setPropertyId(e.target.value)}
+                        className={SELECT_CONTROL_CLASS}
+                      >
+                        <option value="">No specific property</option>
+                        {properties
+                          .filter((p) => p.workspaceId === targetWorkspaceId)
+                          .map((prop) => (
+                            <option key={prop.id} value={prop.id}>
+                              {prop.name}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                  )}
               </div>
             )}
 

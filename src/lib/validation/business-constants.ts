@@ -149,6 +149,75 @@ export const DOCUMENT_CATEGORIES = [
   "other",
 ] as const;
 
+export const PROPERTY_TYPES = [
+  "land",
+  "plot",
+  "residential",
+  "commercial",
+  "agricultural",
+  "mixed_use",
+  "other",
+] as const;
+
+export const PROPERTY_STATUSES = [
+  "prospect",
+  "acquired",
+  "developing",
+  "ready_for_sale",
+  "partially_sold",
+  "sold",
+  "active",
+  "on_hold",
+  "archived",
+] as const;
+
+export const PROPERTY_AREA_UNITS = [
+  "sqft",
+  "sqm",
+  "sqyd",
+  "katha",
+  "bigha",
+  "lecha",
+  "acre",
+  "hectare",
+  "decimal",
+  "other",
+] as const;
+
+export const PROPERTY_EXPENSE_CATEGORIES = [
+  "Land Acquisition",
+  "Registration & Legal",
+  "Brokerage",
+  "Land Development",
+  "Infrastructure",
+  "Construction",
+  "Government Charges",
+  "Marketing & Sales",
+  "Maintenance",
+  "Other",
+] as const;
+
+export const PROPERTY_INCOME_CATEGORIES = [
+  "Land Sale",
+  "Plot Booking",
+  "Advance",
+  "Instalment",
+  "Final Settlement",
+  "Other Property Income",
+  "Refunds and reversals",
+] as const;
+
+export const DOCUMENT_SECTIONS = [
+  "personal",
+  "customer",
+  "lead",
+  "project",
+  "property",
+  "company",
+  "financial_proof",
+  "unsorted",
+] as const;
+
 export interface StoredWorkspaceCategory {
   id: string;
   name: string;

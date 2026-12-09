@@ -51,3 +51,16 @@ export function formatHeaderDate(date: Date): string {
   }).format(date);
 }
 
+/**
+ * Formats an ISO string or Date into a short readable Indian date (e.g. 9 Dec 2026).
+ */
+export function formatDate(value: string | Date): string {
+  const date = typeof value === "string" ? new Date(value) : value;
+  if (Number.isNaN(date.getTime())) return String(value);
+  return new Intl.DateTimeFormat("en-IN", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  }).format(date);
+}
+

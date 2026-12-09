@@ -105,6 +105,12 @@ export async function POST(request: NextRequest) {
     personId: parseOptionalField(formData.get("personId")),
     transactionId: parseOptionalField(formData.get("transactionId")),
     projectId: parseOptionalField(formData.get("projectId")),
+    propertyId: parseOptionalField(formData.get("propertyId")),
+    leadId: parseOptionalField(formData.get("leadId")),
+    projectFolderId: parseOptionalField(formData.get("projectFolderId")),
+    docSection: parseOptionalField(formData.get("docSection")),
+    isPersonalVault:
+      parseOptionalField(formData.get("isPersonalVault")) === "true",
   });
 
   if (!parsed.success) {
@@ -237,6 +243,11 @@ export async function POST(request: NextRequest) {
     personId: parsed.data.personId ?? null,
     transactionId: parsed.data.transactionId ?? null,
     projectId: parsed.data.projectId ?? null,
+    propertyId: parsed.data.propertyId ?? null,
+    leadId: parsed.data.leadId ?? null,
+    projectFolderId: parsed.data.projectFolderId ?? null,
+    docSection: parsed.data.docSection ?? null,
+    isPersonalVault: parsed.data.isPersonalVault ?? false,
   });
 
   if (!dbRes.ok) {
@@ -270,6 +281,13 @@ export async function POST(request: NextRequest) {
   }
   if (parsed.data.personId) {
     revalidatePath(`/people/${parsed.data.personId}`);
+  }
+  if (parsed.data.propertyId) {
+    revalidatePath("/properties");
+    revalidatePath(`/properties/${parsed.data.propertyId}`);
+  }
+  if (parsed.data.leadId) {
+    revalidatePath(`/leads/${parsed.data.leadId}`);
   }
 
   return NextResponse.json(

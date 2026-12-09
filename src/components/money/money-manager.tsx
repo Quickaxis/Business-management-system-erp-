@@ -113,6 +113,7 @@ export function MoneyManager({
   obligations,
   people,
   projects,
+  properties = [],
   customCategoriesByWorkspace = {},
   summary,
   reporting,
@@ -131,6 +132,12 @@ export function MoneyManager({
     associatedWorkspaceIds: string[];
   }[];
   projects: { id: string; workspaceId: string; name: string }[];
+  properties?: {
+    id: string;
+    workspaceId: string;
+    name: string;
+    projectId: string | null;
+  }[];
   upiAccounts?: PersonUpiRecord[];
   customCategoriesByWorkspace?: Record<string, WorkspaceCustomCategory[]>;
   summary: MoneyLedgerSummary;
@@ -973,6 +980,7 @@ export function MoneyManager({
           r2Configured={r2Configured}
           people={people}
           projects={projects}
+          properties={properties}
           obligations={localObligations}
           customCategoriesByWorkspace={localCategoriesMap}
           onCategoryCreated={(cat) => {

@@ -349,6 +349,8 @@ export async function POST(request: NextRequest) {
     mimeType: normalizedMime,
     fileSizeBytes: fileEntry.size,
     objectKey,
+    docSection: "lead",
+    isPersonalVault: false,
   });
   if (!docRes.ok) {
     return NextResponse.json(
