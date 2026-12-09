@@ -416,7 +416,8 @@ set
 from public.lead_capture_jobs lcj
 where lcj.document_id = dm.id
   and lcj.lead_id is not null
-  and dm.lead_id is null;
+  and dm.lead_id is null
+  and dm.deleted_at is null;
 
 -- 6b. Classify remaining documents strictly by verified FK relationships (never guess from filename)
 update public.document_metadata dm
@@ -428,5 +429,6 @@ set doc_section = case
   when dm.person_id is not null then 'customer'
   else 'unsorted'
 end
-where dm.doc_section is null;
+where dm.doc_section is null
+  and dm.deleted_at is null;
 
