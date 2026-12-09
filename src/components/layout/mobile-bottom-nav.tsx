@@ -10,10 +10,19 @@ import {
   getModuleCacheKeyForHref,
   preloadModuleData,
 } from "@/lib/cache/module-data-cache";
-import { MOBILE_MORE_NAV } from "@/lib/navigation";
+import {
+  formatAttentionBadgeCount,
+  isNavHrefActive,
+  MOBILE_MORE_NAV_GROUPS,
+  type SidebarAttentionCounts,
+} from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 
-export function MobileBottomNav() {
+export function MobileBottomNav({
+  attentionCounts = { pendingTasksCount: 0, attentionLeadsCount: 0 },
+}: {
+  attentionCounts?: SidebarAttentionCounts;
+}) {
   const router = useRouter();
   const pathname = usePathname();
   const {
@@ -105,34 +114,63 @@ export function MobileBottomNav() {
               </div>
             </div>
 
-            <div className="overflow-y-auto px-4 pt-3.5 pb-[calc(env(safe-area-inset-bottom)+20px)]">
-              <div className="grid grid-cols-2 min-[360px]:grid-cols-3 gap-2.5">
-                {MOBILE_MORE_NAV.map((item) => {
-                  const Icon = item.icon;
-                  const isActive = pathname.startsWith(item.href);
+            <div className="space-y-4 overflow-y-auto px-4 pt-3.5 pb-[calc(env(safe-area-inset-bottom)+20px)]">
+              {MOBILE_MORE_NAV_GROUPS.map((group) => (
+                <div key={group.id} className="space-y-2">
+                  <div className="px-0.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--muted-foreground)]">
+                    {group.label}
+                  </div>
+                  <div className="grid grid-cols-2 min-[360px]:grid-cols-3 gap-2.5">
+                    {group.items.map((item) => {
+                      const Icon = item.icon;
+                      const isActive = isNavHrefActive(pathname, item.href);
+                      const badgeText =
+                        item.id === "tasks"
+                          ? formatAttentionBadgeCount(
+                              attentionCounts.pendingTasksCount,
+                            )
+                          : item.id === "leads"
+                            ? formatAttentionBadgeCount(
+                                attentionCounts.attentionLeadsCount,
+                              )
+                            : null;
 
-                  return (
-                    <Link
-                      key={item.id}
-                      href={item.href}
-                      onTouchStart={() => warmHref(item.href)}
-                      onMouseEnter={() => warmHref(item.href)}
-                      onClick={() => setIsMoreOpen(false)}
-                      className={cn(
-                        "flex min-h-[80px] flex-col items-center justify-center gap-1.5 rounded-xl border px-2 py-3 text-center transition-colors",
-                        isActive
-                          ? "border-[var(--primary)] bg-[#FCEBF3] text-[var(--foreground)]"
-                          : "border-[var(--border)] bg-[var(--surface)] text-[var(--foreground)] active:bg-[var(--surface-subtle)]",
-                      )}
-                    >
-                      <Icon className="h-5 w-5 shrink-0" strokeWidth={1.75} />
-                      <span className="text-xs font-medium leading-tight">
-                        {item.label}
-                      </span>
-                    </Link>
-                  );
-                })}
-              </div>
+                      return (
+                        <Link
+                          key={item.id}
+                          href={item.href}
+                          aria-current={isActive ? "page" : undefined}
+                          onTouchStart={() => warmHref(item.href)}
+                          onMouseEnter={() => warmHref(item.href)}
+                          onClick={() => setIsMoreOpen(false)}
+                          className={cn(
+                            "relative flex min-h-[80px] flex-col items-center justify-center gap-1.5 rounded-xl border px-2 py-3 text-center transition-colors",
+                            isActive
+                              ? "border-[var(--primary)] bg-[var(--primary)]/10 text-[var(--foreground)] ring-1 ring-[var(--primary)]/30"
+                              : "border-[var(--border)] bg-[var(--surface)] text-[var(--foreground)] active:bg-[var(--surface-subtle)]",
+                          )}
+                        >
+                          {badgeText && (
+                            <span className="absolute top-1.5 right-1.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--primary)] px-1 text-[10px] font-semibold leading-none text-white tabular-nums">
+                              {badgeText}
+                            </span>
+                          )}
+                          <Icon
+                            className={cn(
+                              "h-5 w-5 shrink-0",
+                              isActive && "text-[var(--primary)]",
+                            )}
+                            strokeWidth={isActive ? 2 : 1.75}
+                          />
+                          <span className="truncate max-w-full text-xs font-medium leading-tight">
+                            {item.label}
+                          </span>
+                        </Link>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
             </div>
           </div>
         </div>
@@ -157,11 +195,11 @@ export function MobileBottomNav() {
               href="/people"
               label="People"
               icon={<Users className="h-5 w-5" strokeWidth={1.75} />}
-              isActive={pathname.startsWith("/people")}
+              isActive={isNavHrefActive(pathname, "/people")}
               onWarm={warmHref}
             />
 
-            {/* Central Prominent Pastel Pink Quick Add Button */}
+            {/* Central Prominent BizFlow Quick Add Button */}
             <div className="flex flex-col items-center justify-center">
               <button
                 type="button"
@@ -180,16 +218,29 @@ export function MobileBottomNav() {
               href="/money"
               label="Money"
               icon={<IndianRupee className="h-5 w-5" strokeWidth={1.75} />}
-              isActive={pathname.startsWith("/money")}
+              isActive={isNavHrefActive(pathname, "/money")}
               onWarm={warmHref}
             />
 
             <button
               type="button"
               onClick={() => setIsMoreOpen(true)}
-              className="flex flex-col items-center justify-center gap-1 py-1 text-[11px] font-medium text-[var(--sidebar-muted)] transition-colors hover:text-[var(--sidebar-fg)] cursor-pointer"
+              className="relative flex flex-col items-center justify-center gap-1 py-1 text-[11px] font-medium text-[var(--sidebar-muted)] transition-colors hover:text-[var(--sidebar-fg)] cursor-pointer"
             >
-              <Menu className="h-5 w-5" strokeWidth={1.75} />
+              <span className="relative inline-flex">
+                <Menu className="h-5 w-5" strokeWidth={1.75} />
+                {formatAttentionBadgeCount(
+                  attentionCounts.pendingTasksCount +
+                    attentionCounts.attentionLeadsCount,
+                ) && (
+                  <span className="absolute -top-1.5 -right-2 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#4f46e5] px-1 text-[9px] font-bold leading-none text-white tabular-nums ring-2 ring-[var(--sidebar-bg)]">
+                    {formatAttentionBadgeCount(
+                      attentionCounts.pendingTasksCount +
+                        attentionCounts.attentionLeadsCount,
+                    )}
+                  </span>
+                )}
+              </span>
               <span>More</span>
             </button>
           </div>

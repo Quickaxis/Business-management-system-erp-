@@ -12,7 +12,10 @@ import { TopNavProgress } from "@/components/layout/top-nav-progress";
 import { useWorkspace } from "@/context/workspace-context";
 import { exitPlatformSupportWorkspaceAction } from "@/lib/actions/super-admin-actions";
 import { preloadModuleData } from "@/lib/cache/module-data-cache";
-import { DESKTOP_PRIMARY_NAV } from "@/lib/navigation";
+import {
+  DESKTOP_PRIMARY_NAV,
+  type SidebarAttentionCounts,
+} from "@/lib/navigation";
 
 const QuickCaptureDialog = dynamic(
   () =>
@@ -33,9 +36,11 @@ const CommandSearchDialog = dynamic(
 export function AppShell({
   children,
   pendingInvitationsCount = 0,
+  initialAttentionCounts = { pendingTasksCount: 0, attentionLeadsCount: 0 },
 }: {
   children: React.ReactNode;
   pendingInvitationsCount?: number;
+  initialAttentionCounts?: SidebarAttentionCounts;
 }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -51,6 +56,10 @@ export function AppShell({
   } = useWorkspace();
   const [exitingSupport, setExitingSupport] = React.useState(false);
   const [exitSupportError, setExitSupportError] = React.useState<string | null>(null);
+  const [clientCounts, setClientCounts] = React.useState<{
+    scopeKey: string;
+    counts: SidebarAttentionCounts;
+  } | null>(null);
 
   async function handleBackToPlatformControl() {
     if (exitingSupport) return;
@@ -74,8 +83,52 @@ export function AppShell({
   }
 
   const scopeIdsKey = scopedWorkspaceIds.join(",");
+  const attentionCounts =
+    clientCounts && clientCounts.scopeKey === scopeIdsKey
+      ? clientCounts.counts
+      : initialAttentionCounts;
   const prefetchedRef = React.useRef(false);
   const preloadedScopeRef = React.useRef<string>("");
+  const lastFetchedScopeRef = React.useRef<string>(scopeIdsKey);
+
+  const refreshAttentionCounts = React.useCallback(async () => {
+    try {
+      const res = await fetch("/api/workspace/attention-counts", {
+        cache: "no-store",
+      });
+      if (!res.ok) return;
+      const json = (await res.json()) as Partial<SidebarAttentionCounts>;
+      setClientCounts({
+        scopeKey: scopeIdsKey,
+        counts: {
+          pendingTasksCount: Number(json.pendingTasksCount ?? 0),
+          attentionLeadsCount: Number(json.attentionLeadsCount ?? 0),
+        },
+      });
+    } catch {
+      // Ignore transient network errors
+    }
+  }, [scopeIdsKey]);
+
+  React.useEffect(() => {
+    if (lastFetchedScopeRef.current !== scopeIdsKey) {
+      lastFetchedScopeRef.current = scopeIdsKey;
+      void refreshAttentionCounts();
+    }
+  }, [scopeIdsKey, refreshAttentionCounts]);
+
+  React.useEffect(() => {
+    const onMutated = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ type?: string }>).detail;
+      if (detail?.type === "task" || detail?.type === "lead") {
+        void refreshAttentionCounts();
+      }
+    };
+    window.addEventListener("business-os:record-mutated", onMutated);
+    return () => {
+      window.removeEventListener("business-os:record-mutated", onMutated);
+    };
+  }, [refreshAttentionCounts]);
 
   // Intelligent idle route preloading: prefetch route JS/shells once per session,
   // then politely warm top 2 frequent modules (People, Money) once per scope.
@@ -143,7 +196,7 @@ export function AppShell({
   return (
     <div className="flex min-h-dvh w-full bg-[var(--background)] text-[var(--foreground)]">
       <TopNavProgress />
-      <DesktopSidebar />
+      <DesktopSidebar attentionCounts={attentionCounts} />
 
       <div className="flex min-w-0 flex-1 flex-col">
         {isPlatformSuperAdmin && isSupportMode && (
@@ -208,7 +261,7 @@ export function AppShell({
         </main>
       </div>
 
-      <MobileBottomNav />
+      <MobileBottomNav attentionCounts={attentionCounts} />
       {isQuickCaptureOpen && <QuickCaptureDialog />}
       {isSearchOpen && <CommandSearchDialog />}
     </div>
