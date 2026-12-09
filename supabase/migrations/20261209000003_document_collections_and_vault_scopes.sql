@@ -112,10 +112,6 @@ begin
     raise exception 'Folder workspace_id cannot be changed';
   end if;
 
-  if new.scope_type = 'project' and new.project_id is null then
-    raise exception 'Project folders require project_id';
-  end if;
-
   if new.scope_type = 'property' and new.property_id is null then
     raise exception 'Property folders require property_id';
   end if;

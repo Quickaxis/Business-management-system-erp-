@@ -7070,6 +7070,7 @@ export async function getDmsReferenceData(
   documentFolders: DocumentFolderRecord[];
   documentCollections: DocumentCollectionRecord[];
   scanJobDocumentIds: string[];
+  dmsSchemaPending?: boolean;
   people: { id: string; workspaceId: string; fullName: string }[];
   leads: { id: string; workspaceId: string; leadName: string }[];
   transactions: { id: string; workspaceId: string; purpose: string; amount: number }[];
@@ -7082,6 +7083,7 @@ export async function getDmsReferenceData(
       documentFolders: [],
       documentCollections: [],
       scanJobDocumentIds: [],
+      dmsSchemaPending: false,
       people: [],
       leads: [],
       transactions: [],
@@ -7180,6 +7182,9 @@ export async function getDmsReferenceData(
           .filter((id): id is string => Boolean(id)),
       ),
     ),
+    dmsSchemaPending:
+      isMissingRelationOrFunctionError(docFoldersRes.error) ||
+      isMissingRelationOrFunctionError(docColsRes.error),
     people: entityOptions.people,
     leads: entityOptions.leads,
     transactions: entityOptions.transactions,

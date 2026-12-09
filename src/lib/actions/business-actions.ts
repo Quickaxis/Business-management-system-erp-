@@ -327,20 +327,43 @@ async function requireAuthedUserAndWorkspaceOwner(workspaceId: string) {
   return { supabase, user };
 }
 
-function formatDbError(error: { code?: string; message?: string } | null): string {
+function formatDbError(
+  error: { code?: string; message?: string; details?: string } | null,
+  context = "this operation",
+): string {
   if (!error) return "Operation failed.";
-  if (error.code === "42P01" || error.code === "PGRST205") {
-    return "Required workspace table is currently unavailable. Please contact your administrator.";
+  if (
+    error.code === "42P01" ||
+    error.code === "PGRST205" ||
+    error.code === "42703" ||
+    error.code === "PGRST204"
+  ) {
+    console.error("[db-schema-error]", {
+      context,
+      code: error.code,
+      message: error.message,
+    });
+    return `Database migration is pending for ${context} (missing table or column). Apply the latest Documents & Properties migrations and try again.`;
   }
   if (error.code === "23505") {
-    return "A duplicate record with this phone number or identifier already exists in this workspace.";
+    return "A duplicate record with this name or identifier already exists in this workspace.";
   }
   if (
     error.code === "42501" ||
     /row-level security/i.test(error.message ?? "")
   ) {
+    console.error("[db-rls-error]", {
+      context,
+      code: error.code,
+      message: error.message,
+    });
     return "You do not have permission to save this record in the selected workspace. Verify your active workspace membership and try again.";
   }
+  console.error("[db-error]", {
+    context,
+    code: error.code,
+    message: error.message,
+  });
   return error.message || "Unable to complete request.";
 }
 
@@ -6217,7 +6240,10 @@ export async function createDocumentFolderAction(
     if (error || !data) {
       return {
         status: "error",
-        message: formatDbError(error ?? new Error("Unable to create folder.")),
+        message: formatDbError(
+          error ?? new Error("Unable to create folder."),
+          "document folders",
+        ),
       };
     }
 
@@ -6584,7 +6610,10 @@ export async function createDocumentCollectionAction(
     if (error || !data) {
       return {
         status: "error",
-        message: formatDbError(error ?? new Error("Unable to create collection.")),
+        message: formatDbError(
+          error ?? new Error("Unable to create collection."),
+          "document collections",
+        ),
       };
     }
 

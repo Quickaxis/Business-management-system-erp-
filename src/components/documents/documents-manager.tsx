@@ -264,6 +264,7 @@ export function DocumentsManager({
     documentFolders?: import("@/types/workspace").DocumentFolderRecord[];
     documentCollections?: import("@/types/workspace").DocumentCollectionRecord[];
     scanJobDocumentIds?: string[];
+    dmsSchemaPending?: boolean;
     people: { id: string; workspaceId: string; fullName: string }[];
     leads: { id: string; workspaceId: string; leadName: string }[];
     transactions: {
@@ -1349,6 +1350,13 @@ export function DocumentsManager({
           {uploadMsg}
         </div>
       )}
+      {dmsRefs?.dmsSchemaPending && !schemaPending && (
+        <SchemaPendingNotice
+          moduleName="Documents Folders & Collections"
+          schemaPending={true}
+          onRetry={() => router.refresh()}
+        />
+      )}
 
       {/* Primary Folder Navigation Tabs */}
       <Tabs
@@ -1998,15 +2006,43 @@ export function DocumentsManager({
                       Projects ({filteredProjects.length})
                     </span>
                   </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={() => openNewProjectModal()}
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    + New Project
-                  </Button>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => openNewProjectModal()}
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      + New Project
+                    </Button>
+                  </div>
                 </div>
+
+                {/* General Project Collection Folders (New Folder + Nested Explorer) */}
+                <NestedFolderExplorer
+                  workspaceId={
+                    projectCompanyFilter !== "all"
+                      ? projectCompanyFilter
+                      : companyWorkspaces[0]?.id ?? defaultPersonalId
+                  }
+                  scopeType="project"
+                  projectId={null}
+                  rootLabel="Project Collections"
+                  folders={(dmsRefs?.documentFolders ?? []).filter(
+                    (f) => f.scopeType === "project" && !f.projectId,
+                  )}
+                  documents={localDocuments.filter(
+                    (d) =>
+                      !d.projectId &&
+                      (dmsRefs?.documentFolders ?? []).some(
+                        (f) =>
+                          f.id === d.folderId &&
+                          f.scopeType === "project" &&
+                          !f.projectId,
+                      ),
+                  )}
+                  r2Configured={r2Configured}
+                />
 
                 {/* Projects Search, Company Filter, Status Filter & View Toggle */}
                 <div className="flex flex-wrap items-center justify-between gap-2">
