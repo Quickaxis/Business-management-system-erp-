@@ -380,6 +380,13 @@ export const documentCollectionCreateSchema = z.object({
   description: optionalTrimmed(500),
   icon: optionalTrimmed(40),
   color: optionalTrimmed(40),
+  kind: z.enum(["vault", "collection"]).default("collection"),
+  vaultType: z.enum(["personal", "company", "project", "other"]).nullable().optional(),
+  parentScope: z
+    .enum(["personal", "company", "project", "property", "audio", "payment_proof", "other"])
+    .nullable()
+    .optional(),
+  category: optionalTrimmed(80),
 });
 
 export const documentCollectionUpdateSchema = z.object({

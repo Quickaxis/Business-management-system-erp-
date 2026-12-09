@@ -17,6 +17,7 @@ import {
   LayoutGrid,
   List,
   Loader2,
+  MoreHorizontal,
   Search,
   Sparkles,
   Trash2,
@@ -32,15 +33,24 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import {
   createDocumentFolderAction,
   deleteDocumentFolderAction,
+  deleteTransactionDocumentAction,
   moveDocumentFolderAction,
   moveDocumentToFolderAction,
   renameDocumentFolderAction,
   seedStarterFoldersAction,
   touchDocumentAccessedAction,
+  updateDocumentMetadataAction,
 } from "@/lib/actions/business-actions";
 import {
   getFolderBreadcrumbs,
@@ -121,14 +131,26 @@ export function NestedFolderExplorer({
   const [docFolderOverrides, setDocFolderOverrides] = React.useState<
     Record<string, string | null>
   >({});
+  const [docTitleOverrides, setDocTitleOverrides] = React.useState<
+    Record<string, string>
+  >({});
+  const [deletedDocIds, setDeletedDocIds] = React.useState<
+    Record<string, true>
+  >({});
   const documents = React.useMemo(
     () =>
-      initialDocuments.map((d) =>
-        d.id in docFolderOverrides
-          ? { ...d, folderId: docFolderOverrides[d.id] }
-          : d,
-      ),
-    [initialDocuments, docFolderOverrides],
+      initialDocuments
+        .filter((d) => !deletedDocIds[d.id])
+        .map((d) => ({
+          ...d,
+          ...(d.id in docFolderOverrides
+            ? { folderId: docFolderOverrides[d.id] }
+            : {}),
+          ...(d.id in docTitleOverrides
+            ? { title: docTitleOverrides[d.id] }
+            : {}),
+        })),
+    [initialDocuments, docFolderOverrides, docTitleOverrides, deletedDocIds],
   );
 
   const scopeKey = `${workspaceId}:${scopeType}:${projectId ?? ""}:${propertyId ?? ""}:${collectionId ?? ""}`;
@@ -205,6 +227,17 @@ export function NestedFolderExplorer({
     React.useState<DocumentMetadataRecord | null>(null);
   const [moveFileDestId, setMoveFileDestId] = React.useState<string>("");
   const [movingFile, setMovingFile] = React.useState(false);
+
+  // Rename file dialog
+  const [renameFileTarget, setRenameFileTarget] =
+    React.useState<DocumentMetadataRecord | null>(null);
+  const [renameFileValue, setRenameFileValue] = React.useState("");
+  const [renamingFile, setRenamingFile] = React.useState(false);
+
+  // Delete file confirmation dialog (soft-delete to Recycle Bin)
+  const [deleteFileTarget, setDeleteFileTarget] =
+    React.useState<DocumentMetadataRecord | null>(null);
+  const [deletingFile, setDeletingFile] = React.useState(false);
 
   // Upload files dialog
   const [uploadOpen, setUploadOpen] = React.useState(false);
@@ -442,6 +475,63 @@ export function NestedFolderExplorer({
       [moveFileTarget.id]: targetFolderId,
     }));
     setMoveFileTarget(null);
+    router.refresh();
+  }
+
+  async function handleRenameFile(e: React.FormEvent) {
+    e.preventDefault();
+    if (!renameFileTarget || renameFileValue.trim().length < 2) return;
+    setRenamingFile(true);
+    setFeedback(null);
+    const nextTitle = renameFileValue.trim();
+    const res = await updateDocumentMetadataAction({
+      documentId: renameFileTarget.id,
+      workspaceId: renameFileTarget.workspaceId,
+      title: nextTitle,
+      category: renameFileTarget.category,
+      customCategoryId: renameFileTarget.customCategoryId ?? undefined,
+      personId: renameFileTarget.personId ?? undefined,
+      transactionId: renameFileTarget.transactionId ?? undefined,
+      projectId: renameFileTarget.projectId ?? undefined,
+    });
+    setRenamingFile(false);
+    if (res.status === "error") {
+      setFeedback({
+        kind: "error",
+        text: res.message ?? "Unable to rename document.",
+      });
+      return;
+    }
+    setDocTitleOverrides((prev) => ({
+      ...prev,
+      [renameFileTarget.id]: nextTitle,
+    }));
+    setRenameFileTarget(null);
+    router.refresh();
+  }
+
+  async function handleSoftDeleteFile() {
+    if (!deleteFileTarget) return;
+    setDeletingFile(true);
+    setFeedback(null);
+    const res = await deleteTransactionDocumentAction(
+      deleteFileTarget.id,
+      deleteFileTarget.workspaceId,
+    );
+    setDeletingFile(false);
+    if (res.status === "error") {
+      setFeedback({
+        kind: "error",
+        text: res.message ?? "Unable to move document to Recycle Bin.",
+      });
+      return;
+    }
+    setDeletedDocIds((prev) => ({ ...prev, [deleteFileTarget.id]: true }));
+    setFeedback({
+      kind: "success",
+      text: `"${deleteFileTarget.title || deleteFileTarget.fileName}" moved to Recycle Bin.`,
+    });
+    setDeleteFileTarget(null);
     router.refresh();
   }
 
@@ -875,6 +965,70 @@ export function NestedFolderExplorer({
                         </div>
                       </div>
                     </div>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <button
+                          type="button"
+                          aria-label={`More actions for ${doc.title || doc.fileName}`}
+                          className="rounded-md p-1 text-[var(--muted-foreground)] hover:bg-[var(--surface-subtle)] hover:text-[var(--foreground)] cursor-pointer"
+                        >
+                          <MoreHorizontal className="h-4 w-4" />
+                        </button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" className="w-44 text-xs">
+                        <DropdownMenuItem asChild>
+                          <a
+                            href={`/api/documents/${doc.id}/content`}
+                            target="_blank"
+                            rel="noreferrer"
+                            onClick={() =>
+                              void touchDocumentAccessedAction(doc.id, doc.workspaceId)
+                            }
+                            className="flex items-center gap-2 cursor-pointer"
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                            Open
+                          </a>
+                        </DropdownMenuItem>
+                        <DropdownMenuItem asChild>
+                          <a
+                            href={`/api/documents/${doc.id}/content?download=1`}
+                            className="flex items-center gap-2 cursor-pointer"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            Download
+                          </a>
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onClick={() => {
+                            setRenameFileTarget(doc);
+                            setRenameFileValue(doc.title || doc.fileName);
+                          }}
+                          className="flex items-center gap-2 cursor-pointer"
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                          Rename
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onClick={() => {
+                            setMoveFileTarget(doc);
+                            setMoveFileDestId(doc.folderId ?? "");
+                          }}
+                          className="flex items-center gap-2 cursor-pointer"
+                        >
+                          <FolderInput className="h-3.5 w-3.5" />
+                          Move
+                        </DropdownMenuItem>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem
+                          onClick={() => setDeleteFileTarget(doc)}
+                          className="flex items-center gap-2 text-[var(--money-out-text)] focus:text-[var(--money-out-text)] cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Delete
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
                   </div>
 
                   {(doc.leadId || doc.transactionId) && (
@@ -1180,6 +1334,97 @@ export function NestedFolderExplorer({
               </Button>
             </div>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Rename File Modal */}
+      <Dialog
+        open={Boolean(renameFileTarget)}
+        onOpenChange={(open) => !open && setRenameFileTarget(null)}
+      >
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Rename Document</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={handleRenameFile} className="space-y-3 text-xs">
+            <Input
+              value={renameFileValue}
+              onChange={(e) => setRenameFileValue(e.target.value)}
+              placeholder="Document name"
+              minLength={2}
+              required
+              autoFocus
+            />
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setRenameFileTarget(null)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" size="sm" disabled={renamingFile}>
+                {renamingFile && (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                )}
+                Save Name
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Soft Delete Confirmation Modal (Move to Recycle Bin) */}
+      <Dialog
+        open={Boolean(deleteFileTarget)}
+        onOpenChange={(open) => !open && setDeleteFileTarget(null)}
+      >
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Move to Recycle Bin?</DialogTitle>
+            <DialogDescription>
+              You can restore this document later from the Recycle Bin or
+              permanently delete it there. Linked Money transactions and Leads
+              will not be deleted.
+            </DialogDescription>
+          </DialogHeader>
+          {deleteFileTarget && (
+            <div className="space-y-3 text-xs">
+              <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-3 space-y-1">
+                <div className="font-semibold text-[var(--foreground)]">
+                  {deleteFileTarget.title || deleteFileTarget.fileName}
+                </div>
+                <div className="text-[11px] text-[var(--muted-foreground)]">
+                  Type: {deleteFileTarget.mimeType} · Size:{" "}
+                  {formatBytes(deleteFileTarget.fileSizeBytes)}
+                </div>
+              </div>
+              <div className="flex justify-end gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setDeleteFileTarget(null)}
+                  disabled={deletingFile}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => void handleSoftDeleteFile()}
+                  disabled={deletingFile}
+                  className="bg-[var(--money-out-accent)] text-white hover:opacity-90"
+                >
+                  {deletingFile && (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  )}
+                  Move to Recycle Bin
+                </Button>
+              </div>
+            </div>
+          )}
         </DialogContent>
       </Dialog>
     </div>

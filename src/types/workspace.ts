@@ -598,10 +598,28 @@ export interface DocumentCollectionRecord {
   description: string | null;
   icon: string | null;
   color: string | null;
+  kind?: "vault" | "collection";
+  vaultType?: "personal" | "company" | "project" | "other" | null;
+  parentScope?: string | null;
+  category?: string | null;
   createdBy: string | null;
   archivedAt: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface DeletedDocumentRecord {
+  id: string;
+  workspaceId: string;
+  workspaceName: string;
+  title: string;
+  fileName: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  category: DocumentCategory;
+  transactionId: string | null;
+  leadId: string | null;
+  deletedAt: string;
 }
 
 export interface DocumentFolderRecord {

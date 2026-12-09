@@ -81,7 +81,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { TablePagination } from "@/components/ui/table-pagination";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { resolveDefaultDestinationWorkspaceId } from "@/components/workspace/workspace-destination-field";
 import { useWorkspace } from "@/context/workspace-context";
@@ -92,7 +92,9 @@ import {
   deleteDocumentCollectionAction,
   deleteNoteAction,
   deleteTransactionDocumentAction,
+  permanentlyDeleteRecycledItemAction,
   renameDocumentCollectionAction,
+  restoreRecycledItemAction,
   updateDocumentMetadataAction,
   updateNoteAction,
 } from "@/lib/actions/business-actions";
@@ -136,7 +138,8 @@ type TopNavTab =
   | "other"
   | "collection"
   | "notes"
-  | "all_files";
+  | "all_files"
+  | "recycle_bin";
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -263,6 +266,7 @@ export function DocumentsManager({
     projectFolders: import("@/types/workspace").ProjectFolderRecord[];
     documentFolders?: import("@/types/workspace").DocumentFolderRecord[];
     documentCollections?: import("@/types/workspace").DocumentCollectionRecord[];
+    deletedDocuments?: import("@/types/workspace").DeletedDocumentRecord[];
     scanJobDocumentIds?: string[];
     dmsSchemaPending?: boolean;
     people: { id: string; workspaceId: string; fullName: string }[];
@@ -513,6 +517,16 @@ export function DocumentsManager({
   }, [dmsRefs?.documentCollections, collectionOverrides]);
 
   const [collectionModalOpen, setCollectionModalOpen] = React.useState(false);
+  const [newColKind, setNewColKind] = React.useState<"vault" | "collection">(
+    "collection",
+  );
+  const [newColVaultType, setNewColVaultType] = React.useState<
+    "personal" | "company" | "project" | "other"
+  >("personal");
+  const [newColParentScope, setNewColParentScope] = React.useState<
+    "personal" | "company" | "project" | "property" | "audio" | "payment_proof" | "other"
+  >("company");
+  const [newColCategory, setNewColCategory] = React.useState("");
   const [newColWorkspaceId, setNewColWorkspaceId] = React.useState("");
   const [newColName, setNewColName] = React.useState("");
   const [newColDesc, setNewColDesc] = React.useState("");
@@ -520,6 +534,20 @@ export function DocumentsManager({
   const [newColColor, setNewColColor] = React.useState("blue");
   const [creatingCollection, setCreatingCollection] = React.useState(false);
   const [collectionErr, setCollectionErr] = React.useState<string | null>(null);
+
+  // Recycle Bin state (inside Documents & Files)
+  const [removedRecycleIds, setRemovedRecycleIds] = React.useState<
+    Record<string, true>
+  >({});
+  const localDeletedDocs = React.useMemo(
+    () =>
+      (dmsRefs?.deletedDocuments ?? []).filter((d) => !removedRecycleIds[d.id]),
+    [dmsRefs?.deletedDocuments, removedRecycleIds],
+  );
+  const [permDeleteTarget, setPermDeleteTarget] = React.useState<
+    import("@/types/workspace").DeletedDocumentRecord | null
+  >(null);
+  const [recycleBusyId, setRecycleBusyId] = React.useState<string | null>(null);
 
   // Payment Proofs filters
   const [proofCompanyFilter, setProofCompanyFilter] = React.useState("all");
@@ -694,7 +722,11 @@ export function DocumentsManager({
     router.refresh();
   }
 
-  function openNewCollectionModal() {
+  function openNewCollectionModal(kind: "vault" | "collection" = "collection") {
+    setNewColKind(kind);
+    setNewColVaultType("personal");
+    setNewColParentScope("company");
+    setNewColCategory("");
     setNewColWorkspaceId(
       selectedCompanyId ?? companyWorkspaces[0]?.id ?? defaultPersonalId,
     );
@@ -717,6 +749,10 @@ export function DocumentsManager({
       description: newColDesc.trim() || undefined,
       icon: newColIcon,
       color: newColColor,
+      kind: newColKind,
+      vaultType: newColKind === "vault" ? newColVaultType : undefined,
+      parentScope: newColKind === "collection" ? newColParentScope : undefined,
+      category: newColCategory.trim() || undefined,
     });
     setCreatingCollection(false);
     if (res.status === "error" || !res.data) {
@@ -1289,7 +1325,16 @@ export function DocumentsManager({
             type="button"
             size="sm"
             variant="outline"
-            onClick={openNewCollectionModal}
+            onClick={() => openNewCollectionModal("vault")}
+          >
+            <Plus className="h-3.5 w-3.5" />
+            New Vault
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => openNewCollectionModal("collection")}
           >
             <Plus className="h-3.5 w-3.5" />
             New Collection
@@ -1358,43 +1403,12 @@ export function DocumentsManager({
         />
       )}
 
-      {/* Primary Folder Navigation Tabs */}
+      {/* Primary Vaults & Collections Navigation (Card-based, no top category tab bar) */}
       <Tabs
         value={activeNavTab}
         onValueChange={(val) => openCollection(val as TopNavTab, null)}
         className="space-y-4"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <TabsList className="flex h-auto flex-wrap justify-start gap-1">
-            <TabsTrigger value="library">Library</TabsTrigger>
-            <TabsTrigger value="personal">
-              My Personal ({personalDocs.length})
-            </TabsTrigger>
-            <TabsTrigger value="companies">
-              Companies ({companyWorkspaces.length})
-            </TabsTrigger>
-            <TabsTrigger value="projects">
-              Projects ({localProjects.length})
-            </TabsTrigger>
-            <TabsTrigger value="property">
-              Property Documents ({propertyDocs.length})
-            </TabsTrigger>
-            <TabsTrigger value="audio">
-              Audio Files ({audioDocs.length})
-            </TabsTrigger>
-            <TabsTrigger value="proofs">
-              Payment Proofs ({proofDocs.length})
-            </TabsTrigger>
-            <TabsTrigger value="other">
-              Other Collections ({otherCollectionDocs.length})
-            </TabsTrigger>
-            <TabsTrigger value="notes">Notes ({localNotes.length})</TabsTrigger>
-            <TabsTrigger value="all_files">
-              All Files ({localDocuments.length})
-            </TabsTrigger>
-          </TabsList>
-        </div>
-
         {/* 1. MAIN DOCUMENT LIBRARY (Primary Vaults & Collections Landing) */}
         <TabsContent value="library" className="space-y-6">
 
@@ -1747,7 +1761,10 @@ export function DocumentsManager({
               <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
                 {companyWorkspaces.map((company) => {
                   const compDocs = localDocuments.filter(
-                    (d) => d.workspaceId === company.id,
+                    (d) =>
+                      d.workspaceId === company.id &&
+                      !isPaymentProofDocument(d, scanJobDocSet) &&
+                      !isAudioVaultDocument(d),
                   );
                   const compCustomCats = (categoriesMap[company.id] ?? []).filter(
                     (c) => !c.archived,
@@ -1814,6 +1831,83 @@ export function DocumentsManager({
                 })}
               </div>
             )}
+              {/* Notes, All Files & Recycle Bin Quick Access */}
+              <div className="mt-4 grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+                <button
+                  type="button"
+                  onClick={() => openCollection("notes")}
+                  className="group text-left cursor-pointer"
+                >
+                  <Card className="h-full border-[var(--border)] bg-[var(--surface)] p-4 transition-all hover:border-[var(--border-strong)] hover:shadow-sm">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5">
+                        <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--surface-subtle)] text-[var(--foreground)]">
+                          <StickyNote className="h-4 w-4" />
+                        </div>
+                        <div>
+                          <div className="text-sm font-semibold text-[var(--foreground)] group-hover:underline">
+                            Business Notes
+                          </div>
+                          <div className="text-[11px] text-[var(--muted-foreground)]">
+                            Memos &amp; reminders
+                          </div>
+                        </div>
+                      </div>
+                      <Badge variant="neutral">{localNotes.length}</Badge>
+                    </div>
+                  </Card>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => openCollection("all_files")}
+                  className="group text-left cursor-pointer"
+                >
+                  <Card className="h-full border-[var(--border)] bg-[var(--surface)] p-4 transition-all hover:border-[var(--border-strong)] hover:shadow-sm">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5">
+                        <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--surface-subtle)] text-[var(--foreground)]">
+                          <FileText className="h-4 w-4" />
+                        </div>
+                        <div>
+                          <div className="text-sm font-semibold text-[var(--foreground)] group-hover:underline">
+                            All Files
+                          </div>
+                          <div className="text-[11px] text-[var(--muted-foreground)]">
+                            Unique documents search
+                          </div>
+                        </div>
+                      </div>
+                      <Badge variant="neutral">{localDocuments.length}</Badge>
+                    </div>
+                  </Card>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => openCollection("recycle_bin")}
+                  className="group text-left cursor-pointer"
+                >
+                  <Card className="h-full border-[var(--border)] bg-[var(--surface)] p-4 transition-all hover:border-[var(--money-out-border)] hover:shadow-sm">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5">
+                        <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--money-out-bg)] text-[var(--money-out-text)]">
+                          <Trash2 className="h-4 w-4" />
+                        </div>
+                        <div>
+                          <div className="text-sm font-semibold text-[var(--foreground)] group-hover:underline">
+                            Recycle Bin
+                          </div>
+                          <div className="text-[11px] text-[var(--muted-foreground)]">
+                            Restore or purge deleted files
+                          </div>
+                        </div>
+                      </div>
+                      <Badge variant="neutral">{localDeletedDocs.length}</Badge>
+                    </div>
+                  </Card>
+                </button>
+              </div>
           </section>
         </TabsContent>
 
@@ -1916,7 +2010,11 @@ export function DocumentsManager({
                     f.scopeType === "company",
                 )}
                 documents={localDocuments.filter(
-                  (d) => d.workspaceId === selectedCompanyId && !d.projectId,
+                  (d) =>
+                    d.workspaceId === selectedCompanyId &&
+                    !d.projectId &&
+                    !isPaymentProofDocument(d, scanJobDocSet) &&
+                    !isAudioVaultDocument(d),
                 )}
                 r2Configured={r2Configured}
                 virtualProjectsFolder={{
@@ -2519,7 +2617,10 @@ export function DocumentsManager({
               <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
                 {companyWorkspaces.map((company) => {
                   const compDocs = localDocuments.filter(
-                    (d) => d.workspaceId === company.id,
+                    (d) =>
+                      d.workspaceId === company.id &&
+                      !isPaymentProofDocument(d, scanJobDocSet) &&
+                      !isAudioVaultDocument(d),
                   );
                   const logoUrl = companyLogosByWorkspace[company.id];
                   return (
@@ -3034,8 +3135,134 @@ export function DocumentsManager({
           </div>
         )}
 
+        {/* 3b. RECYCLE BIN SECTION (Restore or Permanently Delete soft-deleted documents) */}
+        {activeNavTab === "recycle_bin" && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs text-[var(--muted-foreground)]">
+                <button
+                  type="button"
+                  onClick={() => openCollection("library")}
+                  className="inline-flex items-center gap-1 hover:text-[var(--foreground)] cursor-pointer"
+                >
+                  <Home className="h-3.5 w-3.5" />
+                  Library
+                </button>
+                <ChevronRight className="h-3.5 w-3.5" />
+                <span className="font-semibold text-[var(--foreground)]">
+                  Recycle Bin ({localDeletedDocs.length})
+                </span>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => openCollection("library")}
+              >
+                Back to Library
+              </Button>
+            </div>
+
+            {localDeletedDocs.length === 0 ? (
+              <Card className="p-8 text-center text-xs text-[var(--muted-foreground)]">
+                Recycle Bin is empty. Soft-deleted documents appear here so you
+                can restore them or permanently delete them.
+              </Card>
+            ) : (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {localDeletedDocs.map((doc) => {
+                  const busy = recycleBusyId === doc.id;
+                  return (
+                    <Card
+                      key={doc.id}
+                      className="flex flex-col justify-between gap-3 border-[var(--border)] bg-[var(--surface)] p-4 text-xs"
+                    >
+                      <div className="space-y-1">
+                        <div className="truncate font-semibold text-[var(--foreground)]">
+                          {doc.title || doc.fileName}
+                        </div>
+                        <div className="truncate text-[11px] text-[var(--muted-foreground)]">
+                          {doc.workspaceName} · {doc.mimeType} ·{" "}
+                          {formatBytes(doc.fileSizeBytes)}
+                        </div>
+                        <div className="text-[11px] text-[var(--muted-foreground)]">
+                          Deleted{" "}
+                          {new Date(doc.deletedAt).toLocaleDateString("en-IN", {
+                            day: "numeric",
+                            month: "short",
+                            year: "numeric",
+                          })}
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-end gap-2 border-t border-[var(--border)] pt-2.5">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={busy}
+                          onClick={async () => {
+                            setRecycleBusyId(doc.id);
+                            setUploadErr(null);
+                            const res = await restoreRecycledItemAction({
+                              entityType: "document_metadata",
+                              id: doc.id,
+                              workspaceId: doc.workspaceId,
+                            });
+                            setRecycleBusyId(null);
+                            if (res.status === "error") {
+                              setUploadErr(
+                                res.message ?? "Unable to restore document.",
+                              );
+                              return;
+                            }
+                            setRemovedRecycleIds((prev) => ({
+                              ...prev,
+                              [doc.id]: true,
+                            }));
+                            setUploadMsg(
+                              res.message ?? "Document restored from Recycle Bin.",
+                            );
+                            router.refresh();
+                          }}
+                        >
+                          {busy && <Loader2 className="h-3 w-3 animate-spin" />}
+                          Restore
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={busy}
+                          onClick={() => setPermDeleteTarget(doc)}
+                          className="border-[var(--money-out-border)] text-[var(--money-out-text)] hover:bg-[var(--money-out-bg)]"
+                        >
+                          Permanently Delete
+                        </Button>
+                      </div>
+                    </Card>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* 4. NOTES TAB */}
         <TabsContent value="notes" className="space-y-4">
+          <div className="flex items-center gap-2 text-xs text-[var(--muted-foreground)]">
+            <button
+              type="button"
+              onClick={() => openCollection("library")}
+              className="inline-flex items-center gap-1 hover:text-[var(--foreground)] cursor-pointer"
+            >
+              <Home className="h-3.5 w-3.5" />
+              Library
+            </button>
+            <ChevronRight className="h-3.5 w-3.5" />
+            <span className="font-semibold text-[var(--foreground)]">
+              Business Notes ({localNotes.length})
+            </span>
+          </div>
           <Card>
             <CardContent className="grid grid-cols-1 gap-2.5 p-3.5 sm:grid-cols-12">
               <div className="relative sm:col-span-6">
@@ -3540,13 +3767,17 @@ export function DocumentsManager({
         </DialogContent>
       </Dialog>
 
-      {/* Create Collection Modal */}
+      {/* Create New Vault / New Collection Modal */}
       <Dialog open={collectionModalOpen} onOpenChange={setCollectionModalOpen}>
         <DialogContent className="max-w-md">
           <DialogHeader>
-            <DialogTitle>New Collection</DialogTitle>
+            <DialogTitle>
+              {newColKind === "vault" ? "Create New Vault" : "Create New Collection"}
+            </DialogTitle>
             <DialogDescription>
-              Create a custom workspace collection with its own nested folders.
+              {newColKind === "vault"
+                ? "Create a persistent custom vault with its own nested folder hierarchy."
+                : "Create a persistent collection under a workspace and parent vault."}
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleCreateCollection} className="space-y-3 text-xs">
@@ -3565,12 +3796,71 @@ export function DocumentsManager({
                 ))}
               </select>
             </div>
+            {newColKind === "vault" ? (
+              <div className="space-y-1.5">
+                <label className="font-medium">Vault Type</label>
+                <select
+                  value={newColVaultType}
+                  onChange={(e) =>
+                    setNewColVaultType(
+                      e.target.value as "personal" | "company" | "project" | "other",
+                    )
+                  }
+                  className={SELECT_CONTROL_CLASS}
+                >
+                  <option value="personal">Personal-style Vault</option>
+                  <option value="company">Company Vault</option>
+                  <option value="project">Project Vault</option>
+                  <option value="other">Other Vault</option>
+                </select>
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label className="font-medium">Parent Location</label>
+                  <select
+                    value={newColParentScope}
+                    onChange={(e) =>
+                      setNewColParentScope(
+                        e.target.value as
+                          | "personal"
+                          | "company"
+                          | "project"
+                          | "property"
+                          | "audio"
+                          | "payment_proof"
+                          | "other",
+                      )
+                    }
+                    className={SELECT_CONTROL_CLASS}
+                  >
+                    <option value="company">Companies</option>
+                    <option value="personal">My Personal</option>
+                    <option value="project">Projects</option>
+                    <option value="property">Property Documents</option>
+                    <option value="audio">Audio Files</option>
+                    <option value="payment_proof">Payment Proofs</option>
+                    <option value="other">Other Collections</option>
+                  </select>
+                </div>
+                <div className="space-y-1.5">
+                  <label className="font-medium">Category (optional)</label>
+                  <Input
+                    value={newColCategory}
+                    onChange={(e) => setNewColCategory(e.target.value)}
+                    placeholder="Category"
+                  />
+                </div>
+              </div>
+            )}
             <div className="space-y-1.5">
-              <label className="font-medium">Collection Name *</label>
+              <label className="font-medium">
+                {newColKind === "vault" ? "Vault Name *" : "Collection Name *"}
+              </label>
               <Input
                 value={newColName}
                 onChange={(e) => setNewColName(e.target.value)}
-                placeholder="Collection name"
+                placeholder={newColKind === "vault" ? "Vault name" : "Collection name"}
                 required
                 autoFocus
               />
@@ -3580,7 +3870,7 @@ export function DocumentsManager({
               <Input
                 value={newColDesc}
                 onChange={(e) => setNewColDesc(e.target.value)}
-                placeholder="Brief purpose of this collection"
+                placeholder="Brief purpose"
               />
             </div>
             <div className="grid grid-cols-2 gap-3">
@@ -3631,10 +3921,88 @@ export function DocumentsManager({
                 {creatingCollection && (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 )}
-                Create Collection
+                {newColKind === "vault" ? "Create Vault" : "Create Collection"}
               </Button>
             </div>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Second Explicit Confirmation Modal for Permanent Deletion */}
+      <Dialog
+        open={Boolean(permDeleteTarget)}
+        onOpenChange={(open) => !open && setPermDeleteTarget(null)}
+      >
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Permanently Delete Document?</DialogTitle>
+            <DialogDescription>
+              This action is irreversible. The document metadata and unshared
+              storage object will be permanently purged. Linked Money
+              transactions and Leads will remain intact.
+            </DialogDescription>
+          </DialogHeader>
+          {permDeleteTarget && (
+            <div className="space-y-3 text-xs">
+              <div className="rounded-xl border border-[var(--money-out-border)] bg-[var(--money-out-bg)] p-3 space-y-1 text-[var(--money-out-text)]">
+                <div className="font-semibold">
+                  {permDeleteTarget.title || permDeleteTarget.fileName}
+                </div>
+                <div className="text-[11px] opacity-90">
+                  {permDeleteTarget.workspaceName} · {permDeleteTarget.mimeType} ·{" "}
+                  {formatBytes(permDeleteTarget.fileSizeBytes)}
+                </div>
+              </div>
+              <div className="flex justify-end gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setPermDeleteTarget(null)}
+                  disabled={recycleBusyId === permDeleteTarget.id}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={recycleBusyId === permDeleteTarget.id}
+                  className="bg-[var(--money-out-accent)] text-white hover:opacity-90"
+                  onClick={async () => {
+                    const target = permDeleteTarget;
+                    setRecycleBusyId(target.id);
+                    setUploadErr(null);
+                    const res = await permanentlyDeleteRecycledItemAction({
+                      entityType: "document_metadata",
+                      id: target.id,
+                      workspaceId: target.workspaceId,
+                    });
+                    setRecycleBusyId(null);
+                    if (res.status === "error") {
+                      setUploadErr(
+                        res.message ?? "Unable to permanently delete document.",
+                      );
+                      return;
+                    }
+                    setRemovedRecycleIds((prev) => ({
+                      ...prev,
+                      [target.id]: true,
+                    }));
+                    setPermDeleteTarget(null);
+                    setUploadMsg(
+                      res.message ?? "Document permanently deleted.",
+                    );
+                    router.refresh();
+                  }}
+                >
+                  {recycleBusyId === permDeleteTarget.id && (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  )}
+                  Permanently Delete Forever
+                </Button>
+              </div>
+            </div>
+          )}
         </DialogContent>
       </Dialog>
 

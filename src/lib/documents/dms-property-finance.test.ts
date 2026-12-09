@@ -423,4 +423,36 @@ describe("Nested Folder Hierarchy, Cycle Prevention & Vault Isolation", () => {
     assert.equal(validateDocumentMoveToFolder(docInA, colBFolder).ok, false);
     assert.equal(validateDocumentMoveToFolder(docInA, colAFolder).ok, true);
   });
+
+  it("keeps Payment Proofs and Audio Files out of Company directories", () => {
+    const companyWs = new Set(["ws-company-1"]);
+    const compProof = makeDoc({
+      id: "doc-comp-proof",
+      workspaceId: "ws-company-1",
+      category: "payment_proofs",
+      transactionId: "tx-99",
+    });
+    const compAudio = makeDoc({
+      id: "doc-comp-audio",
+      workspaceId: "ws-company-1",
+      category: "audio_notes",
+      leadId: "lead-99",
+      mimeType: "audio/webm",
+    });
+    const compContract = makeDoc({
+      id: "doc-comp-contract",
+      workspaceId: "ws-company-1",
+      category: "contracts",
+    });
+
+    assert.equal(
+      classifyPrimaryVault(compProof, new Set(), companyWs),
+      "payment_proof",
+    );
+    assert.equal(classifyPrimaryVault(compAudio, new Set(), companyWs), "audio");
+    assert.equal(
+      classifyPrimaryVault(compContract, new Set(), companyWs),
+      "company",
+    );
+  });
 });

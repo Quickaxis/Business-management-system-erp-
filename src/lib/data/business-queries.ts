@@ -44,7 +44,9 @@ import type {
   BudgetRecord,
   ComparisonMode,
   DateRangePreset,
+  DeletedDocumentRecord,
   DocumentAssociationRecord,
+  DocumentCategory,
   DocumentCollectionRecord,
   DocumentFolderRecord,
   DocumentFolderScopeType,
@@ -7069,6 +7071,7 @@ export async function getDmsReferenceData(
   projectFolders: ProjectFolderRecord[];
   documentFolders: DocumentFolderRecord[];
   documentCollections: DocumentCollectionRecord[];
+  deletedDocuments: DeletedDocumentRecord[];
   scanJobDocumentIds: string[];
   dmsSchemaPending?: boolean;
   people: { id: string; workspaceId: string; fullName: string }[];
@@ -7082,6 +7085,7 @@ export async function getDmsReferenceData(
       projectFolders: [],
       documentFolders: [],
       documentCollections: [],
+      deletedDocuments: [],
       scanJobDocumentIds: [],
       dmsSchemaPending: false,
       people: [],
@@ -7099,6 +7103,7 @@ export async function getDmsReferenceData(
     docFoldersRes,
     docColsRes,
     scanDocsRes,
+    deletedDocsRes,
   ] = await Promise.all([
     getPropertiesList(scopedWorkspaceIds, workspaces),
     getWorkspaceEntityOptions(scopedWorkspaceIds, { includeTransactions: true }),
@@ -7131,7 +7136,17 @@ export async function getDmsReferenceData(
       .select("document_id")
       .in("workspace_id", scopedWorkspaceIds)
       .not("document_id", "is", null),
+    supabase
+      .from("document_metadata")
+      .select(
+        "id, workspace_id, title, file_name, mime_type, file_size_bytes, category, transaction_id, lead_id, deleted_at",
+      )
+      .in("workspace_id", scopedWorkspaceIds)
+      .not("deleted_at", "is", null)
+      .order("deleted_at", { ascending: false })
+      .limit(100),
   ]);
+  const wsMap = workspaceLookup(workspaces);
 
   return {
     properties: propRes.data,
@@ -7170,10 +7185,29 @@ export async function getDmsReferenceData(
       description: c.description ? String(c.description) : null,
       icon: c.icon ? String(c.icon) : null,
       color: c.color ? String(c.color) : null,
+      kind:
+        (c as { kind?: string | null }).kind === "vault" ? "vault" : "collection",
+      vaultType: ((c as { vault_type?: string | null }).vault_type ??
+        null) as DocumentCollectionRecord["vaultType"],
+      parentScope: (c as { parent_scope?: string | null }).parent_scope ?? null,
+      category: (c as { category?: string | null }).category ?? null,
       createdBy: c.created_by ? String(c.created_by) : null,
       archivedAt: c.archived_at ? String(c.archived_at) : null,
       createdAt: String(c.created_at),
       updatedAt: String(c.updated_at),
+    })),
+    deletedDocuments: (deletedDocsRes.data ?? []).map((d) => ({
+      id: String(d.id),
+      workspaceId: String(d.workspace_id),
+      workspaceName: wsMap.get(String(d.workspace_id))?.name ?? "Workspace",
+      title: String(d.title),
+      fileName: String(d.file_name),
+      mimeType: String(d.mime_type),
+      fileSizeBytes: Number(d.file_size_bytes),
+      category: d.category as DocumentCategory,
+      transactionId: d.transaction_id ? String(d.transaction_id) : null,
+      leadId: d.lead_id ? String(d.lead_id) : null,
+      deletedAt: String(d.deleted_at),
     })),
     scanJobDocumentIds: Array.from(
       new Set(

@@ -6159,6 +6159,12 @@ function mapDocumentCollectionRow(
     description: row.description ? String(row.description) : null,
     icon: row.icon ? String(row.icon) : null,
     color: row.color ? String(row.color) : null,
+    kind: row.kind === "vault" ? "vault" : "collection",
+    vaultType: row.vault_type
+      ? (String(row.vault_type) as DocumentCollectionRecord["vaultType"])
+      : null,
+    parentScope: row.parent_scope ? String(row.parent_scope) : null,
+    category: row.category ? String(row.category) : null,
     createdBy: row.created_by ? String(row.created_by) : null,
     archivedAt: row.archived_at ? String(row.archived_at) : null,
     createdAt: String(row.created_at),
@@ -6602,6 +6608,10 @@ export async function createDocumentCollectionAction(
         description: parsed.data.description ?? null,
         icon: parsed.data.icon ?? null,
         color: parsed.data.color ?? null,
+        kind: parsed.data.kind ?? "collection",
+        vault_type: parsed.data.vaultType ?? null,
+        parent_scope: parsed.data.parentScope ?? null,
+        category: parsed.data.category ?? null,
         created_by: user.id,
       })
       .select("*")
