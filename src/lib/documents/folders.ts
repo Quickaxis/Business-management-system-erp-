@@ -40,6 +40,10 @@ export const STARTER_FOLDERS_BY_SCOPE: Record<
     "Agreements",
     "Other",
   ],
+  audio: ["Lead Voice Notes", "Call Recordings", "Other Audio"],
+  payment_proof: ["Other Payment Screenshots", "Linked Transactions"],
+  other: ["Unsorted", "General"],
+  collection: [],
 };
 
 /**
@@ -94,13 +98,14 @@ export function validateFolderMove(
   }
   if (
     target.scopeType !== folder.scopeType ||
-    target.projectId !== folder.projectId ||
-    target.propertyId !== folder.propertyId
+    (target.projectId ?? null) !== (folder.projectId ?? null) ||
+    (target.propertyId ?? null) !== (folder.propertyId ?? null) ||
+    (target.collectionId ?? null) !== (folder.collectionId ?? null)
   ) {
     return {
       ok: false,
       reason:
-        "Cannot move a folder into a different project, property, or vault scope.",
+        "Cannot move a folder into a different project, property, collection, or vault scope.",
     };
   }
   if (wouldCreateFolderCycle(folders, folderId, targetParentId)) {
@@ -115,7 +120,7 @@ export function validateFolderMove(
 export function validateDocumentMoveToFolder(
   doc: Pick<
     DocumentMetadataRecord,
-    "workspaceId" | "projectId" | "propertyId"
+    "workspaceId" | "projectId" | "propertyId" | "collectionId"
   >,
   targetFolder: DocumentFolderRecord | null,
 ): { ok: true } | { ok: false; reason: string } {
@@ -144,6 +149,16 @@ export function validateDocumentMoveToFolder(
     return {
       ok: false,
       reason: "Cannot move a document belonging to another property.",
+    };
+  }
+  if (
+    targetFolder.scopeType === "collection" &&
+    doc.collectionId &&
+    doc.collectionId !== targetFolder.collectionId
+  ) {
+    return {
+      ok: false,
+      reason: "Cannot move a document belonging to another collection.",
     };
   }
   return { ok: true };
@@ -188,33 +203,29 @@ export function getFolderBreadcrumbs(
   return chain;
 }
 
-/**
- * Classifies a document into its primary top-level collection strictly by
- * verified source relationships (never defaulting lead voice notes, customer docs,
- * or payment proofs into Personal).
- */
-export function isStrictlyPersonalDocument(
+export type PrimaryVaultBucket =
+  | "payment_proof"
+  | "audio"
+  | "property"
+  | "project"
+  | "personal"
+  | "collection"
+  | "company"
+  | "other";
+
+export function isPaymentProofDocument(
   doc: Pick<
     DocumentMetadataRecord,
-    | "workspaceId"
-    | "category"
-    | "transactionId"
-    | "leadId"
-    | "personId"
-    | "projectId"
-    | "propertyId"
-    | "docSection"
-    | "isPersonalVault"
+    "id" | "category" | "transactionId" | "docSection"
   >,
-  personalWorkspaceIds: ReadonlySet<string>,
+  scanJobDocumentIds?: ReadonlySet<string>,
 ): boolean {
-  if (doc.transactionId) return false;
-  if (doc.leadId || doc.category === "audio_notes") return false;
-  if (doc.personId || doc.projectId || doc.propertyId) return false;
-  if (doc.docSection && doc.docSection !== "personal") return false;
-  if (doc.isPersonalVault || doc.docSection === "personal") return true;
-  // Legacy personal workspace docs without business links: allow only if in personal workspace
-  return personalWorkspaceIds.has(doc.workspaceId);
+  return (
+    Boolean(doc.transactionId) ||
+    doc.category === "payment_proofs" ||
+    doc.docSection === "financial_proof" ||
+    Boolean(scanJobDocumentIds?.has(doc.id))
+  );
 }
 
 export function isAudioVaultDocument(
@@ -222,17 +233,103 @@ export function isAudioVaultDocument(
 ): boolean {
   return (
     doc.category === "audio_notes" ||
-    Boolean(doc.leadId) && (doc.mimeType?.startsWith("audio/") ?? false) ||
     (doc.mimeType?.startsWith("audio/") ?? false)
   );
 }
 
-export function isPaymentProofDocument(
-  doc: Pick<DocumentMetadataRecord, "category" | "transactionId" | "docSection">,
+/**
+ * Classifies a document into its single primary vault destination strictly by
+ * verified source relationships so collection counts never double-count or
+ * leak payment screenshots / lead voice notes / unverified files into My Personal.
+ */
+export function classifyPrimaryVault(
+  doc: Pick<
+    DocumentMetadataRecord,
+    | "id"
+    | "workspaceId"
+    | "category"
+    | "transactionId"
+    | "leadId"
+    | "personId"
+    | "projectId"
+    | "propertyId"
+    | "collectionId"
+    | "docSection"
+    | "isPersonalVault"
+    | "mimeType"
+  >,
+  scanJobDocumentIds: ReadonlySet<string> = new Set(),
+  companyWorkspaceIds: ReadonlySet<string> = new Set(),
+): PrimaryVaultBucket {
+  if (isPaymentProofDocument(doc, scanJobDocumentIds)) {
+    return "payment_proof";
+  }
+  if (isAudioVaultDocument(doc)) {
+    return "audio";
+  }
+  if (
+    Boolean(doc.propertyId) ||
+    doc.category === "property_documents" ||
+    doc.docSection === "property"
+  ) {
+    return "property";
+  }
+  if (Boolean(doc.projectId) || doc.docSection === "project") {
+    return "project";
+  }
+  if (Boolean(doc.collectionId)) {
+    return "collection";
+  }
+  if (
+    (doc.isPersonalVault === true || doc.docSection === "personal") &&
+    !doc.personId &&
+    !doc.leadId
+  ) {
+    return "personal";
+  }
+  if (
+    companyWorkspaceIds.has(doc.workspaceId) ||
+    Boolean(doc.personId) ||
+    Boolean(doc.leadId) ||
+    doc.docSection === "company"
+  ) {
+    return "company";
+  }
+  return "other";
+}
+
+export function isStrictlyPersonalDocument(
+  doc: Pick<
+    DocumentMetadataRecord,
+    | "id"
+    | "workspaceId"
+    | "category"
+    | "transactionId"
+    | "leadId"
+    | "personId"
+    | "projectId"
+    | "propertyId"
+    | "collectionId"
+    | "docSection"
+    | "isPersonalVault"
+    | "mimeType"
+  >,
+  personalWorkspaceIds: ReadonlySet<string>,
+  scanJobDocumentIds: ReadonlySet<string> = new Set(),
 ): boolean {
-  return (
-    Boolean(doc.transactionId) ||
-    doc.category === "payment_proofs" ||
-    doc.docSection === "financial_proof"
-  );
+  if (isPaymentProofDocument(doc, scanJobDocumentIds)) return false;
+  if (isAudioVaultDocument(doc)) return false;
+  if (doc.personId || doc.leadId || doc.projectId || doc.propertyId || doc.collectionId) {
+    return false;
+  }
+  if (doc.category === "property_documents") return false;
+  if (doc.docSection === "unsorted" || doc.docSection === "company") {
+    return false;
+  }
+  if (doc.isPersonalVault === true || doc.docSection === "personal") {
+    return true;
+  }
+  // Never dump uncertain "other" files into My Personal unless explicitly verified
+  if (doc.category === "other") return false;
+  return personalWorkspaceIds.has(doc.workspaceId);
 }

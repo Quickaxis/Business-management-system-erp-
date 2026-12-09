@@ -48,6 +48,7 @@ import {
   validateFolderMove,
 } from "@/lib/documents/folders";
 import type {
+  DocumentCollectionRecord,
   DocumentFolderRecord,
   DocumentFolderScopeType,
 } from "@/types/workspace";
@@ -57,6 +58,8 @@ import {
   documentCategoryCreateSchema,
   documentCategoryDeleteSchema,
   documentCategoryUpdateSchema,
+  documentCollectionCreateSchema,
+  documentCollectionUpdateSchema,
   documentFolderCreateSchema,
   documentFolderMoveSchema,
   documentFolderRenameSchema,
@@ -6115,8 +6118,26 @@ function mapDocumentFolderRow(row: Record<string, unknown>): DocumentFolderRecor
     scopeType: String(row.scope_type) as DocumentFolderScopeType,
     projectId: row.project_id ? String(row.project_id) : null,
     propertyId: row.property_id ? String(row.property_id) : null,
+    collectionId: row.collection_id ? String(row.collection_id) : null,
     name: String(row.name),
     createdBy: row.created_by ? String(row.created_by) : null,
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function mapDocumentCollectionRow(
+  row: Record<string, unknown>,
+): DocumentCollectionRecord {
+  return {
+    id: String(row.id),
+    workspaceId: String(row.workspace_id),
+    name: String(row.name),
+    description: row.description ? String(row.description) : null,
+    icon: row.icon ? String(row.icon) : null,
+    color: row.color ? String(row.color) : null,
+    createdBy: row.created_by ? String(row.created_by) : null,
+    archivedAt: row.archived_at ? String(row.archived_at) : null,
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   };
@@ -6168,11 +6189,12 @@ export async function createDocumentFolderAction(
       if (
         parentRow.scope_type !== parsed.data.scopeType ||
         (parentRow.project_id ?? null) !== (parsed.data.projectId ?? null) ||
-        (parentRow.property_id ?? null) !== (parsed.data.propertyId ?? null)
+        (parentRow.property_id ?? null) !== (parsed.data.propertyId ?? null) ||
+        (parentRow.collection_id ?? null) !== (parsed.data.collectionId ?? null)
       ) {
         return {
           status: "error",
-          message: "Subfolder must stay in the same project, property, or vault.",
+          message: "Subfolder must stay in the same project, property, collection, or vault.",
         };
       }
     }
@@ -6185,6 +6207,7 @@ export async function createDocumentFolderAction(
         scope_type: parsed.data.scopeType,
         project_id: parsed.data.projectId ?? null,
         property_id: parsed.data.propertyId ?? null,
+        collection_id: parsed.data.collectionId ?? null,
         name: parsed.data.name.trim(),
         created_by: user.id,
       })
@@ -6220,6 +6243,7 @@ export async function seedStarterFoldersAction(input: {
   scopeType: DocumentFolderScopeType;
   projectId?: string | null;
   propertyId?: string | null;
+  collectionId?: string | null;
   parentFolderId?: string | null;
 }): Promise<ActionResult<DocumentFolderRecord[]>> {
   try {
@@ -6237,6 +6261,7 @@ export async function seedStarterFoldersAction(input: {
           scope_type: input.scopeType,
           project_id: input.projectId ?? null,
           property_id: input.propertyId ?? null,
+          collection_id: input.collectionId ?? null,
           name,
           created_by: user.id,
         })
@@ -6444,7 +6469,7 @@ export async function moveDocumentToFolderAction(
 
     const { data: docRow } = await supabase
       .from("document_metadata")
-      .select("id, workspace_id, project_id, property_id")
+      .select("id, workspace_id, project_id, property_id, collection_id")
       .eq("id", parsed.data.documentId)
       .eq("workspace_id", parsed.data.workspaceId)
       .is("deleted_at", null)
@@ -6476,12 +6501,26 @@ export async function moveDocumentToFolderAction(
         workspaceId: String(docRow.workspace_id),
         projectId: docRow.project_id ? String(docRow.project_id) : null,
         propertyId: docRow.property_id ? String(docRow.property_id) : null,
+        collectionId: docRow.collection_id ? String(docRow.collection_id) : null,
       },
       targetFolder,
     );
     if (!check.ok) {
       return { status: "error", message: check.reason };
     }
+
+    const nextSectionPatch =
+      targetFolder?.scopeType === "personal"
+        ? { doc_section: "personal", is_personal_vault: true }
+        : targetFolder?.scopeType === "payment_proof"
+          ? { doc_section: "financial_proof", is_personal_vault: false }
+          : targetFolder?.scopeType === "project"
+            ? { doc_section: "project", is_personal_vault: false }
+            : targetFolder?.scopeType === "property"
+              ? { doc_section: "property", is_personal_vault: false }
+              : targetFolder?.scopeType === "company"
+                ? { doc_section: "company", is_personal_vault: false }
+                : {};
 
     const { error } = await supabase
       .from("document_metadata")
@@ -6491,6 +6530,10 @@ export async function moveDocumentToFolderAction(
         ...(targetFolder?.propertyId
           ? { property_id: targetFolder.propertyId }
           : {}),
+        ...(targetFolder?.collectionId
+          ? { collection_id: targetFolder.collectionId }
+          : {}),
+        ...nextSectionPatch,
       })
       .eq("id", parsed.data.documentId)
       .eq("workspace_id", parsed.data.workspaceId);
@@ -6508,6 +6551,150 @@ export async function moveDocumentToFolderAction(
     return {
       status: "error",
       message: err instanceof Error ? err.message : "Unable to move file.",
+    };
+  }
+}
+
+export async function createDocumentCollectionAction(
+  input: unknown,
+): Promise<ActionResult<DocumentCollectionRecord>> {
+  const parsed = documentCollectionCreateSchema.safeParse(input);
+  if (!parsed.success) {
+    return { status: "error", message: formatZodError(parsed.error) };
+  }
+
+  try {
+    const { supabase, user } = await requireAuthedUserAndWorkspace(
+      parsed.data.workspaceId,
+    );
+
+    const { data, error } = await supabase
+      .from("document_collections")
+      .insert({
+        workspace_id: parsed.data.workspaceId,
+        name: parsed.data.name.trim(),
+        description: parsed.data.description ?? null,
+        icon: parsed.data.icon ?? null,
+        color: parsed.data.color ?? null,
+        created_by: user.id,
+      })
+      .select("*")
+      .single();
+
+    if (error || !data) {
+      return {
+        status: "error",
+        message: formatDbError(error ?? new Error("Unable to create collection.")),
+      };
+    }
+
+    revalidatePath("/documents");
+    return {
+      status: "success",
+      message: "Collection created.",
+      data: mapDocumentCollectionRow(data as Record<string, unknown>),
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message: err instanceof Error ? err.message : "Unable to create collection.",
+    };
+  }
+}
+
+export async function renameDocumentCollectionAction(
+  input: unknown,
+): Promise<ActionResult<DocumentCollectionRecord>> {
+  const parsed = documentCollectionUpdateSchema.safeParse(input);
+  if (!parsed.success) {
+    return { status: "error", message: formatZodError(parsed.error) };
+  }
+
+  try {
+    const { supabase } = await requireAuthedUserAndWorkspace(
+      parsed.data.workspaceId,
+    );
+
+    const { data, error } = await supabase
+      .from("document_collections")
+      .update({
+        name: parsed.data.name.trim(),
+        ...(parsed.data.description !== undefined
+          ? { description: parsed.data.description }
+          : {}),
+      })
+      .eq("id", parsed.data.collectionId)
+      .eq("workspace_id", parsed.data.workspaceId)
+      .select("*")
+      .single();
+
+    if (error || !data) {
+      return {
+        status: "error",
+        message: formatDbError(error ?? new Error("Collection not found.")),
+      };
+    }
+
+    revalidatePath("/documents");
+    return {
+      status: "success",
+      message: "Collection updated.",
+      data: mapDocumentCollectionRow(data as Record<string, unknown>),
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message: err instanceof Error ? err.message : "Unable to update collection.",
+    };
+  }
+}
+
+export async function deleteDocumentCollectionAction(input: {
+  workspaceId: string;
+  collectionId: string;
+}): Promise<ActionResult> {
+  try {
+    const { supabase } = await requireAuthedUserAndWorkspace(input.workspaceId);
+    const [{ data: folders }, { data: docs }] = await Promise.all([
+      supabase
+        .from("document_folders")
+        .select("id")
+        .eq("workspace_id", input.workspaceId)
+        .eq("collection_id", input.collectionId)
+        .limit(1),
+      supabase
+        .from("document_metadata")
+        .select("id")
+        .eq("workspace_id", input.workspaceId)
+        .eq("collection_id", input.collectionId)
+        .is("deleted_at", null)
+        .limit(1),
+    ]);
+
+    if ((folders ?? []).length > 0 || (docs ?? []).length > 0) {
+      return {
+        status: "error",
+        message:
+          "Collection is not empty. Move or delete its folders and files first.",
+      };
+    }
+
+    const { error } = await supabase
+      .from("document_collections")
+      .delete()
+      .eq("id", input.collectionId)
+      .eq("workspace_id", input.workspaceId);
+
+    if (error) {
+      return { status: "error", message: formatDbError(error) };
+    }
+
+    revalidatePath("/documents");
+    return { status: "success", message: "Collection deleted." };
+  } catch (err) {
+    return {
+      status: "error",
+      message: err instanceof Error ? err.message : "Unable to delete collection.",
     };
   }
 }

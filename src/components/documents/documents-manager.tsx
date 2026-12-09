@@ -86,9 +86,13 @@ import { Textarea } from "@/components/ui/textarea";
 import { resolveDefaultDestinationWorkspaceId } from "@/components/workspace/workspace-destination-field";
 import { useWorkspace } from "@/context/workspace-context";
 import {
+  createDocumentCollectionAction,
   createNoteAction,
+  createProjectAction,
+  deleteDocumentCollectionAction,
   deleteNoteAction,
   deleteTransactionDocumentAction,
+  renameDocumentCollectionAction,
   updateDocumentMetadataAction,
   updateNoteAction,
 } from "@/lib/actions/business-actions";
@@ -100,7 +104,10 @@ import {
   SELECT_CONTROL_CLASS,
 } from "@/lib/theme/palette";
 import { cn } from "@/lib/utils";
-import { DOCUMENT_CATEGORIES } from "@/lib/validation/business-constants";
+import {
+  DOCUMENT_CATEGORIES,
+  PROJECT_STATUSES,
+} from "@/lib/validation/business-constants";
 import type {
   DocumentCategory,
   DocumentMetadataRecord,
@@ -127,6 +134,7 @@ type TopNavTab =
   | "audio"
   | "proofs"
   | "other"
+  | "collection"
   | "notes"
   | "all_files";
 
@@ -250,9 +258,12 @@ export function DocumentsManager({
       name: string;
       status: string;
       description: string | null;
+      location?: string | null;
     }[];
     projectFolders: import("@/types/workspace").ProjectFolderRecord[];
     documentFolders?: import("@/types/workspace").DocumentFolderRecord[];
+    documentCollections?: import("@/types/workspace").DocumentCollectionRecord[];
+    scanJobDocumentIds?: string[];
     people: { id: string; workspaceId: string; fullName: string }[];
     leads: { id: string; workspaceId: string; leadName: string }[];
     transactions: {
@@ -445,6 +456,76 @@ export function DocumentsManager({
   const [selectedPropertyId, setSelectedPropertyId] = React.useState<
     string | null
   >(null);
+  const [selectedCollectionId, setSelectedCollectionId] = React.useState<
+    string | null
+  >(null);
+
+  // Projects Directory state
+  const [projectSearch, setProjectSearch] = React.useState("");
+  const [projectCompanyFilter, setProjectCompanyFilter] = React.useState("all");
+  const [projectStatusFilter, setProjectStatusFilter] = React.useState("all");
+  const [projectViewMode, setProjectViewMode] = React.useState<"grid" | "list">("grid");
+  const [optimisticProjects, setOptimisticProjects] = React.useState<
+    Array<{
+      id: string;
+      workspaceId: string;
+      name: string;
+      status: string;
+      description: string | null;
+      location?: string | null;
+    }>
+  >([]);
+  const localProjects = React.useMemo(() => {
+    const base = dmsRefs?.projects ?? [];
+    const ids = new Set(base.map((p) => p.id));
+    return [...optimisticProjects.filter((p) => !ids.has(p.id)), ...base];
+  }, [dmsRefs?.projects, optimisticProjects]);
+
+  const [projectModalOpen, setProjectModalOpen] = React.useState(false);
+  const [newProjWorkspaceId, setNewProjWorkspaceId] = React.useState("");
+  const [newProjName, setNewProjName] = React.useState("");
+  const [newProjDescription, setNewProjDescription] = React.useState("");
+  const [newProjStatus, setNewProjStatus] =
+    React.useState<(typeof PROJECT_STATUSES)[number]>("active");
+  const [newProjLocation, setNewProjLocation] = React.useState("");
+  const [creatingProject, setCreatingProject] = React.useState(false);
+  const [projectErr, setProjectErr] = React.useState<string | null>(null);
+
+  // User-created Document Collections state
+  const [collectionOverrides, setCollectionOverrides] = React.useState<{
+    upserted: Record<string, import("@/types/workspace").DocumentCollectionRecord>;
+    deletedIds: Record<string, true>;
+  }>({ upserted: {}, deletedIds: {} });
+  const localCollections = React.useMemo(() => {
+    const base = dmsRefs?.documentCollections ?? [];
+    const map = new Map<
+      string,
+      import("@/types/workspace").DocumentCollectionRecord
+    >();
+    for (const c of base) {
+      if (!collectionOverrides.deletedIds[c.id]) map.set(c.id, c);
+    }
+    for (const c of Object.values(collectionOverrides.upserted)) {
+      if (!collectionOverrides.deletedIds[c.id]) map.set(c.id, c);
+    }
+    return Array.from(map.values());
+  }, [dmsRefs?.documentCollections, collectionOverrides]);
+
+  const [collectionModalOpen, setCollectionModalOpen] = React.useState(false);
+  const [newColWorkspaceId, setNewColWorkspaceId] = React.useState("");
+  const [newColName, setNewColName] = React.useState("");
+  const [newColDesc, setNewColDesc] = React.useState("");
+  const [newColIcon, setNewColIcon] = React.useState("folder");
+  const [newColColor, setNewColColor] = React.useState("blue");
+  const [creatingCollection, setCreatingCollection] = React.useState(false);
+  const [collectionErr, setCollectionErr] = React.useState<string | null>(null);
+
+  // Payment Proofs filters
+  const [proofCompanyFilter, setProofCompanyFilter] = React.useState("all");
+  const [proofDateFilter, setProofDateFilter] = React.useState("all");
+  const [proofStatusFilter, setProofStatusFilter] = React.useState<
+    "all" | "linked" | "unlinked"
+  >("all");
   const [selectedFolderFilter, setSelectedFolderFilter] =
     React.useState<string>("all");
   const [selectedPropertyGroup, setSelectedPropertyGroup] =
@@ -519,38 +600,180 @@ export function DocumentsManager({
   const [noteSaving, setNoteSaving] = React.useState(false);
   const [noteErr, setNoteErr] = React.useState<string | null>(null);
 
-  // Pre-computed collections (strict source-relationship isolation)
+  const scanJobDocSet = React.useMemo(
+    () => new Set(dmsRefs?.scanJobDocumentIds ?? []),
+    [dmsRefs?.scanJobDocumentIds],
+  );
+
+  // Pre-computed collections (strict source-relationship isolation, single primary destination)
   const personalDocs = React.useMemo(
     () =>
       localDocuments.filter((d) =>
-        isStrictlyPersonalDocument(d, personalWorkspaceIds),
+        isStrictlyPersonalDocument(d, personalWorkspaceIds, scanJobDocSet),
       ),
-    [localDocuments, personalWorkspaceIds],
+    [localDocuments, personalWorkspaceIds, scanJobDocSet],
   );
   const propertyDocs = React.useMemo(
-    () => localDocuments.filter(isPropertyDocument),
-    [localDocuments],
+    () =>
+      localDocuments.filter(
+        (d) => !isPaymentProofDocument(d, scanJobDocSet) && isPropertyDocument(d),
+      ),
+    [localDocuments, scanJobDocSet],
   );
   const audioDocs = React.useMemo(
     () => localDocuments.filter(isAudioVaultDocument),
     [localDocuments],
   );
   const proofDocs = React.useMemo(
-    () => localDocuments.filter(isPaymentProofDocument),
-    [localDocuments],
+    () =>
+      localDocuments.filter((d) => isPaymentProofDocument(d, scanJobDocSet)),
+    [localDocuments, scanJobDocSet],
   );
   const otherCollectionDocs = React.useMemo(
     () =>
       localDocuments.filter(
         (d) =>
-          !isStrictlyPersonalDocument(d, personalWorkspaceIds) &&
+          !isStrictlyPersonalDocument(d, personalWorkspaceIds, scanJobDocSet) &&
           !isPropertyDocument(d) &&
           !isAudioVaultDocument(d) &&
-          !isPaymentProofDocument(d) &&
-          (Boolean(d.customCategoryId) || d.category === "other"),
+          !isPaymentProofDocument(d, scanJobDocSet) &&
+          !d.collectionId &&
+          !d.projectId &&
+          !d.personId &&
+          !d.leadId,
       ),
-    [localDocuments, personalWorkspaceIds],
+    [localDocuments, personalWorkspaceIds, scanJobDocSet],
   );
+
+  function openNewProjectModal(preselectedWsId?: string) {
+    setNewProjWorkspaceId(
+      preselectedWsId ||
+        selectedCompanyId ||
+        companyWorkspaces[0]?.id ||
+        defaultPersonalId,
+    );
+    setNewProjName("");
+    setNewProjDescription("");
+    setNewProjStatus("active");
+    setNewProjLocation("");
+    setProjectErr(null);
+    setProjectModalOpen(true);
+  }
+
+  async function handleCreateProject(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newProjWorkspaceId || !newProjName.trim()) return;
+    setCreatingProject(true);
+    setProjectErr(null);
+    const res = await createProjectAction({
+      workspaceId: newProjWorkspaceId,
+      name: newProjName.trim(),
+      description: newProjDescription.trim() || undefined,
+      status: newProjStatus,
+      location: newProjLocation.trim() || undefined,
+    });
+    setCreatingProject(false);
+    if (res.status === "error" || !res.data) {
+      setProjectErr(res.message ?? "Unable to create project.");
+      return;
+    }
+    setOptimisticProjects((prev) => [
+      {
+        id: res.data!.id,
+        workspaceId: res.data!.workspaceId,
+        name: res.data!.name,
+        status: res.data!.status,
+        description: newProjDescription.trim() || null,
+        location: newProjLocation.trim() || null,
+      },
+      ...prev,
+    ]);
+    invalidateModulesForDomain("project");
+    setProjectModalOpen(false);
+    router.refresh();
+  }
+
+  function openNewCollectionModal() {
+    setNewColWorkspaceId(
+      selectedCompanyId ?? companyWorkspaces[0]?.id ?? defaultPersonalId,
+    );
+    setNewColName("");
+    setNewColDesc("");
+    setNewColIcon("folder");
+    setNewColColor("blue");
+    setCollectionErr(null);
+    setCollectionModalOpen(true);
+  }
+
+  async function handleCreateCollection(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newColWorkspaceId || !newColName.trim()) return;
+    setCreatingCollection(true);
+    setCollectionErr(null);
+    const res = await createDocumentCollectionAction({
+      workspaceId: newColWorkspaceId,
+      name: newColName.trim(),
+      description: newColDesc.trim() || undefined,
+      icon: newColIcon,
+      color: newColColor,
+    });
+    setCreatingCollection(false);
+    if (res.status === "error" || !res.data) {
+      setCollectionErr(res.message ?? "Unable to create collection.");
+      return;
+    }
+    const created = res.data;
+    setCollectionOverrides((prev) => ({
+      ...prev,
+      upserted: { ...prev.upserted, [created.id]: created },
+    }));
+    setCollectionModalOpen(false);
+    router.refresh();
+  }
+
+  async function handleRenameCollection(
+    col: import("@/types/workspace").DocumentCollectionRecord,
+  ) {
+    const nextName = window.prompt("Rename collection:", col.name);
+    if (!nextName || !nextName.trim() || nextName.trim() === col.name) return;
+    const res = await renameDocumentCollectionAction({
+      workspaceId: col.workspaceId,
+      collectionId: col.id,
+      name: nextName.trim(),
+      description: col.description ?? undefined,
+    });
+    if (res.status === "success" && res.data) {
+      const updated = res.data;
+      setCollectionOverrides((prev) => ({
+        ...prev,
+        upserted: { ...prev.upserted, [updated.id]: updated },
+      }));
+      router.refresh();
+    } else if (res.message) {
+      setUploadErr(res.message);
+    }
+  }
+
+  async function handleDeleteCollection(
+    col: import("@/types/workspace").DocumentCollectionRecord,
+  ) {
+    const res = await deleteDocumentCollectionAction({
+      workspaceId: col.workspaceId,
+      collectionId: col.id,
+    });
+    if (res.status === "success") {
+      setCollectionOverrides((prev) => ({
+        ...prev,
+        deletedIds: { ...prev.deletedIds, [col.id]: true },
+      }));
+      if (selectedCollectionId === col.id) {
+        openCollection("library");
+      }
+      router.refresh();
+    } else if (res.message) {
+      setUploadErr(res.message);
+    }
+  }
 
   function openUploadDialog(preset?: {
     kind?: UploadDestinationKind;
@@ -585,6 +808,7 @@ export function DocumentsManager({
     setSelectedCompanyId(companyId);
     setSelectedProjectId(null);
     setSelectedPropertyId(null);
+    setSelectedCollectionId(null);
     setSelectedFolderFilter("all");
     setSelectedPropertyGroup("all");
     setDocSearch("");
@@ -1004,8 +1228,7 @@ export function DocumentsManager({
     [localDocuments, selectedDocIds],
   );
 
-  const isCollectionView =
-    activeNavTab === "other" || activeNavTab === "all_files";
+  const isCollectionView = activeNavTab === "all_files";
 
   const collectionTitle =
     activeNavTab === "personal"
@@ -1065,10 +1288,10 @@ export function DocumentsManager({
             type="button"
             size="sm"
             variant="outline"
-            onClick={openCreateNoteModal}
+            onClick={openNewCollectionModal}
           >
             <Plus className="h-3.5 w-3.5" />
-            Create Note
+            + New Collection
           </Button>
           <Button
             type="button"
@@ -1143,7 +1366,7 @@ export function DocumentsManager({
               Companies ({companyWorkspaces.length})
             </TabsTrigger>
             <TabsTrigger value="projects">
-              Projects ({(dmsRefs?.projects ?? []).length})
+              Projects ({localProjects.length})
             </TabsTrigger>
             <TabsTrigger value="property">
               Property Documents ({propertyDocs.length})
@@ -1285,7 +1508,7 @@ export function DocumentsManager({
                       <FolderKanban className="h-5 w-5" />
                     </div>
                     <Badge variant="info">
-                      {(dmsRefs?.projects ?? []).length} projects
+                      {localProjects.length} projects
                     </Badge>
                   </div>
                   <div className="mt-3">
@@ -1416,15 +1639,76 @@ export function DocumentsManager({
                       Other Collections
                     </h3>
                     <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
-                      Custom categories and uncategorized general files.
+                      Unsorted and uncategorized general files.
                     </p>
                   </div>
                   <div className="mt-3 flex items-center justify-between border-t border-[var(--border)] pt-2.5 text-[11px] text-[var(--muted-foreground)]">
-                    <span>General files</span>
+                    <span>General &amp; Unsorted</span>
                     <span>{getLatestDateLabel(otherCollectionDocs)}</span>
                   </div>
                 </Card>
               </button>
+
+              {/* User-Created Custom Collections */}
+              {localCollections.map((col) => {
+                const colDocs = localDocuments.filter(
+                  (d) => d.collectionId === col.id,
+                );
+                const colFolders = (dmsRefs?.documentFolders ?? []).filter(
+                  (f) => f.collectionId === col.id,
+                );
+                return (
+                  <Card
+                    key={col.id}
+                    className="flex h-full flex-col justify-between border-[var(--border)] bg-[var(--surface)] p-4 transition-all hover:border-[var(--border-strong)] hover:shadow-sm"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveNavTab("collection");
+                        setSelectedCollectionId(col.id);
+                      }}
+                      className="group text-left cursor-pointer"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--net-bg)] text-[var(--net-accent)]">
+                          <Folder className="h-5 w-5" />
+                        </div>
+                        <Badge variant="neutral">{colDocs.length} files</Badge>
+                      </div>
+                      <div className="mt-3">
+                        <h3 className="text-sm font-semibold text-[var(--foreground)] group-hover:underline">
+                          {col.name}
+                        </h3>
+                        <p className="mt-0.5 line-clamp-2 text-xs text-[var(--muted-foreground)]">
+                          {col.description || "Custom workspace collection"}
+                        </p>
+                      </div>
+                    </button>
+                    <div className="mt-3 flex items-center justify-between border-t border-[var(--border)] pt-2.5 text-[11px] text-[var(--muted-foreground)]">
+                      <span>{colFolders.length} folders</span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => void handleRenameCollection(col)}
+                          title="Rename collection"
+                          className="rounded p-1 hover:bg-[var(--surface-subtle)] hover:text-[var(--foreground)] cursor-pointer"
+                        >
+                          <Edit3 className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteCollection(col)}
+                          title="Delete empty collection"
+                          className="rounded p-1 hover:bg-[var(--money-out-bg)] hover:text-[var(--money-out-text)] cursor-pointer"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    </div>
+                  </Card>
+                );
+              })}
             </div>
           </section>
 
@@ -1553,7 +1837,7 @@ export function DocumentsManager({
           selectedCompanyId &&
           activeCompany &&
           (() => {
-            const companyProjects = (dmsRefs?.projects ?? []).filter(
+            const companyProjects = localProjects.filter(
               (p) => p.workspaceId === selectedCompanyId,
             );
             const selectedProject = selectedProjectId
@@ -1630,17 +1914,17 @@ export function DocumentsManager({
                 virtualProjectsFolder={{
                   projects: companyProjects,
                   onOpenProject: (pid) => setSelectedProjectId(pid),
+                  onNewProject: () => openNewProjectModal(selectedCompanyId),
                 }}
               />
             );
           })()}
 
-        {/* 2c. TOP-LEVEL PROJECTS VAULT */}
+        {/* 2c. TOP-LEVEL PROJECTS VAULT (Canonical public.projects directory) */}
         {activeNavTab === "projects" &&
           (() => {
-            const allProjects = dmsRefs?.projects ?? [];
             const selectedProject = selectedProjectId
-              ? allProjects.find((p) => p.id === selectedProjectId) ?? null
+              ? localProjects.find((p) => p.id === selectedProjectId) ?? null
               : null;
 
             if (selectedProject) {
@@ -1677,29 +1961,139 @@ export function DocumentsManager({
               );
             }
 
+            const pq = projectSearch.trim().toLowerCase();
+            const filteredProjects = localProjects.filter((p) => {
+              if (
+                projectCompanyFilter !== "all" &&
+                p.workspaceId !== projectCompanyFilter
+              ) {
+                return false;
+              }
+              if (
+                projectStatusFilter !== "all" &&
+                p.status !== projectStatusFilter
+              ) {
+                return false;
+              }
+              if (pq && !p.name.toLowerCase().includes(pq)) {
+                return false;
+              }
+              return true;
+            });
+
             return (
               <div className="space-y-4">
-                <div className="flex items-center gap-2 text-xs text-[var(--muted-foreground)]">
-                  <button
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs text-[var(--muted-foreground)]">
+                    <button
+                      type="button"
+                      onClick={() => openCollection("library")}
+                      className="inline-flex items-center gap-1 hover:text-[var(--foreground)] cursor-pointer"
+                    >
+                      <Home className="h-3.5 w-3.5" />
+                      Library
+                    </button>
+                    <ChevronRight className="h-3.5 w-3.5" />
+                    <span className="font-semibold text-[var(--foreground)]">
+                      Projects ({filteredProjects.length})
+                    </span>
+                  </div>
+                  <Button
                     type="button"
-                    onClick={() => openCollection("library")}
-                    className="inline-flex items-center gap-1 hover:text-[var(--foreground)] cursor-pointer"
+                    size="sm"
+                    onClick={() => openNewProjectModal()}
                   >
-                    <Home className="h-3.5 w-3.5" />
-                    Library
-                  </button>
-                  <ChevronRight className="h-3.5 w-3.5" />
-                  <span className="font-semibold text-[var(--foreground)]">
-                    Projects
-                  </span>
+                    <Plus className="h-3.5 w-3.5" />
+                    + New Project
+                  </Button>
                 </div>
-                {allProjects.length === 0 ? (
-                  <Card className="p-8 text-center text-xs text-[var(--muted-foreground)]">
-                    No projects found across your workspaces.
-                  </Card>
+
+                {/* Projects Search, Company Filter, Status Filter & View Toggle */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-1 flex-wrap items-center gap-2">
+                    <div className="relative w-full sm:max-w-xs">
+                      <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+                      <Input
+                        value={projectSearch}
+                        onChange={(e) => setProjectSearch(e.target.value)}
+                        placeholder="Search projects..."
+                        className="h-8 pl-8 text-xs"
+                      />
+                    </div>
+                    <select
+                      value={projectCompanyFilter}
+                      onChange={(e) => setProjectCompanyFilter(e.target.value)}
+                      className={COMPACT_SELECT_CLASS}
+                      aria-label="Filter projects by company"
+                    >
+                      <option value="all">All Companies</option>
+                      {writableWorkspaces.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.kind === "personal" ? "Personal" : w.name}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={projectStatusFilter}
+                      onChange={(e) => setProjectStatusFilter(e.target.value)}
+                      className={COMPACT_SELECT_CLASS}
+                      aria-label="Filter projects by status"
+                    >
+                      <option value="all">All Statuses</option>
+                      {PROJECT_STATUSES.map((st) => (
+                        <option key={st} value={st}>
+                          {st.replaceAll("_", " ")}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setProjectViewMode("grid")}
+                      aria-label="Grid view"
+                      className={cn(
+                        "rounded-md p-1.5 cursor-pointer",
+                        projectViewMode === "grid"
+                          ? "bg-[var(--surface-subtle)] text-[var(--foreground)]"
+                          : "text-[var(--muted-foreground)]",
+                      )}
+                    >
+                      <LayoutGrid className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setProjectViewMode("list")}
+                      aria-label="List view"
+                      className={cn(
+                        "rounded-md p-1.5 cursor-pointer",
+                        projectViewMode === "list"
+                          ? "bg-[var(--surface-subtle)] text-[var(--foreground)]"
+                          : "text-[var(--muted-foreground)]",
+                      )}
+                    >
+                      <List className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {filteredProjects.length === 0 ? (
+                  <EmptyState
+                    icon={<FolderKanban className="h-5 w-5" />}
+                    title="No projects match"
+                    description="Create a project to organize Finance, Owners, Customers, Legal Documents, Land Records, and Site Photos."
+                    actionLabel="+ New Project"
+                    onAction={() => openNewProjectModal()}
+                  />
                 ) : (
-                  <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
-                    {allProjects.map((proj) => {
+                  <div
+                    className={cn(
+                      projectViewMode === "grid"
+                        ? "grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3"
+                        : "space-y-2",
+                    )}
+                  >
+                    {filteredProjects.map((proj) => {
                       const comp = workspaces.find(
                         (w) => w.id === proj.workspaceId,
                       );
@@ -1724,7 +2118,10 @@ export function DocumentsManager({
                                     {proj.name}
                                   </div>
                                   <div className="truncate text-[11px] text-[var(--muted-foreground)]">
-                                    {comp?.name ?? "Company"}
+                                    {comp?.name ?? "Company"} ·{" "}
+                                    <span className="capitalize">
+                                      {proj.status.replaceAll("_", " ")}
+                                    </span>
                                   </div>
                                 </div>
                               </div>
@@ -1889,147 +2286,174 @@ export function DocumentsManager({
             );
           })()}
 
-        {/* 2e. DEDICATED AUDIO FILES COLLECTION */}
+        {/* 2e. DEDICATED AUDIO FILES COLLECTION (with Nested Folders) */}
         {activeNavTab === "audio" && (
-          <div className="space-y-4">
-            <div className="flex items-center gap-2 text-xs text-[var(--muted-foreground)]">
-              <button
-                type="button"
-                onClick={() => openCollection("library")}
-                className="inline-flex items-center gap-1 hover:text-[var(--foreground)] cursor-pointer"
-              >
-                <Home className="h-3.5 w-3.5" />
-                Library
-              </button>
-              <ChevronRight className="h-3.5 w-3.5" />
-              <span className="font-semibold text-[var(--foreground)]">
-                Audio Files ({audioDocs.length})
-              </span>
-            </div>
-            {audioDocs.length === 0 ? (
-              <Card className="p-8 text-center text-xs text-[var(--muted-foreground)]">
-                No audio files or lead voice notes recorded yet.
-              </Card>
-            ) : (
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {audioDocs.map((doc) => (
-                  <Card
-                    key={doc.id}
-                    className="flex flex-col justify-between gap-2.5 border-[var(--border)] bg-[var(--surface)] p-4 text-xs"
-                  >
-                    <div className="flex items-start gap-2.5">
-                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#FBE4EF] text-[#6E2E4E]">
-                        <Mic className="h-4 w-4" />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="truncate font-semibold text-[var(--foreground)]">
-                          {doc.title || doc.fileName}
-                        </div>
-                        <div className="truncate text-[11px] text-[var(--muted-foreground)]">
-                          {doc.workspaceName} · {formatBytes(doc.fileSizeBytes)}
-                        </div>
-                      </div>
-                    </div>
-                    <div className="flex items-center justify-between border-t border-[var(--border)] pt-2">
-                      <a
-                        href={`/api/documents/${doc.id}/content`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 font-medium text-[var(--foreground)] hover:underline"
-                      >
-                        <Eye className="h-3.5 w-3.5" />
-                        Play / Open
-                      </a>
-                      {doc.leadId ? (
-                        <Link
-                          href={`/leads/${doc.leadId}`}
-                          className="font-medium text-[var(--primary)] hover:underline"
-                        >
-                          Open Lead →
-                        </Link>
-                      ) : (
-                        <span className="text-[var(--muted-foreground)]">
-                          Unlinked audio
-                        </span>
-                      )}
-                    </div>
-                  </Card>
-                ))}
-              </div>
+          <NestedFolderExplorer
+            workspaceId={selectedCompanyId ?? companyWorkspaces[0]?.id ?? defaultPersonalId}
+            scopeType="audio"
+            rootLabel="Audio Files"
+            breadcrumbPrefix={[
+              {
+                label: "Documents",
+                onClick: () => openCollection("library"),
+              },
+            ]}
+            onBackToParent={() => openCollection("library")}
+            folders={(dmsRefs?.documentFolders ?? []).filter(
+              (f) => f.scopeType === "audio",
             )}
-          </div>
+            documents={audioDocs}
+            r2Configured={r2Configured}
+          />
         )}
 
-        {/* 2f. DEDICATED PAYMENT PROOFS COLLECTION */}
-        {activeNavTab === "proofs" && (
-          <div className="space-y-4">
-            <div className="flex items-center gap-2 text-xs text-[var(--muted-foreground)]">
-              <button
-                type="button"
-                onClick={() => openCollection("library")}
-                className="inline-flex items-center gap-1 hover:text-[var(--foreground)] cursor-pointer"
-              >
-                <Home className="h-3.5 w-3.5" />
-                Library
-              </button>
-              <ChevronRight className="h-3.5 w-3.5" />
-              <span className="font-semibold text-[var(--foreground)]">
-                Payment Proofs ({proofDocs.length})
-              </span>
-            </div>
-            {proofDocs.length === 0 ? (
-              <Card className="p-8 text-center text-xs text-[var(--muted-foreground)]">
-                No payment proofs uploaded yet.
-              </Card>
-            ) : (
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {proofDocs.map((doc) => (
-                  <Card
-                    key={doc.id}
-                    className="flex flex-col justify-between gap-2.5 border-[var(--border)] bg-[var(--surface)] p-4 text-xs"
-                  >
-                    <div className="flex items-start gap-2.5">
-                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--money-in-bg)] text-[var(--money-in-accent)]">
-                        <ReceiptIndianRupee className="h-4 w-4" />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="truncate font-semibold text-[var(--foreground)]">
-                          {doc.title || doc.fileName}
-                        </div>
-                        <div className="truncate text-[11px] text-[var(--muted-foreground)]">
-                          {doc.transactionPurpose || doc.workspaceName}
-                        </div>
-                      </div>
-                    </div>
-                    <div className="flex items-center justify-between border-t border-[var(--border)] pt-2">
-                      <a
-                        href={`/api/documents/${doc.id}/content`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 font-medium text-[var(--foreground)] hover:underline"
-                      >
-                        <Eye className="h-3.5 w-3.5" />
-                        Open Proof
-                      </a>
-                      {doc.transactionId ? (
-                        <Link
-                          href={`/money/${doc.transactionId}`}
-                          className="font-medium text-[var(--primary)] hover:underline"
-                        >
-                          Open Transaction →
-                        </Link>
-                      ) : (
-                        <span className="text-[var(--muted-foreground)]">
-                          No linked tx
-                        </span>
-                      )}
-                    </div>
-                  </Card>
-                ))}
-              </div>
+        {/* 2f. DEDICATED PAYMENT PROOFS COLLECTION (with Nested Folders & Filters) */}
+        {activeNavTab === "proofs" &&
+          (() => {
+            const targetWs =
+              proofCompanyFilter !== "all"
+                ? proofCompanyFilter
+                : selectedCompanyId ?? companyWorkspaces[0]?.id ?? defaultPersonalId;
+            const filteredProofDocs = proofDocs.filter((d) => {
+              if (
+                proofCompanyFilter !== "all" &&
+                d.workspaceId !== proofCompanyFilter
+              ) {
+                return false;
+              }
+              if (!matchesDateFilter(d.createdAt, proofDateFilter)) {
+                return false;
+              }
+              if (proofStatusFilter === "linked" && !d.transactionId) {
+                return false;
+              }
+              if (proofStatusFilter === "unlinked" && d.transactionId) {
+                return false;
+              }
+              return true;
+            });
+
+            return (
+              <NestedFolderExplorer
+                workspaceId={targetWs}
+                scopeType="payment_proof"
+                rootLabel="Payment Proofs"
+                breadcrumbPrefix={[
+                  {
+                    label: "Documents",
+                    onClick: () => openCollection("library"),
+                  },
+                ]}
+                onBackToParent={() => openCollection("library")}
+                folders={(dmsRefs?.documentFolders ?? []).filter(
+                  (f) => f.scopeType === "payment_proof",
+                )}
+                documents={filteredProofDocs}
+                r2Configured={r2Configured}
+                extraToolbarFilters={
+                  <>
+                    <select
+                      value={proofCompanyFilter}
+                      onChange={(e) => setProofCompanyFilter(e.target.value)}
+                      className={COMPACT_SELECT_CLASS}
+                      aria-label="Filter payment proofs by workspace"
+                    >
+                      <option value="all">All Workspaces</option>
+                      {writableWorkspaces.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.kind === "personal" ? "Personal" : w.name}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={proofDateFilter}
+                      onChange={(e) => setProofDateFilter(e.target.value)}
+                      className={COMPACT_SELECT_CLASS}
+                      aria-label="Filter payment proofs by date"
+                    >
+                      <option value="all">Any Date</option>
+                      <option value="today">Today</option>
+                      <option value="7d">Last 7 Days</option>
+                      <option value="30d">Last 30 Days</option>
+                      <option value="year">This Year</option>
+                    </select>
+                    <select
+                      value={proofStatusFilter}
+                      onChange={(e) =>
+                        setProofStatusFilter(
+                          e.target.value as "all" | "linked" | "unlinked",
+                        )
+                      }
+                      className={COMPACT_SELECT_CLASS}
+                      aria-label="Filter payment proofs by link status"
+                    >
+                      <option value="all">All Proofs</option>
+                      <option value="linked">Linked Transactions</option>
+                      <option value="unlinked">Other Payment Screenshots</option>
+                    </select>
+                  </>
+                }
+              />
+            );
+          })()}
+
+        {/* 2g. OTHER COLLECTIONS / UNSORTED (with Nested Folders) */}
+        {activeNavTab === "other" && (
+          <NestedFolderExplorer
+            workspaceId={defaultPersonalId}
+            scopeType="other"
+            rootLabel="Other Collections"
+            breadcrumbPrefix={[
+              {
+                label: "Documents",
+                onClick: () => openCollection("library"),
+              },
+            ]}
+            onBackToParent={() => openCollection("library")}
+            folders={(dmsRefs?.documentFolders ?? []).filter(
+              (f) => f.scopeType === "other",
             )}
-          </div>
+            documents={otherCollectionDocs}
+            r2Configured={r2Configured}
+          />
         )}
+
+        {/* 2h. USER-CREATED CUSTOM COLLECTION (with Nested Folders) */}
+        {activeNavTab === "collection" &&
+          selectedCollectionId &&
+          (() => {
+            const activeCol = localCollections.find(
+              (c) => c.id === selectedCollectionId,
+            );
+            if (!activeCol) return null;
+            return (
+              <NestedFolderExplorer
+                workspaceId={activeCol.workspaceId}
+                scopeType="collection"
+                collectionId={activeCol.id}
+                rootLabel={activeCol.name}
+                breadcrumbPrefix={[
+                  {
+                    label: "Documents",
+                    onClick: () => openCollection("library"),
+                  },
+                ]}
+                onBackToParent={() => openCollection("library")}
+                folders={(dmsRefs?.documentFolders ?? []).filter(
+                  (f) =>
+                    f.workspaceId === activeCol.workspaceId &&
+                    f.scopeType === "collection" &&
+                    f.collectionId === activeCol.id,
+                )}
+                documents={localDocuments.filter(
+                  (d) =>
+                    d.workspaceId === activeCol.workspaceId &&
+                    d.collectionId === activeCol.id,
+                )}
+                r2Configured={r2Configured}
+              />
+            );
+          })()}
 
         {/* 2. COMPANIES DIRECTORY (When Companies tab clicked without a selected company) */}
         {activeNavTab === "companies" && !selectedCompanyId && (
@@ -3074,6 +3498,202 @@ export function DocumentsManager({
               <Button type="submit" size="sm" disabled={noteSaving}>
                 {noteSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 {editingNote ? "Save Changes" : "Save Note"}
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Create Collection Modal */}
+      <Dialog open={collectionModalOpen} onOpenChange={setCollectionModalOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>New Collection</DialogTitle>
+            <DialogDescription>
+              Create a custom workspace collection with its own nested folders.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleCreateCollection} className="space-y-3 text-xs">
+            <div className="space-y-1.5">
+              <label className="font-medium">Workspace / Company *</label>
+              <select
+                value={newColWorkspaceId}
+                onChange={(e) => setNewColWorkspaceId(e.target.value)}
+                className={SELECT_CONTROL_CLASS}
+                required
+              >
+                {writableWorkspaces.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.kind === "personal" ? "Personal" : w.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="space-y-1.5">
+              <label className="font-medium">Collection Name *</label>
+              <Input
+                value={newColName}
+                onChange={(e) => setNewColName(e.target.value)}
+                placeholder="e.g. Compliance, Vendor Contracts, Licenses"
+                required
+                autoFocus
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label className="font-medium">Description (optional)</label>
+              <Input
+                value={newColDesc}
+                onChange={(e) => setNewColDesc(e.target.value)}
+                placeholder="Brief purpose of this collection"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <label className="font-medium">Icon (optional)</label>
+                <select
+                  value={newColIcon}
+                  onChange={(e) => setNewColIcon(e.target.value)}
+                  className={SELECT_CONTROL_CLASS}
+                >
+                  <option value="folder">Folder</option>
+                  <option value="briefcase">Briefcase</option>
+                  <option value="shield">Shield</option>
+                  <option value="file-text">Document</option>
+                  <option value="landmark">Landmark</option>
+                </select>
+              </div>
+              <div className="space-y-1.5">
+                <label className="font-medium">Color (optional)</label>
+                <select
+                  value={newColColor}
+                  onChange={(e) => setNewColColor(e.target.value)}
+                  className={SELECT_CONTROL_CLASS}
+                >
+                  <option value="blue">Blue</option>
+                  <option value="emerald">Emerald</option>
+                  <option value="amber">Amber</option>
+                  <option value="violet">Violet</option>
+                  <option value="rose">Rose</option>
+                </select>
+              </div>
+            </div>
+            {collectionErr && (
+              <p className="rounded-lg bg-[var(--money-out-bg)] px-3 py-2 text-[var(--money-out-text)]">
+                {collectionErr}
+              </p>
+            )}
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setCollectionModalOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" size="sm" disabled={creatingCollection}>
+                {creatingCollection && (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                )}
+                Create Collection
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Create Canonical Project Modal */}
+      <Dialog open={projectModalOpen} onOpenChange={setProjectModalOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>New Project</DialogTitle>
+            <DialogDescription>
+              Create a project in the selected company with its own folder
+              hierarchy.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleCreateProject} className="space-y-3 text-xs">
+            <div className="space-y-1.5">
+              <label className="font-medium">Associated Company *</label>
+              <select
+                value={newProjWorkspaceId}
+                onChange={(e) => setNewProjWorkspaceId(e.target.value)}
+                className={SELECT_CONTROL_CLASS}
+                required
+              >
+                {writableWorkspaces.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.kind === "personal" ? "Personal" : w.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="space-y-1.5">
+              <label className="font-medium">Project Name *</label>
+              <Input
+                value={newProjName}
+                onChange={(e) => setNewProjName(e.target.value)}
+                placeholder="e.g. Nokhrai Land Development"
+                required
+                autoFocus
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <label className="font-medium">Status</label>
+                <select
+                  value={newProjStatus}
+                  onChange={(e) =>
+                    setNewProjStatus(
+                      e.target.value as (typeof PROJECT_STATUSES)[number],
+                    )
+                  }
+                  className={SELECT_CONTROL_CLASS}
+                >
+                  {PROJECT_STATUSES.map((st) => (
+                    <option key={st} value={st}>
+                      {st.replaceAll("_", " ")}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-1.5">
+                <label className="font-medium">Location (optional)</label>
+                <Input
+                  value={newProjLocation}
+                  onChange={(e) => setNewProjLocation(e.target.value)}
+                  placeholder="City / area"
+                />
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <label className="font-medium">Description (optional)</label>
+              <Textarea
+                rows={2}
+                value={newProjDescription}
+                onChange={(e) => setNewProjDescription(e.target.value)}
+                placeholder="Scope or notes for this project"
+              />
+            </div>
+            {projectErr && (
+              <p className="rounded-lg bg-[var(--money-out-bg)] px-3 py-2 text-[var(--money-out-text)]">
+                {projectErr}
+              </p>
+            )}
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setProjectModalOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" size="sm" disabled={creatingProject}>
+                {creatingProject && (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                )}
+                Create Project
               </Button>
             </div>
           </form>

@@ -8,6 +8,7 @@ import {
 import { computePropertyLandFinanceSummary } from "../properties/land-finance.ts";
 import {
   canDeleteFolder,
+  classifyPrimaryVault,
   getFolderBreadcrumbs,
   isAudioVaultDocument,
   isPaymentProofDocument,
@@ -343,5 +344,83 @@ describe("Nested Folder Hierarchy, Cycle Prevention & Vault Isolation", () => {
     assert.equal(isStrictlyPersonalDocument(proof, personalWs), false);
     assert.equal(isPaymentProofDocument(proof), true);
     assert.equal(isStrictlyPersonalDocument(personalIdCard, personalWs), true);
+  });
+
+  it("excludes queued AI scan payment screenshots and uncertain files from My Personal", () => {
+    const personalWs = new Set(["ws-personal"]);
+    const scanJobDocs = new Set(["doc-scan-queued"]);
+
+    const queuedPaymentScan = makeDoc({
+      id: "doc-scan-queued",
+      workspaceId: "ws-personal",
+      category: "payment_proofs",
+      transactionId: null,
+      title: "Payment Screenshot (Queued AI Scan)",
+      docSection: null,
+      isPersonalVault: false,
+    });
+    const unverifiedOther = makeDoc({
+      id: "doc-biomolecules",
+      workspaceId: "ws-personal",
+      category: "other",
+      transactionId: null,
+      title: "Biomolecules PDF",
+      docSection: null,
+      isPersonalVault: false,
+    });
+    const customCollectionDoc = makeDoc({
+      id: "doc-col-1",
+      workspaceId: "ws-personal",
+      category: "contracts",
+      collectionId: "col-compliance",
+      docSection: null,
+      isPersonalVault: false,
+    });
+
+    assert.equal(
+      isStrictlyPersonalDocument(queuedPaymentScan, personalWs, scanJobDocs),
+      false,
+    );
+    assert.equal(
+      classifyPrimaryVault(queuedPaymentScan, scanJobDocs),
+      "payment_proof",
+    );
+
+    assert.equal(
+      isStrictlyPersonalDocument(unverifiedOther, personalWs, scanJobDocs),
+      false,
+    );
+    assert.equal(classifyPrimaryVault(unverifiedOther, scanJobDocs), "other");
+
+    assert.equal(
+      isStrictlyPersonalDocument(customCollectionDoc, personalWs, scanJobDocs),
+      false,
+    );
+    assert.equal(
+      classifyPrimaryVault(customCollectionDoc, scanJobDocs),
+      "collection",
+    );
+  });
+
+  it("prevents cross-collection folder and document moves", () => {
+    const colAFolder = makeFolder({
+      id: "f-col-a",
+      scopeType: "collection",
+      projectId: null,
+      collectionId: "col-a",
+    });
+    const colBFolder = makeFolder({
+      id: "f-col-b",
+      scopeType: "collection",
+      projectId: null,
+      collectionId: "col-b",
+    });
+    assert.equal(
+      validateFolderMove([colAFolder, colBFolder], "f-col-a", "f-col-b").ok,
+      false,
+    );
+    const docInA = makeDoc({ collectionId: "col-a" });
+    assert.equal(validateDocumentMoveToFolder(docInA, colBFolder).ok, false);
+    assert.equal(validateDocumentMoveToFolder(docInA, colAFolder).ok, true);
   });
 });
