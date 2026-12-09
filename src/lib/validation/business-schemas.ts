@@ -325,6 +325,7 @@ export const documentUploadRequestSchema = z.object({
   propertyId: z.string().uuid().nullable().optional(),
   leadId: z.string().uuid().nullable().optional(),
   projectFolderId: z.string().uuid().nullable().optional(),
+  folderId: z.string().uuid().nullable().optional(),
   docSection: z.enum(DOCUMENT_SECTIONS).nullable().optional(),
   isPersonalVault: z.boolean().optional(),
 });
@@ -370,6 +371,33 @@ export const projectFolderCreateSchema = z.object({
   workspaceId: z.string().uuid("Invalid workspace ID."),
   projectId: z.string().uuid("Invalid project ID."),
   name: z.string().trim().min(1, "Folder name is required.").max(100),
+});
+
+export const documentFolderCreateSchema = z.object({
+  workspaceId: z.string().uuid("Invalid workspace ID."),
+  parentFolderId: z.string().uuid().nullable().optional(),
+  scopeType: z.enum(["personal", "company", "project", "property"]),
+  projectId: z.string().uuid().nullable().optional(),
+  propertyId: z.string().uuid().nullable().optional(),
+  name: z.string().trim().min(1, "Folder name is required.").max(120),
+});
+
+export const documentFolderRenameSchema = z.object({
+  workspaceId: z.string().uuid("Invalid workspace ID."),
+  folderId: z.string().uuid("Invalid folder ID."),
+  name: z.string().trim().min(1, "Folder name is required.").max(120),
+});
+
+export const documentFolderMoveSchema = z.object({
+  workspaceId: z.string().uuid("Invalid workspace ID."),
+  folderId: z.string().uuid("Invalid folder ID."),
+  targetParentId: z.string().uuid().nullable(),
+});
+
+export const documentMoveToFolderSchema = z.object({
+  workspaceId: z.string().uuid("Invalid workspace ID."),
+  documentId: z.string().uuid("Invalid document ID."),
+  targetFolderId: z.string().uuid().nullable(),
 });
 
 export const documentAssociationCreateSchema = z.object({

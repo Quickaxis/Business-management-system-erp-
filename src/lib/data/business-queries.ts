@@ -45,6 +45,8 @@ import type {
   ComparisonMode,
   DateRangePreset,
   DocumentAssociationRecord,
+  DocumentFolderRecord,
+  DocumentFolderScopeType,
   DocumentMetadataRecord,
   DocumentSection,
   LeadActivityRecord,
@@ -2247,6 +2249,7 @@ export async function getDocumentsAndNotes(
           projectFolderId:
             (d as { project_folder_id?: string | null }).project_folder_id ??
             null,
+          folderId: (d as { folder_id?: string | null }).folder_id ?? null,
           docSection:
             ((d as { doc_section?: string | null }).doc_section as
               | DocumentSection
@@ -6725,6 +6728,7 @@ export async function getPropertyDetail(
     transactions: TransactionRecord[];
     budgets: PropertyBudgetRecord[];
     documents: DocumentMetadataRecord[];
+    documentFolders: DocumentFolderRecord[];
     auditLogs: AuditLogItem[];
     financeSummary: PropertyLandFinanceSummary;
   }>
@@ -6738,6 +6742,7 @@ export async function getPropertyDetail(
     transactions: [],
     budgets: [],
     documents: [],
+    documentFolders: [],
     auditLogs: [],
     financeSummary: emptySummary,
   };
@@ -6769,7 +6774,7 @@ export async function getPropertyDetail(
   const ws = wsMap.get(wsId);
   const proj = propRow.projects as { name?: string } | null;
 
-  const [txRes, budgetRes, docRes, assocRes, auditRes] = await Promise.all([
+  const [txRes, budgetRes, docRes, assocRes, auditRes, propFoldersRes] = await Promise.all([
     supabase
       .from("transactions")
       .select("*, people(full_name), projects(name)")
@@ -6801,6 +6806,13 @@ export async function getPropertyDetail(
       .eq("workspace_id", wsId)
       .order("created_at", { ascending: false })
       .limit(40),
+    supabase
+      .from("document_folders")
+      .select("*")
+      .eq("workspace_id", wsId)
+      .eq("scope_type", "property")
+      .eq("property_id", propertyId)
+      .order("name", { ascending: true }),
   ]);
 
   const linkedAssocDocIds = Array.from(
@@ -6865,6 +6877,7 @@ export async function getPropertyDetail(
       ),
       lastAccessedAt:
         (d as { last_accessed_at?: string | null }).last_accessed_at ?? null,
+      folderId: (d as { folder_id?: string | null }).folder_id ?? null,
       createdAt: d.created_at,
     };
   });
@@ -6981,6 +6994,18 @@ export async function getPropertyDetail(
       transactions,
       budgets,
       documents,
+      documentFolders: (propFoldersRes.data ?? []).map((f) => ({
+        id: String(f.id),
+        workspaceId: String(f.workspace_id),
+        parentFolderId: f.parent_folder_id ? String(f.parent_folder_id) : null,
+        scopeType: String(f.scope_type) as DocumentFolderScopeType,
+        projectId: f.project_id ? String(f.project_id) : null,
+        propertyId: f.property_id ? String(f.property_id) : null,
+        name: String(f.name),
+        createdBy: f.created_by ? String(f.created_by) : null,
+        createdAt: String(f.created_at),
+        updatedAt: String(f.updated_at),
+      })),
       auditLogs,
       financeSummary,
     },
@@ -6994,6 +7019,7 @@ export async function getDmsReferenceData(
   properties: PropertyRecord[];
   projects: { id: string; workspaceId: string; name: string; status: string; description: string | null }[];
   projectFolders: ProjectFolderRecord[];
+  documentFolders: DocumentFolderRecord[];
   people: { id: string; workspaceId: string; fullName: string }[];
   leads: { id: string; workspaceId: string; leadName: string }[];
   transactions: { id: string; workspaceId: string; purpose: string; amount: number }[];
@@ -7003,6 +7029,7 @@ export async function getDmsReferenceData(
       properties: [],
       projects: [],
       projectFolders: [],
+      documentFolders: [],
       people: [],
       leads: [],
       transactions: [],
@@ -7010,7 +7037,7 @@ export async function getDmsReferenceData(
   }
 
   const supabase = await createSupabaseServerClient();
-  const [propRes, entityOptions, projDetailRes, foldersRes] = await Promise.all([
+  const [propRes, entityOptions, projDetailRes, foldersRes, docFoldersRes] = await Promise.all([
     getPropertiesList(scopedWorkspaceIds, workspaces),
     getWorkspaceEntityOptions(scopedWorkspaceIds, { includeTransactions: true }),
     supabase
@@ -7022,6 +7049,11 @@ export async function getDmsReferenceData(
       .limit(150),
     supabase
       .from("project_folders")
+      .select("*")
+      .in("workspace_id", scopedWorkspaceIds)
+      .order("name", { ascending: true }),
+    supabase
+      .from("document_folders")
       .select("*")
       .in("workspace_id", scopedWorkspaceIds)
       .order("name", { ascending: true }),
@@ -7042,6 +7074,18 @@ export async function getDmsReferenceData(
       projectId: f.project_id,
       name: f.name,
       createdAt: f.created_at,
+    })),
+    documentFolders: (docFoldersRes.data ?? []).map((f) => ({
+      id: String(f.id),
+      workspaceId: String(f.workspace_id),
+      parentFolderId: f.parent_folder_id ? String(f.parent_folder_id) : null,
+      scopeType: String(f.scope_type) as DocumentFolderScopeType,
+      projectId: f.project_id ? String(f.project_id) : null,
+      propertyId: f.property_id ? String(f.property_id) : null,
+      name: String(f.name),
+      createdBy: f.created_by ? String(f.created_by) : null,
+      createdAt: String(f.created_at),
+      updatedAt: String(f.updated_at),
     })),
     people: entityOptions.people,
     leads: entityOptions.leads,

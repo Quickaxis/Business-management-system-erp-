@@ -9,15 +9,14 @@ import {
   ArrowUpRight,
   Building2,
   Calendar,
-  FileText,
   FolderKanban,
   History,
   Loader2,
   MapPin,
   Plus,
   Ruler,
-  UploadCloud,
 } from "lucide-react";
+import { NestedFolderExplorer } from "@/components/documents/nested-folder-explorer";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -48,6 +47,7 @@ import {
 import type {
   AuditLogItem,
   DocumentCategory,
+  DocumentFolderRecord,
   DocumentMetadataRecord,
   PaymentMethod,
   PaymentStatus,
@@ -60,6 +60,7 @@ export function PropertyDetailView({
   property,
   transactions,
   documents,
+  documentFolders = [],
   auditLogs,
   financeSummary,
 }: {
@@ -67,6 +68,7 @@ export function PropertyDetailView({
   transactions: TransactionRecord[];
   budgets: PropertyBudgetRecord[];
   documents: DocumentMetadataRecord[];
+  documentFolders?: DocumentFolderRecord[];
   auditLogs: AuditLogItem[];
   financeSummary: PropertyLandFinanceSummary;
 }) {
@@ -538,61 +540,15 @@ export function PropertyDetailView({
         </TabsContent>
 
         <TabsContent value="documents" className="space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-xs text-[var(--muted-foreground)]">
-              Documents here share the exact underlying records shown in Documents → Properties.
-            </p>
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => {
-                setDocTitle("");
-                setDocFile(null);
-                setDocErr(null);
-                setDocOpen(true);
-              }}
-            >
-              <UploadCloud className="h-3.5 w-3.5" />
-              Upload Property Document
-            </Button>
-          </div>
-          {documents.length === 0 ? (
-            <Card className="p-6 text-center text-xs text-[var(--muted-foreground)]">
-              No documents linked to {property.name} yet.
-            </Card>
-          ) : (
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {documents.map((doc) => (
-                <Card key={doc.id} className="p-4 text-xs">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <FileText className="h-4 w-4 shrink-0 text-[var(--primary)]" />
-                      <div className="min-w-0">
-                        <div className="truncate font-semibold">{doc.title}</div>
-                        <div className="truncate text-[11px] text-[var(--muted-foreground)]">
-                          {doc.fileName}
-                        </div>
-                      </div>
-                    </div>
-                    <Badge variant="outline" className="shrink-0">
-                      {doc.category.replace(/_/g, " ")}
-                    </Badge>
-                  </div>
-                  <div className="mt-3 flex items-center justify-between text-[11px] text-[var(--muted-foreground)]">
-                    <span>{formatDate(doc.createdAt)}</span>
-                    <a
-                      href={`/api/documents/${doc.id}/content`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="font-medium text-[var(--primary)] hover:underline"
-                    >
-                      Open
-                    </a>
-                  </div>
-                </Card>
-              ))}
-            </div>
-          )}
+          <NestedFolderExplorer
+            workspaceId={property.workspaceId}
+            scopeType="property"
+            propertyId={property.id}
+            rootLabel={property.name}
+            folders={documentFolders}
+            documents={documents}
+            r2Configured={true}
+          />
         </TabsContent>
 
         <TabsContent value="activity" className="space-y-3">

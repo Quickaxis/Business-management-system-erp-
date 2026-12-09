@@ -42,13 +42,27 @@ import {
   toPaise,
 } from "@/lib/finance/financial-rules";
 import {
+  canDeleteFolder,
+  STARTER_FOLDERS_BY_SCOPE,
+  validateDocumentMoveToFolder,
+  validateFolderMove,
+} from "@/lib/documents/folders";
+import type {
+  DocumentFolderRecord,
+  DocumentFolderScopeType,
+} from "@/types/workspace";
+import {
   DOCUMENT_CATEGORIES,
   documentCategoryArchiveSchema,
   documentCategoryCreateSchema,
   documentCategoryDeleteSchema,
   documentCategoryUpdateSchema,
+  documentFolderCreateSchema,
+  documentFolderMoveSchema,
+  documentFolderRenameSchema,
   documentMetadataCreateSchema,
   documentMetadataUpdateSchema,
+  documentMoveToFolderSchema,
   formatZodError,
   leadActivitySchema,
   leadCreateSchema,
@@ -6090,6 +6104,411 @@ export async function touchDocumentAccessedAction(
       .is("deleted_at", null);
   } catch {
     // Non-blocking audit/timestamp touch
+  }
+}
+
+function mapDocumentFolderRow(row: Record<string, unknown>): DocumentFolderRecord {
+  return {
+    id: String(row.id),
+    workspaceId: String(row.workspace_id),
+    parentFolderId: row.parent_folder_id ? String(row.parent_folder_id) : null,
+    scopeType: String(row.scope_type) as DocumentFolderScopeType,
+    projectId: row.project_id ? String(row.project_id) : null,
+    propertyId: row.property_id ? String(row.property_id) : null,
+    name: String(row.name),
+    createdBy: row.created_by ? String(row.created_by) : null,
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+export async function createDocumentFolderAction(
+  input: unknown,
+): Promise<ActionResult<DocumentFolderRecord>> {
+  const parsed = documentFolderCreateSchema.safeParse(input);
+  if (!parsed.success) {
+    return { status: "error", message: formatZodError(parsed.error) };
+  }
+
+  try {
+    const { supabase, user } = await requireAuthedUserAndWorkspace(
+      parsed.data.workspaceId,
+    );
+
+    if (parsed.data.projectId) {
+      const check = await assertProjectBelongsToWorkspace(
+        supabase,
+        parsed.data.workspaceId,
+        parsed.data.projectId,
+      );
+      if (!check.ok) return { status: "error", message: check.message };
+    }
+    if (parsed.data.propertyId) {
+      const check = await assertPropertyBelongsToWorkspace(
+        supabase,
+        parsed.data.workspaceId,
+        parsed.data.propertyId,
+      );
+      if (!check.ok) return { status: "error", message: check.message };
+    }
+
+    if (parsed.data.parentFolderId) {
+      const { data: parentRow } = await supabase
+        .from("document_folders")
+        .select("*")
+        .eq("id", parsed.data.parentFolderId)
+        .eq("workspace_id", parsed.data.workspaceId)
+        .maybeSingle();
+      if (!parentRow) {
+        return {
+          status: "error",
+          message: "Parent folder not found in this workspace.",
+        };
+      }
+      if (
+        parentRow.scope_type !== parsed.data.scopeType ||
+        (parentRow.project_id ?? null) !== (parsed.data.projectId ?? null) ||
+        (parentRow.property_id ?? null) !== (parsed.data.propertyId ?? null)
+      ) {
+        return {
+          status: "error",
+          message: "Subfolder must stay in the same project, property, or vault.",
+        };
+      }
+    }
+
+    const { data, error } = await supabase
+      .from("document_folders")
+      .insert({
+        workspace_id: parsed.data.workspaceId,
+        parent_folder_id: parsed.data.parentFolderId ?? null,
+        scope_type: parsed.data.scopeType,
+        project_id: parsed.data.projectId ?? null,
+        property_id: parsed.data.propertyId ?? null,
+        name: parsed.data.name.trim(),
+        created_by: user.id,
+      })
+      .select("*")
+      .single();
+
+    if (error || !data) {
+      return {
+        status: "error",
+        message: formatDbError(error ?? new Error("Unable to create folder.")),
+      };
+    }
+
+    revalidatePath("/documents");
+    if (parsed.data.propertyId) {
+      revalidatePath(`/properties/${parsed.data.propertyId}`);
+    }
+    return {
+      status: "success",
+      message: "Folder created.",
+      data: mapDocumentFolderRow(data as Record<string, unknown>),
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message: err instanceof Error ? err.message : "Unable to create folder.",
+    };
+  }
+}
+
+export async function seedStarterFoldersAction(input: {
+  workspaceId: string;
+  scopeType: DocumentFolderScopeType;
+  projectId?: string | null;
+  propertyId?: string | null;
+  parentFolderId?: string | null;
+}): Promise<ActionResult<DocumentFolderRecord[]>> {
+  try {
+    const { supabase, user } = await requireAuthedUserAndWorkspace(
+      input.workspaceId,
+    );
+    const names = STARTER_FOLDERS_BY_SCOPE[input.scopeType] ?? [];
+    const created: DocumentFolderRecord[] = [];
+    for (const name of names) {
+      const { data, error } = await supabase
+        .from("document_folders")
+        .insert({
+          workspace_id: input.workspaceId,
+          parent_folder_id: input.parentFolderId ?? null,
+          scope_type: input.scopeType,
+          project_id: input.projectId ?? null,
+          property_id: input.propertyId ?? null,
+          name,
+          created_by: user.id,
+        })
+        .select("*")
+        .maybeSingle();
+      if (!error && data) {
+        created.push(mapDocumentFolderRow(data as Record<string, unknown>));
+      }
+    }
+    revalidatePath("/documents");
+    if (input.propertyId) {
+      revalidatePath(`/properties/${input.propertyId}`);
+    }
+    return {
+      status: "success",
+      message: "Starter folders added.",
+      data: created,
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message:
+        err instanceof Error ? err.message : "Unable to create starter folders.",
+    };
+  }
+}
+
+export async function renameDocumentFolderAction(
+  input: unknown,
+): Promise<ActionResult<DocumentFolderRecord>> {
+  const parsed = documentFolderRenameSchema.safeParse(input);
+  if (!parsed.success) {
+    return { status: "error", message: formatZodError(parsed.error) };
+  }
+
+  try {
+    const { supabase } = await requireAuthedUserAndWorkspace(
+      parsed.data.workspaceId,
+    );
+    const { data, error } = await supabase
+      .from("document_folders")
+      .update({ name: parsed.data.name.trim() })
+      .eq("id", parsed.data.folderId)
+      .eq("workspace_id", parsed.data.workspaceId)
+      .select("*")
+      .single();
+
+    if (error || !data) {
+      return {
+        status: "error",
+        message: formatDbError(error ?? new Error("Folder not found.")),
+      };
+    }
+
+    revalidatePath("/documents");
+    if (data.property_id) {
+      revalidatePath(`/properties/${data.property_id}`);
+    }
+    return {
+      status: "success",
+      message: "Folder renamed.",
+      data: mapDocumentFolderRow(data as Record<string, unknown>),
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message: err instanceof Error ? err.message : "Unable to rename folder.",
+    };
+  }
+}
+
+export async function moveDocumentFolderAction(
+  input: unknown,
+): Promise<ActionResult<DocumentFolderRecord>> {
+  const parsed = documentFolderMoveSchema.safeParse(input);
+  if (!parsed.success) {
+    return { status: "error", message: formatZodError(parsed.error) };
+  }
+
+  try {
+    const { supabase } = await requireAuthedUserAndWorkspace(
+      parsed.data.workspaceId,
+    );
+    const { data: allRows, error: listErr } = await supabase
+      .from("document_folders")
+      .select("*")
+      .eq("workspace_id", parsed.data.workspaceId);
+
+    if (listErr) {
+      return { status: "error", message: formatDbError(listErr) };
+    }
+
+    const mapped = (allRows ?? []).map((r) =>
+      mapDocumentFolderRow(r as Record<string, unknown>),
+    );
+    const check = validateFolderMove(
+      mapped,
+      parsed.data.folderId,
+      parsed.data.targetParentId,
+    );
+    if (!check.ok) {
+      return { status: "error", message: check.reason };
+    }
+
+    const { data, error } = await supabase
+      .from("document_folders")
+      .update({ parent_folder_id: parsed.data.targetParentId })
+      .eq("id", parsed.data.folderId)
+      .eq("workspace_id", parsed.data.workspaceId)
+      .select("*")
+      .single();
+
+    if (error || !data) {
+      return {
+        status: "error",
+        message: formatDbError(error ?? new Error("Unable to move folder.")),
+      };
+    }
+
+    revalidatePath("/documents");
+    if (data.property_id) {
+      revalidatePath(`/properties/${data.property_id}`);
+    }
+    return {
+      status: "success",
+      message: "Folder moved.",
+      data: mapDocumentFolderRow(data as Record<string, unknown>),
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message: err instanceof Error ? err.message : "Unable to move folder.",
+    };
+  }
+}
+
+export async function deleteDocumentFolderAction(input: {
+  workspaceId: string;
+  folderId: string;
+}): Promise<ActionResult> {
+  try {
+    const { supabase } = await requireAuthedUserAndWorkspace(input.workspaceId);
+    const [{ data: childFolders }, { data: childDocs }] = await Promise.all([
+      supabase
+        .from("document_folders")
+        .select("id, parent_folder_id")
+        .eq("workspace_id", input.workspaceId)
+        .eq("parent_folder_id", input.folderId)
+        .limit(1),
+      supabase
+        .from("document_metadata")
+        .select("id, folder_id")
+        .eq("workspace_id", input.workspaceId)
+        .eq("folder_id", input.folderId)
+        .is("deleted_at", null)
+        .limit(1),
+    ]);
+
+    const check = canDeleteFolder(
+      (childFolders ?? []).map((f) => ({
+        id: String(f.id),
+        parentFolderId: f.parent_folder_id ? String(f.parent_folder_id) : null,
+      })),
+      (childDocs ?? []).map((d) => ({
+        folderId: d.folder_id ? String(d.folder_id) : null,
+      })),
+      input.folderId,
+    );
+    if (!check.ok) {
+      return { status: "error", message: check.reason };
+    }
+
+    const { error } = await supabase
+      .from("document_folders")
+      .delete()
+      .eq("id", input.folderId)
+      .eq("workspace_id", input.workspaceId);
+
+    if (error) {
+      return { status: "error", message: formatDbError(error) };
+    }
+
+    revalidatePath("/documents");
+    return { status: "success", message: "Empty folder deleted." };
+  } catch (err) {
+    return {
+      status: "error",
+      message: err instanceof Error ? err.message : "Unable to delete folder.",
+    };
+  }
+}
+
+export async function moveDocumentToFolderAction(
+  input: unknown,
+): Promise<ActionResult> {
+  const parsed = documentMoveToFolderSchema.safeParse(input);
+  if (!parsed.success) {
+    return { status: "error", message: formatZodError(parsed.error) };
+  }
+
+  try {
+    const { supabase } = await requireAuthedUserAndWorkspace(
+      parsed.data.workspaceId,
+    );
+
+    const { data: docRow } = await supabase
+      .from("document_metadata")
+      .select("id, workspace_id, project_id, property_id")
+      .eq("id", parsed.data.documentId)
+      .eq("workspace_id", parsed.data.workspaceId)
+      .is("deleted_at", null)
+      .maybeSingle();
+
+    if (!docRow) {
+      return { status: "error", message: "Document not found in workspace." };
+    }
+
+    let targetFolder: DocumentFolderRecord | null = null;
+    if (parsed.data.targetFolderId) {
+      const { data: fRow } = await supabase
+        .from("document_folders")
+        .select("*")
+        .eq("id", parsed.data.targetFolderId)
+        .eq("workspace_id", parsed.data.workspaceId)
+        .maybeSingle();
+      if (!fRow) {
+        return {
+          status: "error",
+          message: "Target folder not found in workspace.",
+        };
+      }
+      targetFolder = mapDocumentFolderRow(fRow as Record<string, unknown>);
+    }
+
+    const check = validateDocumentMoveToFolder(
+      {
+        workspaceId: String(docRow.workspace_id),
+        projectId: docRow.project_id ? String(docRow.project_id) : null,
+        propertyId: docRow.property_id ? String(docRow.property_id) : null,
+      },
+      targetFolder,
+    );
+    if (!check.ok) {
+      return { status: "error", message: check.reason };
+    }
+
+    const { error } = await supabase
+      .from("document_metadata")
+      .update({
+        folder_id: parsed.data.targetFolderId,
+        ...(targetFolder?.projectId ? { project_id: targetFolder.projectId } : {}),
+        ...(targetFolder?.propertyId
+          ? { property_id: targetFolder.propertyId }
+          : {}),
+      })
+      .eq("id", parsed.data.documentId)
+      .eq("workspace_id", parsed.data.workspaceId);
+
+    if (error) {
+      return { status: "error", message: formatDbError(error) };
+    }
+
+    revalidatePath("/documents");
+    if (targetFolder?.propertyId) {
+      revalidatePath(`/properties/${targetFolder.propertyId}`);
+    }
+    return { status: "success", message: "File moved." };
+  } catch (err) {
+    return {
+      status: "error",
+      message: err instanceof Error ? err.message : "Unable to move file.",
+    };
   }
 }
 

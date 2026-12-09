@@ -108,6 +108,7 @@ export async function POST(request: NextRequest) {
     propertyId: parseOptionalField(formData.get("propertyId")),
     leadId: parseOptionalField(formData.get("leadId")),
     projectFolderId: parseOptionalField(formData.get("projectFolderId")),
+    folderId: parseOptionalField(formData.get("folderId")),
     docSection: parseOptionalField(formData.get("docSection")),
     isPersonalVault:
       parseOptionalField(formData.get("isPersonalVault")) === "true",
@@ -246,6 +247,7 @@ export async function POST(request: NextRequest) {
     propertyId: parsed.data.propertyId ?? null,
     leadId: parsed.data.leadId ?? null,
     projectFolderId: parsed.data.projectFolderId ?? null,
+    folderId: parsed.data.folderId ?? null,
     docSection: parsed.data.docSection ?? null,
     isPersonalVault: parsed.data.isPersonalVault ?? false,
   });
