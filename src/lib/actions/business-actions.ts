@@ -65,6 +65,8 @@ import {
   budgetCreateSchema,
   budgetStatusUpdateSchema,
   budgetUpdateSchema,
+  documentAssociationCreateSchema,
+  documentClassifySchema,
   obligationCreateSchema,
   parseCustomCategoriesFromSettings,
   parseDocumentCategoriesFromSettings,
@@ -75,6 +77,10 @@ import {
   personUpdateSchema,
   personWorkspaceLinkSchema,
   projectCreateSchema,
+  projectFolderCreateSchema,
+  propertyBudgetUpsertSchema,
+  propertyCreateSchema,
+  propertyUpdateSchema,
   recurringScheduleCreateSchema,
   recurringScheduleOperationSchema,
   recurringScheduleUpdateSchema,
@@ -1123,6 +1129,35 @@ async function assertProjectBelongsToWorkspace(
   return { ok: true };
 }
 
+async function assertPropertyBelongsToWorkspace(
+  supabase: Awaited<ReturnType<typeof requireAuthedUserAndWorkspace>>["supabase"],
+  workspaceId: string,
+  propertyId: string | null | undefined,
+): Promise<{ ok: true } | { ok: false; message: string }> {
+  if (!propertyId) {
+    return { ok: true };
+  }
+
+  const { data, error } = await supabase
+    .from("properties")
+    .select("id")
+    .eq("id", propertyId)
+    .eq("workspace_id", workspaceId)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (error) {
+    return { ok: false, message: formatDbError(error) };
+  }
+  if (!data) {
+    return {
+      ok: false,
+      message: "Selected property does not belong to the chosen company.",
+    };
+  }
+  return { ok: true };
+}
+
 export async function recordTransactionAction(
   input: unknown,
 ): Promise<
@@ -1158,6 +1193,17 @@ export async function recordTransactionAction(
       );
       if (!projectCheck.ok) {
         return { status: "error", message: projectCheck.message };
+      }
+    }
+
+    if (parsed.data.propertyId) {
+      const propertyCheck = await assertPropertyBelongsToWorkspace(
+        supabase,
+        parsed.data.workspaceId,
+        parsed.data.propertyId,
+      );
+      if (!propertyCheck.ok) {
+        return { status: "error", message: propertyCheck.message };
       }
     }
 
@@ -1403,27 +1449,44 @@ export async function recordTransactionAction(
         };
       }
 
-    const { data, error } = await supabase
+    const txInsertBase = {
+      workspace_id: parsed.data.workspaceId,
+      person_id: resolvedPersonId,
+      project_id: parsed.data.projectId,
+      obligation_id: parsed.data.obligationId,
+      direction: parsed.data.direction,
+      amount: parsed.data.amount,
+      currency: "INR",
+      transaction_date: normalizeTransactionDateForStorage(parsed.data.transactionDate),
+      purpose: parsed.data.purpose,
+      category: parsed.data.category,
+      payment_method: parsed.data.paymentMethod,
+      reference_number: parsed.data.referenceNumber,
+      status: parsed.data.status,
+      notes: parsed.data.notes,
+      created_by: user.id,
+    };
+
+    let { data, error } = await supabase
       .from("transactions")
       .insert({
-        workspace_id: parsed.data.workspaceId,
-        person_id: resolvedPersonId,
-        project_id: parsed.data.projectId,
-        obligation_id: parsed.data.obligationId,
-        direction: parsed.data.direction,
-        amount: parsed.data.amount,
-        currency: "INR",
-        transaction_date: normalizeTransactionDateForStorage(parsed.data.transactionDate),
-        purpose: parsed.data.purpose,
-        category: parsed.data.category,
-        payment_method: parsed.data.paymentMethod,
-        reference_number: parsed.data.referenceNumber,
-        status: parsed.data.status,
-        notes: parsed.data.notes,
-        created_by: user.id,
+        ...txInsertBase,
+        property_id: parsed.data.propertyId ?? null,
       })
       .select("id")
       .single();
+
+    if (
+      error &&
+      !parsed.data.propertyId &&
+      /column .*property_id/i.test(error.message ?? "")
+    ) {
+      ({ data, error } = await supabase
+        .from("transactions")
+        .insert(txInsertBase)
+        .select("id")
+        .single());
+    }
 
     if (error || !data) {
       return { status: "error", message: formatDbError(error) };
@@ -1490,6 +1553,28 @@ export async function updateTransactionAction(
       }
     }
 
+    if (parsed.data.propertyId) {
+      const propertyCheck = await assertPropertyBelongsToWorkspace(
+        supabase,
+        parsed.data.workspaceId,
+        parsed.data.propertyId,
+      );
+      if (!propertyCheck.ok) {
+        return { status: "error", message: propertyCheck.message };
+      }
+    }
+
+    if (parsed.data.propertyId) {
+      const propertyCheck = await assertPropertyBelongsToWorkspace(
+        supabase,
+        parsed.data.workspaceId,
+        parsed.data.propertyId,
+      );
+      if (!propertyCheck.ok) {
+        return { status: "error", message: propertyCheck.message };
+      }
+    }
+
     const updatePayload: Record<string, unknown> = {
       purpose: parsed.data.purpose,
       category: parsed.data.category,
@@ -1500,6 +1585,9 @@ export async function updateTransactionAction(
       transaction_date: normalizeTransactionDateForStorage(parsed.data.transactionDate),
       ...(parsed.data.projectId !== undefined
         ? { project_id: parsed.data.projectId }
+        : {}),
+      ...(parsed.data.propertyId !== undefined
+        ? { property_id: parsed.data.propertyId }
         : {}),
     };
 
@@ -1666,6 +1754,17 @@ export async function createLeadAction(
       }
     }
 
+    if (parsed.data.propertyId) {
+      const propertyCheck = await assertPropertyBelongsToWorkspace(
+        supabase,
+        parsed.data.workspaceId,
+        parsed.data.propertyId,
+      );
+      if (!propertyCheck.ok) {
+        return { status: "error", message: propertyCheck.message };
+      }
+    }
+
     const normalizedMobile = normalizeMobileNumber(parsed.data.mobile);
 
     const leadInsertBase = {
@@ -1800,6 +1899,10 @@ const leadDetailsUpdateSchema = z.object({
     .union([z.string().uuid("Select a valid project."), z.literal("")])
     .nullish()
     .transform((v) => (v && v.length > 0 ? v : null)),
+  propertyId: z
+    .union([z.string().uuid("Select a valid property."), z.literal("")])
+    .nullish()
+    .transform((v) => (v && v.length > 0 ? v : null)),
   requirementsNotes: z.string().trim().max(2500).nullable().optional(),
 });
 
@@ -1827,6 +1930,17 @@ export async function updateLeadDetailsAction(
       );
       if (!projectCheck.ok) {
         return { status: "error", message: projectCheck.message };
+      }
+    }
+
+    if (parsed.data.propertyId) {
+      const propertyCheck = await assertPropertyBelongsToWorkspace(
+        supabase,
+        parsed.data.workspaceId,
+        parsed.data.propertyId,
+      );
+      if (!propertyCheck.ok) {
+        return { status: "error", message: propertyCheck.message };
       }
     }
 
@@ -2001,6 +2115,7 @@ export async function addLeadActivityAction(
 export async function convertLeadToPersonAction(
   leadId: string,
   workspaceId: string,
+  linkDocumentIds?: string[],
 ): Promise<ActionResult<{ personId: string }>> {
   try {
     const { supabase, user } = await requireAuthedUserAndWorkspace(workspaceId);
@@ -2084,6 +2199,38 @@ export async function convertLeadToPersonAction(
       summary: `Converted to person record (source preserved: ${lead.source}).`,
       actor_user_id: user.id,
     });
+
+    // Only link explicitly selected documents to the converted Customer (never auto-reclassify voice notes)
+    const selectedDocIds = Array.isArray(linkDocumentIds)
+      ? Array.from(
+          new Set(
+            linkDocumentIds.filter(
+              (id): id is string => typeof id === "string" && id.trim().length > 0,
+            ),
+          ),
+        )
+      : [];
+    if (selectedDocIds.length > 0 && personId) {
+      const { data: verifiedDocs } = await supabase
+        .from("document_metadata")
+        .select("id")
+        .eq("workspace_id", workspaceId)
+        .eq("lead_id", leadId)
+        .in("id", selectedDocIds)
+        .is("deleted_at", null);
+
+      const rowsToInsert = (verifiedDocs ?? []).map((doc) => ({
+        workspace_id: workspaceId,
+        document_id: doc.id,
+        context_type: "customer",
+        person_id: personId,
+        lead_id: leadId,
+        created_by: user.id,
+      }));
+      if (rowsToInsert.length > 0) {
+        await supabase.from("document_associations").insert(rowsToInsert);
+      }
+    }
 
     revalidateAllModules();
     revalidatePath(`/leads/${leadId}`);
@@ -5545,6 +5692,404 @@ export async function updateAndSubmitDraftApprovalAction(
       message:
         err instanceof Error ? err.message : "Unable to update draft request.",
     };
+  }
+}
+
+export async function createPropertyAction(
+  input: unknown,
+): Promise<ActionResult<{ id: string; workspaceId: string; name: string }>> {
+  const parsed = propertyCreateSchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      status: "error",
+      message: parsed.error.issues[0]?.message ?? "Invalid property details.",
+    };
+  }
+
+  try {
+    const { supabase, user } = await requireAuthedUserAndWorkspace(
+      parsed.data.workspaceId,
+    );
+
+    if (parsed.data.projectId) {
+      const projectCheck = await assertProjectBelongsToWorkspace(
+        supabase,
+        parsed.data.workspaceId,
+        parsed.data.projectId,
+      );
+      if (!projectCheck.ok) {
+        return { status: "error", message: projectCheck.message };
+      }
+    }
+
+    const { data, error } = await supabase
+      .from("properties")
+      .insert({
+        workspace_id: parsed.data.workspaceId,
+        project_id: parsed.data.projectId,
+        name: parsed.data.name,
+        property_type: parsed.data.propertyType,
+        status: parsed.data.status,
+        location: parsed.data.location,
+        address: parsed.data.address,
+        area_value: parsed.data.areaValue,
+        area_unit: parsed.data.areaUnit,
+        ownership_status: parsed.data.ownershipStatus,
+        acquisition_date: parsed.data.acquisitionDate,
+        possession_date: parsed.data.possessionDate,
+        notes: parsed.data.notes,
+        created_by: user.id,
+      })
+      .select("id, workspace_id, name")
+      .single();
+
+    if (error || !data) {
+      return { status: "error", message: formatDbError(error) };
+    }
+
+    revalidateAllModules();
+    revalidatePath("/properties");
+    revalidatePath("/documents");
+    return {
+      status: "success",
+      message: "Property created.",
+      data: { id: data.id, workspaceId: data.workspace_id, name: data.name },
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message: err instanceof Error ? err.message : "Unable to create property.",
+    };
+  }
+}
+
+export async function updatePropertyAction(
+  input: unknown,
+): Promise<ActionResult> {
+  const parsed = propertyUpdateSchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      status: "error",
+      message: parsed.error.issues[0]?.message ?? "Invalid property update.",
+    };
+  }
+
+  try {
+    const { supabase } = await requireAuthedUserAndWorkspace(
+      parsed.data.workspaceId,
+    );
+
+    if (parsed.data.projectId) {
+      const projectCheck = await assertProjectBelongsToWorkspace(
+        supabase,
+        parsed.data.workspaceId,
+        parsed.data.projectId,
+      );
+      if (!projectCheck.ok) {
+        return { status: "error", message: projectCheck.message };
+      }
+    }
+
+    const { error } = await supabase
+      .from("properties")
+      .update({
+        project_id: parsed.data.projectId,
+        name: parsed.data.name,
+        property_type: parsed.data.propertyType,
+        status: parsed.data.status,
+        location: parsed.data.location,
+        address: parsed.data.address,
+        area_value: parsed.data.areaValue,
+        area_unit: parsed.data.areaUnit,
+        ownership_status: parsed.data.ownershipStatus,
+        acquisition_date: parsed.data.acquisitionDate,
+        possession_date: parsed.data.possessionDate,
+        notes: parsed.data.notes,
+      })
+      .eq("id", parsed.data.propertyId)
+      .eq("workspace_id", parsed.data.workspaceId)
+      .is("deleted_at", null);
+
+    if (error) {
+      return { status: "error", message: formatDbError(error) };
+    }
+
+    revalidateAllModules();
+    revalidatePath("/properties");
+    revalidatePath(`/properties/${parsed.data.propertyId}`);
+    return { status: "success", message: "Property updated." };
+  } catch (err) {
+    return {
+      status: "error",
+      message: err instanceof Error ? err.message : "Unable to update property.",
+    };
+  }
+}
+
+export async function upsertPropertyBudgetAction(
+  input: unknown,
+): Promise<ActionResult> {
+  const parsed = propertyBudgetUpsertSchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      status: "error",
+      message: parsed.error.issues[0]?.message ?? "Invalid budget entry.",
+    };
+  }
+
+  try {
+    const { supabase, user } = await requireAuthedUserAndWorkspace(
+      parsed.data.workspaceId,
+    );
+    const propertyCheck = await assertPropertyBelongsToWorkspace(
+      supabase,
+      parsed.data.workspaceId,
+      parsed.data.propertyId,
+    );
+    if (!propertyCheck.ok) {
+      return { status: "error", message: propertyCheck.message };
+    }
+
+    const { error } = await supabase.from("property_budgets").upsert(
+      {
+        workspace_id: parsed.data.workspaceId,
+        property_id: parsed.data.propertyId,
+        category: parsed.data.category,
+        budget_amount: parsed.data.budgetAmount,
+        notes: parsed.data.notes,
+        created_by: user.id,
+      },
+      { onConflict: "property_id,category" },
+    );
+
+    if (error) {
+      return { status: "error", message: formatDbError(error) };
+    }
+
+    revalidatePath(`/properties/${parsed.data.propertyId}`);
+    return { status: "success", message: "Property budget saved." };
+  } catch (err) {
+    return {
+      status: "error",
+      message: err instanceof Error ? err.message : "Unable to save property budget.",
+    };
+  }
+}
+
+export async function createProjectFolderAction(
+  input: unknown,
+): Promise<ActionResult<{ id: string; name: string }>> {
+  const parsed = projectFolderCreateSchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      status: "error",
+      message: parsed.error.issues[0]?.message ?? "Invalid folder name.",
+    };
+  }
+
+  try {
+    const { supabase, user } = await requireAuthedUserAndWorkspace(
+      parsed.data.workspaceId,
+    );
+    const projectCheck = await assertProjectBelongsToWorkspace(
+      supabase,
+      parsed.data.workspaceId,
+      parsed.data.projectId,
+    );
+    if (!projectCheck.ok) {
+      return { status: "error", message: projectCheck.message };
+    }
+
+    const { data, error } = await supabase
+      .from("project_folders")
+      .insert({
+        workspace_id: parsed.data.workspaceId,
+        project_id: parsed.data.projectId,
+        name: parsed.data.name,
+        created_by: user.id,
+      })
+      .select("id, name")
+      .single();
+
+    if (error || !data) {
+      return { status: "error", message: formatDbError(error) };
+    }
+
+    revalidatePath("/documents");
+    revalidatePath("/projects");
+    return {
+      status: "success",
+      message: "Project folder created.",
+      data: { id: data.id, name: data.name },
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message: err instanceof Error ? err.message : "Unable to create folder.",
+    };
+  }
+}
+
+export async function createDocumentAssociationAction(
+  input: unknown,
+): Promise<ActionResult> {
+  const parsed = documentAssociationCreateSchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      status: "error",
+      message: parsed.error.issues[0]?.message ?? "Invalid document link.",
+    };
+  }
+
+  try {
+    const { supabase, user } = await requireAuthedUserAndWorkspace(
+      parsed.data.workspaceId,
+    );
+
+    const { data: docRow } = await supabase
+      .from("document_metadata")
+      .select("id")
+      .eq("id", parsed.data.documentId)
+      .eq("workspace_id", parsed.data.workspaceId)
+      .is("deleted_at", null)
+      .maybeSingle();
+
+    if (!docRow) {
+      return { status: "error", message: "Document not found in this workspace." };
+    }
+
+    if (parsed.data.propertyId) {
+      const check = await assertPropertyBelongsToWorkspace(
+        supabase,
+        parsed.data.workspaceId,
+        parsed.data.propertyId,
+      );
+      if (!check.ok) return { status: "error", message: check.message };
+    }
+    if (parsed.data.projectId) {
+      const check = await assertProjectBelongsToWorkspace(
+        supabase,
+        parsed.data.workspaceId,
+        parsed.data.projectId,
+      );
+      if (!check.ok) return { status: "error", message: check.message };
+    }
+
+    const { error } = await supabase.from("document_associations").insert({
+      workspace_id: parsed.data.workspaceId,
+      document_id: parsed.data.documentId,
+      context_type: parsed.data.contextType,
+      person_id: parsed.data.personId,
+      lead_id: parsed.data.leadId,
+      project_id: parsed.data.projectId,
+      property_id: parsed.data.propertyId,
+      transaction_id: parsed.data.transactionId,
+      project_folder_id: parsed.data.projectFolderId,
+      doc_type: parsed.data.docType,
+      created_by: user.id,
+    });
+
+    if (error) {
+      return { status: "error", message: formatDbError(error) };
+    }
+
+    revalidatePath("/documents");
+    if (parsed.data.propertyId) {
+      revalidatePath(`/properties/${parsed.data.propertyId}`);
+    }
+    return { status: "success", message: "Document linked without duplicating storage." };
+  } catch (err) {
+    return {
+      status: "error",
+      message: err instanceof Error ? err.message : "Unable to link document.",
+    };
+  }
+}
+
+export async function classifyUnsortedDocumentAction(
+  input: unknown,
+): Promise<ActionResult> {
+  const parsed = documentClassifySchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      status: "error",
+      message: parsed.error.issues[0]?.message ?? "Invalid classification.",
+    };
+  }
+
+  try {
+    const { supabase } = await requireAuthedUserAndWorkspace(
+      parsed.data.workspaceId,
+    );
+
+    if (parsed.data.propertyId) {
+      const check = await assertPropertyBelongsToWorkspace(
+        supabase,
+        parsed.data.workspaceId,
+        parsed.data.propertyId,
+      );
+      if (!check.ok) return { status: "error", message: check.message };
+    }
+    if (parsed.data.projectId) {
+      const check = await assertProjectBelongsToWorkspace(
+        supabase,
+        parsed.data.workspaceId,
+        parsed.data.projectId,
+      );
+      if (!check.ok) return { status: "error", message: check.message };
+    }
+
+    const { error } = await supabase
+      .from("document_metadata")
+      .update({
+        doc_section: parsed.data.docSection,
+        is_personal_vault:
+          parsed.data.docSection === "personal"
+            ? true
+            : Boolean(parsed.data.isPersonalVault),
+        person_id: parsed.data.personId ?? null,
+        lead_id: parsed.data.leadId ?? null,
+        project_id: parsed.data.projectId ?? null,
+        property_id: parsed.data.propertyId ?? null,
+        transaction_id: parsed.data.transactionId ?? null,
+        project_folder_id: parsed.data.projectFolderId ?? null,
+      })
+      .eq("id", parsed.data.documentId)
+      .eq("workspace_id", parsed.data.workspaceId)
+      .is("deleted_at", null);
+
+    if (error) {
+      return { status: "error", message: formatDbError(error) };
+    }
+
+    revalidatePath("/documents");
+    if (parsed.data.propertyId) {
+      revalidatePath(`/properties/${parsed.data.propertyId}`);
+    }
+    return { status: "success", message: "Document classified." };
+  } catch (err) {
+    return {
+      status: "error",
+      message: err instanceof Error ? err.message : "Unable to classify document.",
+    };
+  }
+}
+
+export async function touchDocumentAccessedAction(
+  documentId: string,
+  workspaceId: string,
+): Promise<void> {
+  if (!documentId || !workspaceId) return;
+  try {
+    const { supabase } = await requireAuthedUserAndWorkspace(workspaceId);
+    await supabase
+      .from("document_metadata")
+      .update({ last_accessed_at: new Date().toISOString() })
+      .eq("id", documentId)
+      .eq("workspace_id", workspaceId)
+      .is("deleted_at", null);
+  } catch {
+    // Non-blocking audit/timestamp touch
   }
 }
 

@@ -6,7 +6,10 @@ import {
   DocumentsManager,
 } from "@/components/documents/documents-manager";
 import { requireAuthenticatedAppContext } from "@/lib/auth/session";
-import { getDocumentsAndNotes } from "@/lib/data/business-queries";
+import {
+  getDmsReferenceData,
+  getDocumentsAndNotes,
+} from "@/lib/data/business-queries";
 import { isStorageConfigured } from "@/lib/storage/service";
 
 export const metadata: Metadata = {
@@ -22,7 +25,10 @@ async function DocumentsContent({
   const initialTab = params.tab === "notes" ? "notes" : "documents";
   const { workspaces, scopedWorkspaceIds } =
     await requireAuthenticatedAppContext();
-  const res = await getDocumentsAndNotes(scopedWorkspaceIds, workspaces);
+  const [res, dmsRefsRes] = await Promise.all([
+    getDocumentsAndNotes(scopedWorkspaceIds, workspaces),
+    getDmsReferenceData(scopedWorkspaceIds, workspaces),
+  ]);
   const storageReady = isStorageConfigured();
 
   return (
@@ -37,6 +43,11 @@ async function DocumentsContent({
         notes={res.data.notes}
         documentCategoriesByWorkspace={res.data.documentCategoriesByWorkspace}
         companyLogosByWorkspace={res.data.companyLogosByWorkspace}
+        people={dmsRefsRes.people}
+        leads={dmsRefsRes.leads}
+        projects={dmsRefsRes.projects}
+        transactions={dmsRefsRes.transactions}
+        dmsRefs={dmsRefsRes}
         schemaPending={res.schemaPending}
         errorMessage={res.errorMessage}
         r2Configured={storageReady}

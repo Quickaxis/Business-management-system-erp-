@@ -1103,6 +1103,11 @@ export async function insertDocumentMetadataWithStorageRollback(
     personId?: string | null;
     transactionId?: string | null;
     projectId?: string | null;
+    propertyId?: string | null;
+    leadId?: string | null;
+    projectFolderId?: string | null;
+    docSection?: string | null;
+    isPersonalVault?: boolean;
   },
 ): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
   const basePayload = {
@@ -1125,9 +1130,30 @@ export async function insertDocumentMetadataWithStorageRollback(
       ...basePayload,
       storage_provider: params.storageProvider,
       storage_object_key: params.objectKey,
+      ...(params.propertyId !== undefined ? { property_id: params.propertyId } : {}),
+      ...(params.leadId !== undefined ? { lead_id: params.leadId } : {}),
+      ...(params.projectFolderId !== undefined
+        ? { project_folder_id: params.projectFolderId }
+        : {}),
+      ...(params.docSection !== undefined ? { doc_section: params.docSection } : {}),
+      ...(params.isPersonalVault !== undefined
+        ? { is_personal_vault: params.isPersonalVault }
+        : {}),
     })
     .select("id")
     .single();
+
+  if (error && isMissingColumnError(error)) {
+    ({ data, error } = await supabase
+      .from("document_metadata")
+      .insert({
+        ...basePayload,
+        storage_provider: params.storageProvider,
+        storage_object_key: params.objectKey,
+      })
+      .select("id")
+      .single());
+  }
 
   if (error && isMissingColumnError(error)) {
     ({ data, error } = await supabase

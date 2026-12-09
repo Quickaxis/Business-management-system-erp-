@@ -32,6 +32,11 @@ export async function uploadDocumentToR2Client({
   personId = null,
   transactionId = null,
   projectId = null,
+  propertyId = null,
+  leadId = null,
+  projectFolderId = null,
+  docSection = null,
+  isPersonalVault = false,
   onProgress,
 }: {
   workspaceId: string;
@@ -43,6 +48,11 @@ export async function uploadDocumentToR2Client({
   personId?: string | null;
   transactionId?: string | null;
   projectId?: string | null;
+  propertyId?: string | null;
+  leadId?: string | null;
+  projectFolderId?: string | null;
+  docSection?: string | null;
+  isPersonalVault?: boolean;
   onProgress?: (label: string) => void;
 }): Promise<{
   ok: boolean;
@@ -89,6 +99,11 @@ export async function uploadDocumentToR2Client({
       if (personId) formData.set("personId", personId);
       if (transactionId) formData.set("transactionId", transactionId);
       if (projectId) formData.set("projectId", projectId);
+      if (propertyId) formData.set("propertyId", propertyId);
+      if (leadId) formData.set("leadId", leadId);
+      if (projectFolderId) formData.set("projectFolderId", projectFolderId);
+      if (docSection) formData.set("docSection", docSection);
+      if (isPersonalVault) formData.set("isPersonalVault", "true");
 
       const uploadRes = await fetch("/api/documents/upload", {
         method: "POST",

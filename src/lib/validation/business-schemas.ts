@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   DOCUMENT_CATEGORIES,
+  DOCUMENT_SECTIONS,
   LEAD_PRIORITIES,
   LEAD_SOURCES,
   LEAD_STAGES,
@@ -8,6 +9,9 @@ import {
   PAYMENT_STATUSES,
   PERSON_ROLES,
   PROJECT_STATUSES,
+  PROPERTY_AREA_UNITS,
+  PROPERTY_STATUSES,
+  PROPERTY_TYPES,
   TASK_PRIORITIES,
   TASK_STATUSES,
 } from "./business-constants.ts";
@@ -198,6 +202,7 @@ export const transactionCreateSchema = z
       .nullish()
       .transform((v) => (v && v.length > 0 ? v : null)),
     projectId: optionalUuid("Select a valid project."),
+    propertyId: optionalUuid("Select a valid property."),
     obligationId: optionalUuid("Select a valid payment obligation."),
   })
   .refine((d) => !(d.personId && d.newPersonName), {
@@ -214,6 +219,7 @@ export const transactionUpdateSchema = z.object({
   status: z.enum(PAYMENT_STATUSES),
   notes: optionalTrimmed(2000),
   projectId: optionalUuid("Select a valid project."),
+  propertyId: optionalUuid("Select a valid property."),
   transactionDate:
     z
       .string()
@@ -250,6 +256,7 @@ export const leadCreateSchema = z.object({
   stage: z.enum(LEAD_STAGES).default("new"),
   nextFollowUpAt: optionalTrimmed(40),
   projectId: optionalUuid("Select a valid project."),
+  propertyId: optionalUuid("Select a valid property."),
   notes: optionalTrimmed(2000),
 });
 
@@ -315,6 +322,88 @@ export const documentUploadRequestSchema = z.object({
   personId: z.string().uuid().nullable().optional(),
   transactionId: z.string().uuid().nullable().optional(),
   projectId: z.string().uuid().nullable().optional(),
+  propertyId: z.string().uuid().nullable().optional(),
+  leadId: z.string().uuid().nullable().optional(),
+  projectFolderId: z.string().uuid().nullable().optional(),
+  docSection: z.enum(DOCUMENT_SECTIONS).nullable().optional(),
+  isPersonalVault: z.boolean().optional(),
+});
+
+export const propertyCreateSchema = z.object({
+  workspaceId: z.string().uuid("Select a company or workspace."),
+  projectId: optionalUuid("Select a valid parent project."),
+  name: z.string().trim().min(2, "Property name is required.").max(160),
+  propertyType: z.enum(PROPERTY_TYPES).default("land"),
+  status: z.enum(PROPERTY_STATUSES).default("active"),
+  location: optionalTrimmed(240),
+  address: optionalTrimmed(500),
+  areaValue: z
+    .union([z.coerce.number().nonnegative().max(1_000_000_000), z.literal("")])
+    .nullish()
+    .transform((v) => (typeof v === "number" && Number.isFinite(v) ? v : null)),
+  areaUnit: z
+    .union([z.enum(PROPERTY_AREA_UNITS), z.literal("")])
+    .nullish()
+    .transform((v) => (v && v.length > 0 ? v : null)),
+  ownershipStatus: optionalTrimmed(120),
+  acquisitionDate: optionalTrimmed(30),
+  possessionDate: optionalTrimmed(30),
+  notes: optionalTrimmed(4000),
+});
+
+export const propertyUpdateSchema = propertyCreateSchema.extend({
+  propertyId: z.string().uuid("Invalid property ID."),
+});
+
+export const propertyBudgetUpsertSchema = z.object({
+  workspaceId: z.string().uuid("Invalid workspace ID."),
+  propertyId: z.string().uuid("Invalid property ID."),
+  category: z.string().trim().min(1, "Category is required.").max(80),
+  budgetAmount: z.coerce
+    .number()
+    .nonnegative("Budget must be ₹0 or more.")
+    .max(1_000_000_000),
+  notes: optionalTrimmed(1000),
+});
+
+export const projectFolderCreateSchema = z.object({
+  workspaceId: z.string().uuid("Invalid workspace ID."),
+  projectId: z.string().uuid("Invalid project ID."),
+  name: z.string().trim().min(1, "Folder name is required.").max(100),
+});
+
+export const documentAssociationCreateSchema = z.object({
+  workspaceId: z.string().uuid("Invalid workspace ID."),
+  documentId: z.string().uuid("Invalid document ID."),
+  contextType: z.enum([
+    "personal",
+    "customer",
+    "lead",
+    "project",
+    "property",
+    "company",
+    "financial_proof",
+  ]),
+  personId: optionalUuid("Invalid customer ID."),
+  leadId: optionalUuid("Invalid lead ID."),
+  projectId: optionalUuid("Invalid project ID."),
+  propertyId: optionalUuid("Invalid property ID."),
+  transactionId: optionalUuid("Invalid transaction ID."),
+  projectFolderId: optionalUuid("Invalid project folder ID."),
+  docType: optionalTrimmed(60),
+});
+
+export const documentClassifySchema = z.object({
+  workspaceId: z.string().uuid("Invalid workspace ID."),
+  documentId: z.string().uuid("Invalid document ID."),
+  docSection: z.enum(DOCUMENT_SECTIONS),
+  personId: optionalUuid("Invalid customer ID."),
+  leadId: optionalUuid("Invalid lead ID."),
+  projectId: optionalUuid("Invalid project ID."),
+  propertyId: optionalUuid("Invalid property ID."),
+  transactionId: optionalUuid("Invalid transaction ID."),
+  projectFolderId: optionalUuid("Invalid project folder ID."),
+  isPersonalVault: z.boolean().optional(),
 });
 
 export const documentMetadataCreateSchema = documentUploadRequestSchema.extend({

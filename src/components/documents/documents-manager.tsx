@@ -42,6 +42,7 @@ import {
   type UploadDestinationKind,
 } from "@/components/documents/bulk-upload-modal";
 import { DocumentCategoryModal } from "@/components/documents/document-category-modal";
+import { DocumentsDmsHub } from "@/components/documents/documents-dms-hub";
 import { DocumentFileCard } from "@/components/documents/document-file-card";
 import { DocumentPreviewModal } from "@/components/documents/document-preview-modal";
 import { DocumentShareModal } from "@/components/documents/document-share-modal";
@@ -211,6 +212,7 @@ export function DocumentsManager({
   leads: initialLeads = [],
   projects: initialProjects = [],
   transactions: initialTransactions = [],
+  dmsRefs,
   schemaPending,
   errorMessage,
   r2Configured,
@@ -229,6 +231,25 @@ export function DocumentsManager({
     purpose: string;
     amount: number;
   }[];
+  dmsRefs?: {
+    properties: import("@/types/workspace").PropertyRecord[];
+    projects: {
+      id: string;
+      workspaceId: string;
+      name: string;
+      status: string;
+      description: string | null;
+    }[];
+    projectFolders: import("@/types/workspace").ProjectFolderRecord[];
+    people: { id: string; workspaceId: string; fullName: string }[];
+    leads: { id: string; workspaceId: string; leadName: string }[];
+    transactions: {
+      id: string;
+      workspaceId: string;
+      purpose: string;
+      amount: number;
+    }[];
+  };
   schemaPending: boolean;
   errorMessage?: string;
   r2Configured: boolean;
@@ -1137,6 +1158,19 @@ export function DocumentsManager({
 
         {/* 1. MAIN DOCUMENT LIBRARY (Folder Dashboard Landing) */}
         <TabsContent value="library" className="space-y-6">
+          {dmsRefs && (
+            <DocumentsDmsHub
+              documents={localDocuments}
+              properties={dmsRefs.properties}
+              projects={dmsRefs.projects}
+              projectFolders={dmsRefs.projectFolders}
+              people={dmsRefs.people}
+              leads={dmsRefs.leads}
+              transactions={dmsRefs.transactions}
+              r2Configured={r2Configured}
+            />
+          )}
+
           {/* Quick Library Search Jump */}
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
             <div className="relative w-full sm:max-w-md">

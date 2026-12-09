@@ -6,7 +6,7 @@ import {
   MoneyManager,
 } from "@/components/money/money-manager";
 import { requireAuthenticatedAppContext } from "@/lib/auth/session";
-import { getMoneyData } from "@/lib/data/business-queries";
+import { getMoneyData, getPropertiesList } from "@/lib/data/business-queries";
 
 export const metadata: Metadata = {
   title: "Money",
@@ -21,7 +21,10 @@ async function MoneyContent({
   const { workspaces, scopedWorkspaceIds } =
     await requireAuthenticatedAppContext();
 
-  const res = await getMoneyData(scopedWorkspaceIds, workspaces);
+  const [res, propsRes] = await Promise.all([
+    getMoneyData(scopedWorkspaceIds, workspaces),
+    getPropertiesList(scopedWorkspaceIds, workspaces),
+  ]);
 
   return (
     <>
@@ -36,6 +39,12 @@ async function MoneyContent({
         obligations={res.data.obligations}
         people={res.data.people}
         projects={res.data.projects}
+        properties={propsRes.data.map((p) => ({
+          id: p.id,
+          workspaceId: p.workspaceId,
+          name: p.name,
+          projectId: p.projectId,
+        }))}
         customCategoriesByWorkspace={res.data.customCategoriesByWorkspace}
         summary={res.data.summary}
         reporting={res.data.reporting}

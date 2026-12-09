@@ -13,6 +13,10 @@ import {
 } from "@/lib/finance/financial-rules";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import {
+  computePropertyLandFinanceSummary,
+  type PropertyLandFinanceSummary,
+} from "@/lib/properties/land-finance";
+import {
   normalizeAuditRecord,
   resolveAuditQueryFilters,
   type AuditActionKind,
@@ -40,9 +44,17 @@ import type {
   BudgetRecord,
   ComparisonMode,
   DateRangePreset,
+  DocumentAssociationRecord,
   DocumentMetadataRecord,
+  DocumentSection,
   LeadActivityRecord,
   LeadRecord,
+  ProjectFolderRecord,
+  PropertyAreaUnit,
+  PropertyBudgetRecord,
+  PropertyRecord,
+  PropertyStatus,
+  PropertyType,
   MoneyMethodBreakdownItem,
   MoneyReportingSummary,
   MoneySourceBreakdownItem,
@@ -837,6 +849,8 @@ export async function getPersonDetail(
   };
 }
 
+
+
 export interface MoneyLedgerSummary {
   actualIn: number;
   actualOut: number;
@@ -1230,6 +1244,8 @@ export async function getMoneyReportingData(
   };
 }
 
+
+
 export async function getMoneyData(
   scopedWorkspaceIds: string[],
   workspaces: Workspace[],
@@ -1509,6 +1525,8 @@ export async function getMoneyData(
   };
 }
 
+
+
 export async function getTransactionDetail(
   transactionId: string,
   workspaces: Workspace[],
@@ -1629,6 +1647,8 @@ export async function getTransactionDetail(
     },
   };
 }
+
+
 
 export async function getLeadsList(
   scopedWorkspaceIds: string[],
@@ -1847,6 +1867,8 @@ export async function getLeadDetail(
     },
   };
 }
+
+
 
 export interface WorkspaceEntityOptions {
   people: { id: string; workspaceId: string; fullName: string }[];
@@ -2101,7 +2123,7 @@ export async function getDocumentsAndNotes(
   const supabase = await createSupabaseServerClient();
   const wsMap = workspaceLookup(workspaces);
 
-  const [docRes, noteRes, settingsRes] = await Promise.all([
+  const [docRes, noteRes, settingsRes, assocRes] = await Promise.all([
     runExcludingRecycled((activeOnly) => {
       let q = supabase
         .from("document_metadata")
@@ -2121,7 +2143,35 @@ export async function getDocumentsAndNotes(
       .from("workspace_settings")
       .select("workspace_id, settings")
       .in("workspace_id", scopedWorkspaceIds),
+    supabase
+      .from("document_associations")
+      .select("*")
+      .in("workspace_id", scopedWorkspaceIds)
+      .order("created_at", { ascending: false }),
   ]);
+
+  const associationsByDocId = new Map<string, DocumentAssociationRecord[]>();
+  if (!assocRes.error && Array.isArray(assocRes.data)) {
+    for (const row of assocRes.data) {
+      const rec: DocumentAssociationRecord = {
+        id: row.id,
+        workspaceId: row.workspace_id,
+        documentId: row.document_id,
+        contextType: row.context_type,
+        personId: row.person_id ?? null,
+        leadId: row.lead_id ?? null,
+        projectId: row.project_id ?? null,
+        propertyId: row.property_id ?? null,
+        transactionId: row.transaction_id ?? null,
+        projectFolderId: row.project_folder_id ?? null,
+        docType: row.doc_type ?? null,
+        createdAt: row.created_at,
+      };
+      const arr = associationsByDocId.get(rec.documentId) ?? [];
+      arr.push(rec);
+      associationsByDocId.set(rec.documentId, arr);
+    }
+  }
 
   const docDiag = classifyQueryErrors([docRes.error, noteRes.error]);
   if (docDiag.schemaPending || docDiag.errorMessage) {
@@ -2192,6 +2242,22 @@ export async function getDocumentsAndNotes(
           transactionPurpose: tx?.purpose ?? null,
           projectId: d.project_id,
           projectName: proj?.name ?? null,
+          propertyId: (d as { property_id?: string | null }).property_id ?? null,
+          leadId: (d as { lead_id?: string | null }).lead_id ?? null,
+          projectFolderId:
+            (d as { project_folder_id?: string | null }).project_folder_id ??
+            null,
+          docSection:
+            ((d as { doc_section?: string | null }).doc_section as
+              | DocumentSection
+              | null
+              | undefined) ?? null,
+          isPersonalVault: Boolean(
+            (d as { is_personal_vault?: boolean | null }).is_personal_vault,
+          ),
+          lastAccessedAt:
+            (d as { last_accessed_at?: string | null }).last_accessed_at ?? null,
+          associations: associationsByDocId.get(d.id) ?? [],
           sourceDocumentId:
             (d as { source_document_id?: string | null }).source_document_id ??
             null,
@@ -2220,6 +2286,8 @@ export async function getDocumentsAndNotes(
     },
   };
 }
+
+
 
 export interface DashboardSummaryData {
   periodLabel: string;
@@ -2676,6 +2744,8 @@ export async function getDashboardSummary(
   };
 }
 
+
+
 export interface PaginatedTransactionsResult {
   items: TransactionRecord[];
   totalCount: number;
@@ -2822,6 +2892,8 @@ export async function queryPaginatedMoneyTransactions({
     },
   };
 }
+
+
 
 export async function queryPaginatedReportsTransactions({
   targetWorkspaceIds,
@@ -3012,6 +3084,8 @@ export async function queryPaginatedReportsTransactions({
     },
   };
 }
+
+
 
 async function computeFilteredTransactionSummaryPaise(
   supabase: Awaited<ReturnType<typeof createSupabaseServerClient>>,
@@ -3949,6 +4023,8 @@ export async function getReportsData(
   };
 }
 
+
+
 export async function fetchFilteredTransactionsForExport({
   targetWorkspaceIds,
   wsMap,
@@ -4395,6 +4471,8 @@ export async function queryPaginatedAuditLogs({
   };
 }
 
+
+
 export interface PaginatedRecycleBinData {
   items: RecycleBinItem[];
   totalCount: number;
@@ -4700,6 +4778,8 @@ export async function queryPaginatedRecycleBinItems({
   };
 }
 
+
+
 export interface RecurringOccurrenceWithTransaction extends RecurringOccurrenceRecord {
   transactionPurpose: string | null;
   transactionAmount: number | null;
@@ -4947,6 +5027,8 @@ export async function getRecurringSchedulesData(
     },
   };
 }
+
+
 
 interface RawNotificationDbRow {
   id: string;
@@ -5349,6 +5431,8 @@ export async function getNotificationsAndRemindersData({
   };
 }
 
+
+
 interface RawBudgetDbRow {
   id: string;
   workspace_id: string;
@@ -5724,6 +5808,8 @@ export async function getBudgetsListData(
   };
 }
 
+
+
 export interface BudgetDetailData {
   budget: BudgetRecord | null;
   periods: BudgetPeriodRecord[];
@@ -5970,6 +6056,8 @@ export async function getBudgetDetailData(
     },
   };
 }
+
+
 
 interface RawApprovalPolicyDbRow {
   id: string;
@@ -6452,6 +6540,8 @@ export async function getApprovalsCenterData(
   };
 }
 
+
+
 export interface ApprovalRequestDetailData {
   request: ApprovalRequestRecord | null;
   actorRole: WorkspaceMemberRole | null;
@@ -6570,6 +6660,392 @@ export async function getApprovalRequestDetailData(
       personName: (personRes.data as { full_name?: string } | null)?.full_name ?? null,
       obligationTitle: (obRes.data as { title?: string } | null)?.title ?? null,
     },
+  };
+}
+
+export async function getPropertiesList(
+  scopedWorkspaceIds: string[],
+  workspaces: Workspace[],
+): Promise<QueryResult<PropertyRecord[]>> {
+  if (scopedWorkspaceIds.length === 0) {
+    return { data: [], schemaPending: false };
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const wsMap = workspaceLookup(workspaces);
+
+  const { data, error } = await supabase
+    .from("properties")
+    .select("*, projects(name)")
+    .in("workspace_id", scopedWorkspaceIds)
+    .is("deleted_at", null)
+    .order("created_at", { ascending: false });
+
+  if (isMissingSchemaError(error) || isMissingRelationOrFunctionError(error)) {
+    return { data: [], schemaPending: true };
+  }
+  if (error) {
+    return { data: [], schemaPending: false, errorMessage: error.message };
+  }
+
+  return {
+    schemaPending: false,
+    data: (data ?? []).map((p) => {
+      const proj = p.projects as { name?: string } | null;
+      return {
+        id: p.id,
+        workspaceId: p.workspace_id,
+        workspaceName: wsMap.get(p.workspace_id)?.name ?? "Workspace",
+        projectId: p.project_id ?? null,
+        projectName: proj?.name ?? null,
+        name: p.name,
+        propertyType: p.property_type as PropertyType,
+        status: p.status as PropertyStatus,
+        location: p.location ?? null,
+        address: p.address ?? null,
+        areaValue: p.area_value !== null ? Number(p.area_value) : null,
+        areaUnit: (p.area_unit as PropertyAreaUnit | null) ?? null,
+        ownershipStatus: p.ownership_status ?? null,
+        acquisitionDate: p.acquisition_date ?? null,
+        possessionDate: p.possession_date ?? null,
+        notes: p.notes ?? null,
+        createdAt: p.created_at,
+        updatedAt: p.updated_at,
+      };
+    }),
+  };
+}
+
+export async function getPropertyDetail(
+  propertyId: string,
+  workspaces: Workspace[],
+): Promise<
+  QueryResult<{
+    property: PropertyRecord | null;
+    transactions: TransactionRecord[];
+    budgets: PropertyBudgetRecord[];
+    documents: DocumentMetadataRecord[];
+    auditLogs: AuditLogItem[];
+    financeSummary: PropertyLandFinanceSummary;
+  }>
+> {
+  const emptySummary = computePropertyLandFinanceSummary({
+    transactions: [],
+    budgets: [],
+  });
+  const empty = {
+    property: null,
+    transactions: [],
+    budgets: [],
+    documents: [],
+    auditLogs: [],
+    financeSummary: emptySummary,
+  };
+
+  const supabase = await createSupabaseServerClient();
+  const wsMap = workspaceLookup(workspaces);
+
+  const { data: propRow, error: propErr } = await supabase
+    .from("properties")
+    .select("*, projects(name)")
+    .eq("id", propertyId)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (
+    isMissingSchemaError(propErr) ||
+    isMissingRelationOrFunctionError(propErr)
+  ) {
+    return { data: empty, schemaPending: true };
+  }
+  if (propErr) {
+    return { data: empty, schemaPending: false, errorMessage: propErr.message };
+  }
+  if (!propRow) {
+    return { data: empty, schemaPending: false };
+  }
+
+  const wsId = propRow.workspace_id;
+  const ws = wsMap.get(wsId);
+  const proj = propRow.projects as { name?: string } | null;
+
+  const [txRes, budgetRes, docRes, assocRes, auditRes] = await Promise.all([
+    supabase
+      .from("transactions")
+      .select("*, people(full_name), projects(name)")
+      .eq("workspace_id", wsId)
+      .eq("property_id", propertyId)
+      .is("deleted_at", null)
+      .order("transaction_date", { ascending: false }),
+    supabase
+      .from("property_budgets")
+      .select("*")
+      .eq("workspace_id", wsId)
+      .eq("property_id", propertyId)
+      .order("category", { ascending: true }),
+    supabase
+      .from("document_metadata")
+      .select("*, people(full_name), transactions(purpose), projects(name)")
+      .eq("workspace_id", wsId)
+      .eq("property_id", propertyId)
+      .is("deleted_at", null)
+      .order("created_at", { ascending: false }),
+    supabase
+      .from("document_associations")
+      .select("document_id")
+      .eq("workspace_id", wsId)
+      .eq("property_id", propertyId),
+    supabase
+      .from("audit_logs")
+      .select("*")
+      .eq("workspace_id", wsId)
+      .order("created_at", { ascending: false })
+      .limit(40),
+  ]);
+
+  const linkedAssocDocIds = Array.from(
+    new Set(
+      (assocRes.data ?? [])
+        .map((a) => String(a.document_id))
+        .filter((id) => !(docRes.data ?? []).some((d) => d.id === id)),
+    ),
+  );
+
+  let assocDocs: typeof docRes.data = [];
+  if (linkedAssocDocIds.length > 0) {
+    const extraRes = await supabase
+      .from("document_metadata")
+      .select("*, people(full_name), transactions(purpose), projects(name)")
+      .eq("workspace_id", wsId)
+      .in("id", linkedAssocDocIds)
+      .is("deleted_at", null);
+    assocDocs = extraRes.data ?? [];
+  }
+
+  const allDocRows = [...(docRes.data ?? []), ...(assocDocs ?? [])];
+  const documents: DocumentMetadataRecord[] = allDocRows.map((d) => {
+    const person = d.people as { full_name?: string } | null;
+    const tx = d.transactions as { purpose?: string } | null;
+    const pr = d.projects as { name?: string } | null;
+    return {
+      id: d.id,
+      workspaceId: d.workspace_id,
+      workspaceName: ws?.name ?? "Workspace",
+      category: d.category,
+      title: d.title,
+      fileName: d.file_name,
+      mimeType: d.mime_type,
+      fileSizeBytes: Number(d.file_size_bytes),
+      r2ObjectKey:
+        (d as { storage_object_key?: string }).storage_object_key ??
+        d.r2_object_key,
+      storageProvider:
+        (d as { storage_provider?: string }).storage_provider === "supabase"
+          ? "supabase"
+          : "r2",
+      storageObjectKey:
+        (d as { storage_object_key?: string }).storage_object_key ??
+        d.r2_object_key,
+      personId: d.person_id,
+      personName: person?.full_name ?? null,
+      transactionId: d.transaction_id,
+      transactionPurpose: tx?.purpose ?? null,
+      projectId: d.project_id,
+      projectName: pr?.name ?? null,
+      propertyId: (d as { property_id?: string | null }).property_id ?? propertyId,
+      propertyName: propRow.name,
+      leadId: (d as { lead_id?: string | null }).lead_id ?? null,
+      docSection:
+        ((d as { doc_section?: string | null }).doc_section as
+          | DocumentSection
+          | null
+          | undefined) ?? "property",
+      isPersonalVault: Boolean(
+        (d as { is_personal_vault?: boolean | null }).is_personal_vault,
+      ),
+      lastAccessedAt:
+        (d as { last_accessed_at?: string | null }).last_accessed_at ?? null,
+      createdAt: d.created_at,
+    };
+  });
+
+  const transactions: TransactionRecord[] = (txRes.data ?? []).map((tx) => {
+    const person = tx.people as { full_name?: string } | null;
+    const pr = tx.projects as { name?: string } | null;
+    return {
+      id: tx.id,
+      workspaceId: tx.workspace_id,
+      workspaceName: ws?.name ?? "Workspace",
+      workspaceKind: ws?.kind === "personal" ? "personal" : "company",
+      personId: tx.person_id,
+      personName: person?.full_name ?? null,
+      projectId: tx.project_id,
+      projectName: pr?.name ?? null,
+      propertyId: propertyId,
+      propertyName: propRow.name,
+      obligationId: tx.obligation_id,
+      direction: tx.direction,
+      amount: toExactRupees(tx.amount),
+      currency: tx.currency,
+      transactionDate: tx.transaction_date,
+      purpose: tx.purpose,
+      category: tx.category,
+      paymentMethod: tx.payment_method,
+      referenceNumber: tx.reference_number,
+      status: tx.status,
+      notes: tx.notes,
+      createdAt: tx.created_at,
+    };
+  });
+
+  const budgets: PropertyBudgetRecord[] = (budgetRes.data ?? []).map((b) => ({
+    id: b.id,
+    workspaceId: b.workspace_id,
+    propertyId: b.property_id,
+    category: b.category,
+    budgetAmount: Number(b.budget_amount),
+    notes: b.notes ?? null,
+    createdAt: b.created_at,
+    updatedAt: b.updated_at,
+  }));
+
+  const financeSummary = computePropertyLandFinanceSummary({
+    transactions: transactions.map((t) => ({
+      id: t.id,
+      direction: t.direction,
+      amount: t.amount,
+      category: t.category,
+      status: t.status,
+    })),
+    budgets,
+  });
+
+  const relatedTxIds = new Set(transactions.map((t) => t.id));
+  const relatedDocIds = new Set(documents.map((d) => d.id));
+  const auditLogs: AuditLogItem[] = (auditRes.data ?? [])
+    .filter(
+      (a) =>
+        a.entity_id === propertyId ||
+        relatedTxIds.has(String(a.entity_id)) ||
+        relatedDocIds.has(String(a.entity_id)),
+    )
+    .slice(0, 20)
+    .map((a) => {
+      const metadata =
+        a.metadata && typeof a.metadata === "object"
+          ? (a.metadata as Record<string, unknown>)
+          : {};
+      const norm = normalizeAuditRecord({
+        action: a.action,
+        entityType: a.entity_type,
+        entityId: a.entity_id ?? null,
+        actorUserId: a.actor_user_id ?? null,
+        metadata,
+      });
+      return {
+        id: a.id,
+        workspaceId: a.workspace_id ?? null,
+        workspaceName: ws?.name ?? "Workspace",
+        action: a.action,
+        entityType: a.entity_type,
+        entityId: a.entity_id ?? null,
+        metadata,
+        createdAt: a.created_at,
+        ...norm,
+      };
+    });
+
+  return {
+    schemaPending: false,
+    data: {
+      property: {
+        id: propRow.id,
+        workspaceId: propRow.workspace_id,
+        workspaceName: ws?.name ?? "Workspace",
+        projectId: propRow.project_id ?? null,
+        projectName: proj?.name ?? null,
+        name: propRow.name,
+        propertyType: propRow.property_type as PropertyType,
+        status: propRow.status as PropertyStatus,
+        location: propRow.location ?? null,
+        address: propRow.address ?? null,
+        areaValue: propRow.area_value !== null ? Number(propRow.area_value) : null,
+        areaUnit: (propRow.area_unit as PropertyAreaUnit | null) ?? null,
+        ownershipStatus: propRow.ownership_status ?? null,
+        acquisitionDate: propRow.acquisition_date ?? null,
+        possessionDate: propRow.possession_date ?? null,
+        notes: propRow.notes ?? null,
+        createdAt: propRow.created_at,
+        updatedAt: propRow.updated_at,
+      },
+      transactions,
+      budgets,
+      documents,
+      auditLogs,
+      financeSummary,
+    },
+  };
+}
+
+export async function getDmsReferenceData(
+  scopedWorkspaceIds: string[],
+  workspaces: Workspace[],
+): Promise<{
+  properties: PropertyRecord[];
+  projects: { id: string; workspaceId: string; name: string; status: string; description: string | null }[];
+  projectFolders: ProjectFolderRecord[];
+  people: { id: string; workspaceId: string; fullName: string }[];
+  leads: { id: string; workspaceId: string; leadName: string }[];
+  transactions: { id: string; workspaceId: string; purpose: string; amount: number }[];
+}> {
+  if (scopedWorkspaceIds.length === 0) {
+    return {
+      properties: [],
+      projects: [],
+      projectFolders: [],
+      people: [],
+      leads: [],
+      transactions: [],
+    };
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const [propRes, entityOptions, projDetailRes, foldersRes] = await Promise.all([
+    getPropertiesList(scopedWorkspaceIds, workspaces),
+    getWorkspaceEntityOptions(scopedWorkspaceIds, { includeTransactions: true }),
+    supabase
+      .from("projects")
+      .select("id, workspace_id, name, status, description")
+      .in("workspace_id", scopedWorkspaceIds)
+      .is("deleted_at", null)
+      .order("name", { ascending: true })
+      .limit(150),
+    supabase
+      .from("project_folders")
+      .select("*")
+      .in("workspace_id", scopedWorkspaceIds)
+      .order("name", { ascending: true }),
+  ]);
+
+  return {
+    properties: propRes.data,
+    projects: (projDetailRes.data ?? []).map((p) => ({
+      id: p.id,
+      workspaceId: p.workspace_id,
+      name: p.name,
+      status: p.status,
+      description: p.description ?? null,
+    })),
+    projectFolders: (foldersRes.data ?? []).map((f) => ({
+      id: f.id,
+      workspaceId: f.workspace_id,
+      projectId: f.project_id,
+      name: f.name,
+      createdAt: f.created_at,
+    })),
+    people: entityOptions.people,
+    leads: entityOptions.leads,
+    transactions: entityOptions.transactions,
   };
 }
 

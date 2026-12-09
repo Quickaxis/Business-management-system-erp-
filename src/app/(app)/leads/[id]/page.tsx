@@ -4,6 +4,7 @@ import { InlineRoutePendingState } from "@/components/feedback/status-states";
 import { LeadDetailView } from "@/components/leads/lead-detail-view";
 import { requireAuthenticatedAppContext } from "@/lib/auth/session";
 import {
+  getDocumentsAndNotes,
   getLeadDetail,
   getWorkspaceEntityOptions,
 } from "@/lib/data/business-queries";
@@ -21,16 +22,20 @@ async function LeadDetailContent({
     notFound();
   }
 
-  const entityOptions = await getWorkspaceEntityOptions(
-    [res.data.lead.workspaceId],
-    { includeTransactions: false },
-  );
+  const [entityOptions, docsRes] = await Promise.all([
+    getWorkspaceEntityOptions([res.data.lead.workspaceId], {
+      includeTransactions: false,
+    }),
+    getDocumentsAndNotes([res.data.lead.workspaceId], workspaces),
+  ]);
+  const leadDocuments = docsRes.data.documents.filter((d) => d.leadId === id);
 
   return (
     <LeadDetailView
       lead={res.data.lead}
       activities={res.data.activities}
       projects={entityOptions.projects}
+      leadDocuments={leadDocuments}
     />
   );
 }
