@@ -270,7 +270,7 @@ begin
         dm.category = 'payment_proofs'
         or exists (
           select 1 from public.payment_scan_jobs psj
-          where psj.source_document_id = dm.id
+          where psj.document_id = dm.id
         )
       )
   loop
@@ -304,7 +304,7 @@ begin
         dm.category = 'payment_proofs'
         or exists (
           select 1 from public.payment_scan_jobs psj
-          where psj.source_document_id = dm.id
+          where psj.document_id = dm.id
         )
       );
   end loop;
