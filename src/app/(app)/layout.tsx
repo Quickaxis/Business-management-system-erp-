@@ -9,6 +9,7 @@ import { WorkspaceProvider } from "@/context/workspace-context";
 import { listMyPendingInvitations } from "@/lib/actions/invitation-actions";
 import { requireAuthenticatedAppContext } from "@/lib/auth/session";
 import { isCurrentUserPlatformSuperAdmin } from "@/lib/auth/super-admin";
+import { getSidebarAttentionCounts } from "@/lib/data/business-queries";
 import { queryPlatformWorkspacesPage } from "@/lib/data/super-admin-queries";
 import { isStorageConfigured } from "@/lib/storage/service";
 import type { Workspace } from "@/types/workspace";
@@ -26,6 +27,7 @@ async function AuthenticatedAppShell({
       workspaces,
       activeWorkspaceId,
       activeWorkspace,
+      scopedWorkspaceIds,
       isSupportMode,
       supportModeReadOnly,
     },
@@ -36,6 +38,9 @@ async function AuthenticatedAppShell({
     isCurrentUserPlatformSuperAdmin(),
     listMyPendingInvitations(),
   ]);
+
+  const initialAttentionCounts =
+    await getSidebarAttentionCounts(scopedWorkspaceIds);
 
   let platformWorkspaces: Workspace[] = [];
   if (isSuperAdmin) {
@@ -95,7 +100,10 @@ async function AuthenticatedAppShell({
       supportModeReadOnly={supportModeReadOnly}
     >
       <DeploymentVersionGuard initialDeploymentId={deploymentId} />
-      <AppShell pendingInvitationsCount={pendingInvitationsRes.invitations.length}>
+      <AppShell
+        pendingInvitationsCount={pendingInvitationsRes.invitations.length}
+        initialAttentionCounts={initialAttentionCounts}
+      >
         {children}
       </AppShell>
     </WorkspaceProvider>

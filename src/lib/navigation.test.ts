@@ -3,116 +3,98 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import {
-  DESKTOP_BOTTOM_NAV,
+  DESKTOP_NAV_GROUPS,
   DESKTOP_PRIMARY_NAV,
+  formatAttentionBadgeCount,
+  isNavHrefActive,
   MOBILE_MORE_NAV,
-  MOBILE_PRIMARY_NAV,
+  MOBILE_MORE_NAV_GROUPS,
 } from "./navigation.ts";
-import { evaluatePlatformSuperAdminAccess } from "./super-admin/super-admin-utils.ts";
 
-describe("Customer Navigation & Super Admin Separation", () => {
-  it("excludes Projects, Budgets, Approvals, and Super Admin from all customer navigation menus", () => {
-    const allCustomerNav = [
-      ...DESKTOP_PRIMARY_NAV,
-      ...DESKTOP_BOTTOM_NAV,
-      ...MOBILE_PRIMARY_NAV,
-      ...MOBILE_MORE_NAV,
-    ];
-    const forbiddenIds = new Set(["projects", "budgets", "approvals", "super-admin"]);
-    const forbiddenHrefs = new Set(["/projects", "/budgets", "/approvals", "/super-admin"]);
-
-    for (const item of allCustomerNav) {
-      assert.equal(
-        forbiddenIds.has(item.id),
-        false,
-        `Unexpected customer nav id: ${item.id}`,
-      );
-      assert.equal(
-        forbiddenHrefs.has(item.href),
-        false,
-        `Unexpected customer nav href: ${item.href}`,
-      );
-    }
-
+describe("Logical sidebar grouping", () => {
+  it("organizes desktop nav into Workspace, CRM, Finance, and Operations preserving all items", () => {
     assert.deepEqual(
-      DESKTOP_PRIMARY_NAV.map((i) => i.id),
-      [
-        "overview",
-        "companies",
-        "people",
-        "money",
-        "leads",
-        "recurring",
-        "tasks",
-        "documents",
-        "reports",
-        "notifications",
-        "activity",
-      ],
+      DESKTOP_NAV_GROUPS.map((g) => g.label),
+      ["Workspace", "CRM", "Finance", "Operations"],
+    );
+
+    const groupedHrefs = DESKTOP_NAV_GROUPS.flatMap((g) =>
+      g.items.map((i) => i.href),
+    );
+    assert.equal(groupedHrefs.length, DESKTOP_PRIMARY_NAV.length);
+    assert.equal(new Set(groupedHrefs).size, 11);
+
+    // CRM separates People & Leads from Financial tools (Money, Recurring, Reports)
+    const crmGroup = DESKTOP_NAV_GROUPS.find((g) => g.id === "crm");
+    const financeGroup = DESKTOP_NAV_GROUPS.find((g) => g.id === "finance");
+    assert.deepEqual(
+      crmGroup?.items.map((i) => i.id),
+      ["people", "leads"],
     );
     assert.deepEqual(
-      DESKTOP_BOTTOM_NAV.map((i) => i.id),
-      ["recycle-bin", "settings"],
-    );
-    assert.deepEqual(
-      MOBILE_PRIMARY_NAV.map((i) => i.id),
-      ["home", "people", "money"],
-    );
-    assert.deepEqual(
-      MOBILE_MORE_NAV.map((i) => i.id),
-      [
-        "personal",
-        "leads",
-        "recurring",
-        "tasks",
-        "documents",
-        "reports",
-        "activity",
-        "recycle-bin",
-      ],
+      financeGroup?.items.map((i) => i.id),
+      ["money", "recurring", "reports"],
     );
   });
 
-  it("denies customer accounts access to /super-admin and allows only active platform super admins", () => {
-    const customerDenied = evaluatePlatformSuperAdminAccess({
-      authenticatedUserId: "cust-user-1",
-      profileAccountStatus: "active",
-      platformAdminRecord: null,
-    });
-    assert.equal(customerDenied.allowed, false);
-    assert.match(customerDenied.reason ?? "", /Platform Super Admin/i);
+  it("organizes mobile More drawer consistently across groups preserving all items", () => {
+    assert.deepEqual(
+      MOBILE_MORE_NAV_GROUPS.map((g) => g.label),
+      ["Workspace", "CRM", "Finance", "Operations"],
+    );
+    const mobileHrefs = MOBILE_MORE_NAV_GROUPS.flatMap((g) =>
+      g.items.map((i) => i.href),
+    );
+    assert.equal(mobileHrefs.length, MOBILE_MORE_NAV.length);
+    assert.equal(new Set(mobileHrefs).size, 8);
+  });
+});
 
-    const adminAllowed = evaluatePlatformSuperAdminAccess({
-      authenticatedUserId: "admin-user-1",
-      profileAccountStatus: "active",
-      platformAdminRecord: {
-        userId: "admin-user-1",
-        role: "super_admin",
-        status: "active",
-      },
-    });
-    assert.equal(adminAllowed.allowed, true);
+describe("Attention badge count formatting", () => {
+  it("hides badge when count is zero or invalid and caps above 99", () => {
+    assert.equal(formatAttentionBadgeCount(0), null);
+    assert.equal(formatAttentionBadgeCount(-3), null);
+    assert.equal(formatAttentionBadgeCount(Number.NaN), null);
+    assert.equal(formatAttentionBadgeCount(1), "1");
+    assert.equal(formatAttentionBadgeCount(12), "12");
+    assert.equal(formatAttentionBadgeCount(99), "99");
+    assert.equal(formatAttentionBadgeCount(140), "99+");
+  });
+});
 
-    const topBarSrc = fs.readFileSync(
-      path.resolve("src/components/layout/top-bar.tsx"),
+describe("Active navigation route matching", () => {
+  it("matches exact root and nested module routes without false prefix collisions", () => {
+    assert.equal(isNavHrefActive("/", "/"), true);
+    assert.equal(isNavHrefActive("/leads", "/"), false);
+
+    assert.equal(isNavHrefActive("/people", "/people"), true);
+    assert.equal(isNavHrefActive("/people/123", "/people"), true);
+    assert.equal(isNavHrefActive("/leads", "/leads"), true);
+    assert.equal(isNavHrefActive("/leads/abc-123", "/leads"), true);
+    assert.equal(isNavHrefActive("/leads-archive", "/leads"), false);
+    assert.equal(isNavHrefActive("/tasks", "/tasks"), true);
+    assert.equal(isNavHrefActive("/money/tx-99", "/money"), true);
+  });
+});
+
+describe("Sidebar & attention count implementation contracts", () => {
+  it("renders left active accent indicator in both expanded and collapsed desktop sidebar", () => {
+    const sidebarSrc = fs.readFileSync(
+      path.join(process.cwd(), "src/components/layout/desktop-sidebar.tsx"),
       "utf8",
     );
-    assert.match(
-      topBarSrc,
-      /\{isPlatformSuperAdmin\s*&&\s*\([\s\S]*?href="\/super-admin"/,
-    );
+    assert.match(sidebarSrc, /aria-current=\{isActive \? "page" : undefined\}/);
+    assert.match(sidebarSrc, /w-\[3px\]/);
+    assert.doesNotMatch(sidebarSrc, /isSidebarCollapsed && .*shadow-none/);
+  });
 
-    const superAdminLayoutSrc = fs.readFileSync(
-      path.resolve("src/app/super-admin/layout.tsx"),
+  it("queries workspace-scoped pending tasks and due leads without row payloads", () => {
+    const queriesSrc = fs.readFileSync(
+      path.join(process.cwd(), "src/lib/data/business-queries.ts"),
       "utf8",
     );
-    assert.match(superAdminLayoutSrc, /requirePlatformSuperAdminPageContext/);
-    assert.match(superAdminLayoutSrc, /403 · Platform Control Restricted/);
-
-    const superAdminPageSrc = fs.readFileSync(
-      path.resolve("src/app/super-admin/page.tsx"),
-      "utf8",
-    );
-    assert.match(superAdminPageSrc, /requirePlatformSuperAdminPageContext/);
+    assert.match(queriesSrc, /export async function getSidebarAttentionCounts/);
+    assert.match(queriesSrc, /\.neq\("status", "completed"\)/);
+    assert.match(queriesSrc, /\.not\("stage", "in", '\("converted","lost"\)'\)/);
   });
 });

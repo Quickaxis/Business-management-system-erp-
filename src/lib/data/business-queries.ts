@@ -2259,6 +2259,43 @@ export interface DashboardSummaryData {
   approvalsSchemaPending?: boolean;
 }
 
+export async function getSidebarAttentionCounts(
+  scopedWorkspaceIds: string[],
+): Promise<{ pendingTasksCount: number; attentionLeadsCount: number }> {
+  if (scopedWorkspaceIds.length === 0) {
+    return { pendingTasksCount: 0, attentionLeadsCount: 0 };
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const todayIst = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+  const todayEndIso = `${todayIst}T23:59:59.999+05:30`;
+
+  const [tasksRes, leadsRes] = await Promise.all([
+    supabase
+      .from("tasks")
+      .select("id", { count: "exact", head: true })
+      .in("workspace_id", scopedWorkspaceIds)
+      .neq("status", "completed"),
+    supabase
+      .from("leads")
+      .select("id", { count: "exact", head: true })
+      .in("workspace_id", scopedWorkspaceIds)
+      .not("stage", "in", '("converted","lost")')
+      .not("next_follow_up_at", "is", null)
+      .lte("next_follow_up_at", todayEndIso),
+  ]);
+
+  return {
+    pendingTasksCount: tasksRes.error ? 0 : Number(tasksRes.count ?? 0),
+    attentionLeadsCount: leadsRes.error ? 0 : Number(leadsRes.count ?? 0),
+  };
+}
+
 export async function getDashboardSummary(
   scopedWorkspaceIds: string[],
   workspaces: Workspace[],
