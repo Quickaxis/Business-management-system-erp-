@@ -34,6 +34,7 @@ async function PropertyDetailContent({
       transactions={res.data.transactions}
       budgets={res.data.budgets}
       documents={res.data.documents}
+      documentFolders={res.data.documentFolders}
       auditLogs={res.data.auditLogs}
       financeSummary={res.data.financeSummary}
     />

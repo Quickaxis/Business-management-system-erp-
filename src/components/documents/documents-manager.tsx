@@ -21,8 +21,11 @@ import {
   LayoutGrid,
   List,
   Loader2,
+  MapPin,
+  Mic,
   MoreHorizontal,
   Plus,
+  ReceiptIndianRupee,
   Search,
   Settings,
   Share2,
@@ -42,8 +45,13 @@ import {
   type UploadDestinationKind,
 } from "@/components/documents/bulk-upload-modal";
 import { DocumentCategoryModal } from "@/components/documents/document-category-modal";
-import { DocumentsDmsHub } from "@/components/documents/documents-dms-hub";
+import { NestedFolderExplorer } from "@/components/documents/nested-folder-explorer";
 import { DocumentFileCard } from "@/components/documents/document-file-card";
+import {
+  isAudioVaultDocument,
+  isPaymentProofDocument,
+  isStrictlyPersonalDocument,
+} from "@/lib/documents/folders";
 import { DocumentPreviewModal } from "@/components/documents/document-preview-modal";
 import { DocumentShareModal } from "@/components/documents/document-share-modal";
 import { SchemaPendingNotice } from "@/components/feedback/schema-pending-notice";
@@ -114,7 +122,10 @@ type TopNavTab =
   | "library"
   | "personal"
   | "companies"
+  | "projects"
   | "property"
+  | "audio"
+  | "proofs"
   | "other"
   | "notes"
   | "all_files";
@@ -241,6 +252,7 @@ export function DocumentsManager({
       description: string | null;
     }[];
     projectFolders: import("@/types/workspace").ProjectFolderRecord[];
+    documentFolders?: import("@/types/workspace").DocumentFolderRecord[];
     people: { id: string; workspaceId: string; fullName: string }[];
     leads: { id: string; workspaceId: string; leadName: string }[];
     transactions: {
@@ -427,6 +439,12 @@ export function DocumentsManager({
   const [selectedCompanyId, setSelectedCompanyId] = React.useState<
     string | null
   >(null);
+  const [selectedProjectId, setSelectedProjectId] = React.useState<
+    string | null
+  >(null);
+  const [selectedPropertyId, setSelectedPropertyId] = React.useState<
+    string | null
+  >(null);
   const [selectedFolderFilter, setSelectedFolderFilter] =
     React.useState<string>("all");
   const [selectedPropertyGroup, setSelectedPropertyGroup] =
@@ -501,24 +519,37 @@ export function DocumentsManager({
   const [noteSaving, setNoteSaving] = React.useState(false);
   const [noteErr, setNoteErr] = React.useState<string | null>(null);
 
-  // Pre-computed collections
+  // Pre-computed collections (strict source-relationship isolation)
   const personalDocs = React.useMemo(
-    () => localDocuments.filter((d) => personalWorkspaceIds.has(d.workspaceId)),
+    () =>
+      localDocuments.filter((d) =>
+        isStrictlyPersonalDocument(d, personalWorkspaceIds),
+      ),
     [localDocuments, personalWorkspaceIds],
   );
   const propertyDocs = React.useMemo(
     () => localDocuments.filter(isPropertyDocument),
     [localDocuments],
   );
+  const audioDocs = React.useMemo(
+    () => localDocuments.filter(isAudioVaultDocument),
+    [localDocuments],
+  );
+  const proofDocs = React.useMemo(
+    () => localDocuments.filter(isPaymentProofDocument),
+    [localDocuments],
+  );
   const otherCollectionDocs = React.useMemo(
     () =>
       localDocuments.filter(
         (d) =>
-          Boolean(d.customCategoryId) ||
-          d.category === "other" ||
-          d.category === "audio_notes",
+          !isStrictlyPersonalDocument(d, personalWorkspaceIds) &&
+          !isPropertyDocument(d) &&
+          !isAudioVaultDocument(d) &&
+          !isPaymentProofDocument(d) &&
+          (Boolean(d.customCategoryId) || d.category === "other"),
       ),
-    [localDocuments],
+    [localDocuments, personalWorkspaceIds],
   );
 
   function openUploadDialog(preset?: {
@@ -552,6 +583,8 @@ export function DocumentsManager({
   function openCollection(tab: TopNavTab, companyId: string | null = null) {
     setActiveNavTab(tab);
     setSelectedCompanyId(companyId);
+    setSelectedProjectId(null);
+    setSelectedPropertyId(null);
     setSelectedFolderFilter("all");
     setSelectedPropertyGroup("all");
     setDocSearch("");
@@ -637,20 +670,6 @@ export function DocumentsManager({
     selectedCompanyId,
     categoriesMap,
   ]);
-
-  // Property groupings (by Project/Property or General)
-  const propertyGroups = React.useMemo(() => {
-    if (activeNavTab !== "property") return [];
-    const groups = new Map<string, { key: string; label: string; count: number }>();
-    for (const d of propertyDocs) {
-      const key = d.projectId ?? `ws:${d.workspaceId}`;
-      const label = d.projectName ?? `${d.workspaceName} (General Property)`;
-      const entry = groups.get(key);
-      if (entry) entry.count += 1;
-      else groups.set(key, { key, label, count: 1 });
-    }
-    return Array.from(groups.values());
-  }, [activeNavTab, propertyDocs]);
 
   const filteredCollectionDocs = React.useMemo(() => {
     const q = deferredDocSearch.trim().toLowerCase();
@@ -986,11 +1005,7 @@ export function DocumentsManager({
   );
 
   const isCollectionView =
-    activeNavTab === "personal" ||
-    (activeNavTab === "companies" && Boolean(selectedCompanyId)) ||
-    activeNavTab === "property" ||
-    activeNavTab === "other" ||
-    activeNavTab === "all_files";
+    activeNavTab === "other" || activeNavTab === "all_files";
 
   const collectionTitle =
     activeNavTab === "personal"
@@ -1127,8 +1142,17 @@ export function DocumentsManager({
             <TabsTrigger value="companies">
               Companies ({companyWorkspaces.length})
             </TabsTrigger>
+            <TabsTrigger value="projects">
+              Projects ({(dmsRefs?.projects ?? []).length})
+            </TabsTrigger>
             <TabsTrigger value="property">
               Property Documents ({propertyDocs.length})
+            </TabsTrigger>
+            <TabsTrigger value="audio">
+              Audio Files ({audioDocs.length})
+            </TabsTrigger>
+            <TabsTrigger value="proofs">
+              Payment Proofs ({proofDocs.length})
             </TabsTrigger>
             <TabsTrigger value="other">
               Other Collections ({otherCollectionDocs.length})
@@ -1138,38 +1162,10 @@ export function DocumentsManager({
               All Files ({localDocuments.length})
             </TabsTrigger>
           </TabsList>
-
-          {activeNavTab !== "notes" && (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                setCategoryModalWorkspaceId(
-                  selectedCompanyId ?? defaultPersonalId,
-                );
-                setCategoryModalOpen(true);
-              }}
-            >
-              <FolderPlus className="h-3.5 w-3.5" />+ Create Folder
-            </Button>
-          )}
         </div>
 
-        {/* 1. MAIN DOCUMENT LIBRARY (Folder Dashboard Landing) */}
+        {/* 1. MAIN DOCUMENT LIBRARY (Primary Vaults & Collections Landing) */}
         <TabsContent value="library" className="space-y-6">
-          {dmsRefs && (
-            <DocumentsDmsHub
-              documents={localDocuments}
-              properties={dmsRefs.properties}
-              projects={dmsRefs.projects}
-              projectFolders={dmsRefs.projectFolders}
-              people={dmsRefs.people}
-              leads={dmsRefs.leads}
-              transactions={dmsRefs.transactions}
-              r2Configured={r2Configured}
-            />
-          )}
 
           {/* Quick Library Search Jump */}
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -1223,16 +1219,90 @@ export function DocumentsManager({
                       My Personal Documents
                     </h3>
                     <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
-                      Private General vault · Identity, bank statements,
-                      personal agreements &amp; certificates.
+                      Private vault · Identity, banking, education, legal &amp;
+                      insurance folders.
                     </p>
                   </div>
                   <div className="mt-3 flex items-center justify-between border-t border-[var(--border)] pt-2.5 text-[11px] text-[var(--muted-foreground)]">
                     <span>
-                      {(categoriesMap[defaultPersonalId] ?? []).length} custom
+                      {(dmsRefs?.documentFolders ?? []).filter(
+                        (f) => f.scopeType === "personal",
+                      ).length}{" "}
                       folders
                     </span>
                     <span>{getLatestDateLabel(personalDocs)}</span>
+                  </div>
+                </Card>
+              </button>
+
+              {/* Companies Card */}
+              <button
+                type="button"
+                onClick={() => openCollection("companies")}
+                className="group text-left cursor-pointer"
+              >
+                <Card className="h-full border-[var(--border)] bg-[var(--surface)] p-4 transition-all hover:border-[var(--border-strong)] hover:shadow-sm">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--surface-subtle)] text-[var(--foreground)]">
+                      <Building2 className="h-5 w-5" />
+                    </div>
+                    <Badge variant="neutral">
+                      {companyWorkspaces.length} companies
+                    </Badge>
+                  </div>
+                  <div className="mt-3">
+                    <h3 className="text-sm font-semibold text-[var(--foreground)] group-hover:underline">
+                      Companies
+                    </h3>
+                    <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
+                      Company-wise document libraries, projects, finance, owners
+                      &amp; legal folders.
+                    </p>
+                  </div>
+                  <div className="mt-3 flex items-center justify-between border-t border-[var(--border)] pt-2.5 text-[11px] text-[var(--muted-foreground)]">
+                    <span>
+                      {
+                        localDocuments.filter((d) =>
+                          companyWorkspaces.some((c) => c.id === d.workspaceId),
+                        ).length
+                      }{" "}
+                      files
+                    </span>
+                    <span>Open directory →</span>
+                  </div>
+                </Card>
+              </button>
+
+              {/* Projects Card */}
+              <button
+                type="button"
+                onClick={() => openCollection("projects")}
+                className="group text-left cursor-pointer"
+              >
+                <Card className="h-full border-[var(--border)] bg-[var(--surface)] p-4 transition-all hover:border-[var(--net-border)] hover:shadow-sm">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--net-bg)] text-[var(--net-accent)]">
+                      <FolderKanban className="h-5 w-5" />
+                    </div>
+                    <Badge variant="info">
+                      {(dmsRefs?.projects ?? []).length} projects
+                    </Badge>
+                  </div>
+                  <div className="mt-3">
+                    <h3 className="text-sm font-semibold text-[var(--foreground)] group-hover:underline">
+                      Projects
+                    </h3>
+                    <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
+                      Direct access to project folders: finance, owners,
+                      customers, land &amp; site photos.
+                    </p>
+                  </div>
+                  <div className="mt-3 flex items-center justify-between border-t border-[var(--border)] pt-2.5 text-[11px] text-[var(--muted-foreground)]">
+                    <span>
+                      {localDocuments.filter((d) => Boolean(d.projectId)).length}{" "}
+                      files
+                    </span>
+                    <span>Open projects →</span>
                   </div>
                 </Card>
               </button>
@@ -1255,13 +1325,73 @@ export function DocumentsManager({
                       Property Documents
                     </h3>
                     <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
-                      Land registry, sale deeds, patta, mutation, jamabandi,
-                      approvals &amp; site plans.
+                      Land registry, sale deeds, patta, mutation, approvals &amp;
+                      property folders.
                     </p>
                   </div>
                   <div className="mt-3 flex items-center justify-between border-t border-[var(--border)] pt-2.5 text-[11px] text-[var(--muted-foreground)]">
-                    <span>Grouped by property / project</span>
+                    <span>
+                      {(dmsRefs?.properties ?? []).length} properties
+                    </span>
                     <span>{getLatestDateLabel(propertyDocs)}</span>
+                  </div>
+                </Card>
+              </button>
+
+              {/* Audio Files Card */}
+              <button
+                type="button"
+                onClick={() => openCollection("audio")}
+                className="group text-left cursor-pointer"
+              >
+                <Card className="h-full border-[var(--border)] bg-[var(--surface)] p-4 transition-all hover:border-[var(--border-strong)] hover:shadow-sm">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#FBE4EF] text-[#6E2E4E]">
+                      <Mic className="h-5 w-5" />
+                    </div>
+                    <Badge variant="neutral">{audioDocs.length} files</Badge>
+                  </div>
+                  <div className="mt-3">
+                    <h3 className="text-sm font-semibold text-[var(--foreground)] group-hover:underline">
+                      Audio Files
+                    </h3>
+                    <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
+                      Lead voice notes &amp; call recordings linked to their
+                      originating leads.
+                    </p>
+                  </div>
+                  <div className="mt-3 flex items-center justify-between border-t border-[var(--border)] pt-2.5 text-[11px] text-[var(--muted-foreground)]">
+                    <span>Independent from Personal</span>
+                    <span>{getLatestDateLabel(audioDocs)}</span>
+                  </div>
+                </Card>
+              </button>
+
+              {/* Payment Proofs Card */}
+              <button
+                type="button"
+                onClick={() => openCollection("proofs")}
+                className="group text-left cursor-pointer"
+              >
+                <Card className="h-full border-[var(--border)] bg-[var(--surface)] p-4 transition-all hover:border-[var(--money-in-border)] hover:shadow-sm">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--money-in-bg)] text-[var(--money-in-accent)]">
+                      <ReceiptIndianRupee className="h-5 w-5" />
+                    </div>
+                    <Badge variant="positive">{proofDocs.length} files</Badge>
+                  </div>
+                  <div className="mt-3">
+                    <h3 className="text-sm font-semibold text-[var(--foreground)] group-hover:underline">
+                      Payment Proofs
+                    </h3>
+                    <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
+                      Receipts &amp; payment proofs linked to Money In/Out
+                      transactions.
+                    </p>
+                  </div>
+                  <div className="mt-3 flex items-center justify-between border-t border-[var(--border)] pt-2.5 text-[11px] text-[var(--muted-foreground)]">
+                    <span>Linked to ledger entries</span>
+                    <span>{getLatestDateLabel(proofDocs)}</span>
                   </div>
                 </Card>
               </button>
@@ -1286,11 +1416,11 @@ export function DocumentsManager({
                       Other Collections
                     </h3>
                     <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
-                      Custom folders, audio notes, and uncategorized records.
+                      Custom categories and uncategorized general files.
                     </p>
                   </div>
                   <div className="mt-3 flex items-center justify-between border-t border-[var(--border)] pt-2.5 text-[11px] text-[var(--muted-foreground)]">
-                    <span>Custom categories</span>
+                    <span>General files</span>
                     <span>{getLatestDateLabel(otherCollectionDocs)}</span>
                   </div>
                 </Card>
@@ -1395,6 +1525,512 @@ export function DocumentsManager({
           </section>
         </TabsContent>
 
+        {/* 2. MY PERSONAL VAULT (Nested Folder Explorer) */}
+        {activeNavTab === "personal" && defaultPersonalId && (
+          <NestedFolderExplorer
+            workspaceId={defaultPersonalId}
+            scopeType="personal"
+            rootLabel="My Personal Documents"
+            breadcrumbPrefix={[
+              {
+                label: "Documents",
+                onClick: () => openCollection("library"),
+              },
+            ]}
+            onBackToParent={() => openCollection("library")}
+            folders={(dmsRefs?.documentFolders ?? []).filter(
+              (f) =>
+                f.workspaceId === defaultPersonalId &&
+                f.scopeType === "personal",
+            )}
+            documents={personalDocs}
+            r2Configured={r2Configured}
+          />
+        )}
+
+        {/* 2b. SELECTED COMPANY -> NESTED EXPLORER (+ Projects -> Project Nested Explorer) */}
+        {activeNavTab === "companies" &&
+          selectedCompanyId &&
+          activeCompany &&
+          (() => {
+            const companyProjects = (dmsRefs?.projects ?? []).filter(
+              (p) => p.workspaceId === selectedCompanyId,
+            );
+            const selectedProject = selectedProjectId
+              ? companyProjects.find((p) => p.id === selectedProjectId) ?? null
+              : null;
+
+            if (selectedProject) {
+              return (
+                <NestedFolderExplorer
+                  workspaceId={selectedProject.workspaceId}
+                  scopeType="project"
+                  projectId={selectedProject.id}
+                  rootLabel={selectedProject.name}
+                  breadcrumbPrefix={[
+                    {
+                      label: "Documents",
+                      onClick: () => openCollection("library"),
+                    },
+                    {
+                      label: "Companies",
+                      onClick: () => openCollection("companies", null),
+                    },
+                    {
+                      label: activeCompany.name,
+                      onClick: () => setSelectedProjectId(null),
+                    },
+                    {
+                      label: "Projects",
+                      onClick: () => setSelectedProjectId(null),
+                    },
+                  ]}
+                  onBackToParent={() => setSelectedProjectId(null)}
+                  folders={(dmsRefs?.documentFolders ?? []).filter(
+                    (f) =>
+                      f.workspaceId === selectedProject.workspaceId &&
+                      f.scopeType === "project" &&
+                      f.projectId === selectedProject.id,
+                  )}
+                  documents={localDocuments.filter(
+                    (d) =>
+                      d.workspaceId === selectedProject.workspaceId &&
+                      d.projectId === selectedProject.id,
+                  )}
+                  r2Configured={r2Configured}
+                />
+              );
+            }
+
+            return (
+              <NestedFolderExplorer
+                workspaceId={selectedCompanyId}
+                scopeType="company"
+                rootLabel={activeCompany.name}
+                breadcrumbPrefix={[
+                  {
+                    label: "Documents",
+                    onClick: () => openCollection("library"),
+                  },
+                  {
+                    label: "Companies",
+                    onClick: () => openCollection("companies", null),
+                  },
+                ]}
+                onBackToParent={() => openCollection("companies", null)}
+                folders={(dmsRefs?.documentFolders ?? []).filter(
+                  (f) =>
+                    f.workspaceId === selectedCompanyId &&
+                    f.scopeType === "company",
+                )}
+                documents={localDocuments.filter(
+                  (d) => d.workspaceId === selectedCompanyId && !d.projectId,
+                )}
+                r2Configured={r2Configured}
+                virtualProjectsFolder={{
+                  projects: companyProjects,
+                  onOpenProject: (pid) => setSelectedProjectId(pid),
+                }}
+              />
+            );
+          })()}
+
+        {/* 2c. TOP-LEVEL PROJECTS VAULT */}
+        {activeNavTab === "projects" &&
+          (() => {
+            const allProjects = dmsRefs?.projects ?? [];
+            const selectedProject = selectedProjectId
+              ? allProjects.find((p) => p.id === selectedProjectId) ?? null
+              : null;
+
+            if (selectedProject) {
+              return (
+                <NestedFolderExplorer
+                  workspaceId={selectedProject.workspaceId}
+                  scopeType="project"
+                  projectId={selectedProject.id}
+                  rootLabel={selectedProject.name}
+                  breadcrumbPrefix={[
+                    {
+                      label: "Documents",
+                      onClick: () => openCollection("library"),
+                    },
+                    {
+                      label: "Projects",
+                      onClick: () => setSelectedProjectId(null),
+                    },
+                  ]}
+                  onBackToParent={() => setSelectedProjectId(null)}
+                  folders={(dmsRefs?.documentFolders ?? []).filter(
+                    (f) =>
+                      f.workspaceId === selectedProject.workspaceId &&
+                      f.scopeType === "project" &&
+                      f.projectId === selectedProject.id,
+                  )}
+                  documents={localDocuments.filter(
+                    (d) =>
+                      d.workspaceId === selectedProject.workspaceId &&
+                      d.projectId === selectedProject.id,
+                  )}
+                  r2Configured={r2Configured}
+                />
+              );
+            }
+
+            return (
+              <div className="space-y-4">
+                <div className="flex items-center gap-2 text-xs text-[var(--muted-foreground)]">
+                  <button
+                    type="button"
+                    onClick={() => openCollection("library")}
+                    className="inline-flex items-center gap-1 hover:text-[var(--foreground)] cursor-pointer"
+                  >
+                    <Home className="h-3.5 w-3.5" />
+                    Library
+                  </button>
+                  <ChevronRight className="h-3.5 w-3.5" />
+                  <span className="font-semibold text-[var(--foreground)]">
+                    Projects
+                  </span>
+                </div>
+                {allProjects.length === 0 ? (
+                  <Card className="p-8 text-center text-xs text-[var(--muted-foreground)]">
+                    No projects found across your workspaces.
+                  </Card>
+                ) : (
+                  <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+                    {allProjects.map((proj) => {
+                      const comp = workspaces.find(
+                        (w) => w.id === proj.workspaceId,
+                      );
+                      const projFileCount = localDocuments.filter(
+                        (d) => d.projectId === proj.id,
+                      ).length;
+                      return (
+                        <button
+                          key={proj.id}
+                          type="button"
+                          onClick={() => setSelectedProjectId(proj.id)}
+                          className="group text-left cursor-pointer"
+                        >
+                          <Card className="h-full border-[var(--border)] bg-[var(--surface)] p-4 transition-all hover:border-[var(--net-border)] hover:shadow-sm">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--net-bg)] text-[var(--net-accent)]">
+                                  <FolderKanban className="h-4 w-4" />
+                                </div>
+                                <div className="min-w-0">
+                                  <div className="truncate text-sm font-semibold text-[var(--foreground)] group-hover:underline">
+                                    {proj.name}
+                                  </div>
+                                  <div className="truncate text-[11px] text-[var(--muted-foreground)]">
+                                    {comp?.name ?? "Company"}
+                                  </div>
+                                </div>
+                              </div>
+                              <Badge variant="neutral">
+                                {projFileCount} files
+                              </Badge>
+                            </div>
+                          </Card>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+        {/* 2d. PROPERTY DOCUMENTS VAULT */}
+        {activeNavTab === "property" &&
+          (() => {
+            const allProps = dmsRefs?.properties ?? [];
+            const selectedProp = selectedPropertyId
+              ? allProps.find((p) => p.id === selectedPropertyId) ?? null
+              : null;
+
+            if (selectedProp) {
+              return (
+                <div className="space-y-3">
+                  <div className="flex justify-end">
+                    <Link
+                      href={`/properties/${selectedProp.id}`}
+                      className="text-xs font-medium text-[var(--primary)] hover:underline"
+                    >
+                      Open {selectedProp.name} Profile &amp; Land Finance →
+                    </Link>
+                  </div>
+                  <NestedFolderExplorer
+                    workspaceId={selectedProp.workspaceId}
+                    scopeType="property"
+                    propertyId={selectedProp.id}
+                    rootLabel={selectedProp.name}
+                    breadcrumbPrefix={[
+                      {
+                        label: "Documents",
+                        onClick: () => openCollection("library"),
+                      },
+                      {
+                        label: "Property Documents",
+                        onClick: () => setSelectedPropertyId(null),
+                      },
+                    ]}
+                    onBackToParent={() => setSelectedPropertyId(null)}
+                    folders={(dmsRefs?.documentFolders ?? []).filter(
+                      (f) =>
+                        f.workspaceId === selectedProp.workspaceId &&
+                        f.scopeType === "property" &&
+                        f.propertyId === selectedProp.id,
+                    )}
+                    documents={localDocuments.filter(
+                      (d) =>
+                        d.propertyId === selectedProp.id ||
+                        (d.associations ?? []).some(
+                          (a) => a.propertyId === selectedProp.id,
+                        ),
+                    )}
+                    r2Configured={r2Configured}
+                  />
+                </div>
+              );
+            }
+
+            return (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs text-[var(--muted-foreground)]">
+                    <button
+                      type="button"
+                      onClick={() => openCollection("library")}
+                      className="inline-flex items-center gap-1 hover:text-[var(--foreground)] cursor-pointer"
+                    >
+                      <Home className="h-3.5 w-3.5" />
+                      Library
+                    </button>
+                    <ChevronRight className="h-3.5 w-3.5" />
+                    <span className="font-semibold text-[var(--foreground)]">
+                      Property Documents
+                    </span>
+                  </div>
+                  <Link
+                    href="/properties"
+                    className="text-xs font-medium text-[var(--primary)] hover:underline"
+                  >
+                    Manage Properties &amp; Land Finance →
+                  </Link>
+                </div>
+
+                {allProps.length === 0 ? (
+                  <Card className="p-8 text-center text-xs text-[var(--muted-foreground)]">
+                    No properties created yet.{" "}
+                    <Link href="/properties" className="underline">
+                      Create your first property
+                    </Link>{" "}
+                    to organize property documents.
+                  </Card>
+                ) : (
+                  <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+                    {allProps.map((prop) => {
+                      const propFileCount = localDocuments.filter(
+                        (d) => d.propertyId === prop.id,
+                      ).length;
+                      return (
+                        <Card
+                          key={prop.id}
+                          className="flex flex-col justify-between gap-3 border-[var(--border)] bg-[var(--surface)] p-4"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setSelectedPropertyId(prop.id)}
+                            className="group text-left cursor-pointer"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--money-in-bg)] text-[var(--money-in-accent)]">
+                                  <Landmark className="h-4 w-4" />
+                                </div>
+                                <div className="min-w-0">
+                                  <div className="truncate text-sm font-semibold text-[var(--foreground)] group-hover:underline">
+                                    {prop.name}
+                                  </div>
+                                  <div className="flex items-center gap-1 truncate text-[11px] text-[var(--muted-foreground)]">
+                                    <MapPin className="h-3 w-3 shrink-0" />
+                                    {prop.location || prop.workspaceName}
+                                  </div>
+                                </div>
+                              </div>
+                              <Badge variant="positive">
+                                {propFileCount} files
+                              </Badge>
+                            </div>
+                          </button>
+                          <div className="flex items-center justify-between border-t border-[var(--border)] pt-2 text-[11px]">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedPropertyId(prop.id)}
+                              className="font-medium text-[var(--foreground)] hover:underline cursor-pointer"
+                            >
+                              Open Folders →
+                            </button>
+                            <Link
+                              href={`/properties/${prop.id}`}
+                              className="text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:underline"
+                            >
+                              Land Finance
+                            </Link>
+                          </div>
+                        </Card>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+        {/* 2e. DEDICATED AUDIO FILES COLLECTION */}
+        {activeNavTab === "audio" && (
+          <div className="space-y-4">
+            <div className="flex items-center gap-2 text-xs text-[var(--muted-foreground)]">
+              <button
+                type="button"
+                onClick={() => openCollection("library")}
+                className="inline-flex items-center gap-1 hover:text-[var(--foreground)] cursor-pointer"
+              >
+                <Home className="h-3.5 w-3.5" />
+                Library
+              </button>
+              <ChevronRight className="h-3.5 w-3.5" />
+              <span className="font-semibold text-[var(--foreground)]">
+                Audio Files ({audioDocs.length})
+              </span>
+            </div>
+            {audioDocs.length === 0 ? (
+              <Card className="p-8 text-center text-xs text-[var(--muted-foreground)]">
+                No audio files or lead voice notes recorded yet.
+              </Card>
+            ) : (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {audioDocs.map((doc) => (
+                  <Card
+                    key={doc.id}
+                    className="flex flex-col justify-between gap-2.5 border-[var(--border)] bg-[var(--surface)] p-4 text-xs"
+                  >
+                    <div className="flex items-start gap-2.5">
+                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#FBE4EF] text-[#6E2E4E]">
+                        <Mic className="h-4 w-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="truncate font-semibold text-[var(--foreground)]">
+                          {doc.title || doc.fileName}
+                        </div>
+                        <div className="truncate text-[11px] text-[var(--muted-foreground)]">
+                          {doc.workspaceName} · {formatBytes(doc.fileSizeBytes)}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between border-t border-[var(--border)] pt-2">
+                      <a
+                        href={`/api/documents/${doc.id}/content`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 font-medium text-[var(--foreground)] hover:underline"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        Play / Open
+                      </a>
+                      {doc.leadId ? (
+                        <Link
+                          href={`/leads/${doc.leadId}`}
+                          className="font-medium text-[var(--primary)] hover:underline"
+                        >
+                          Open Lead →
+                        </Link>
+                      ) : (
+                        <span className="text-[var(--muted-foreground)]">
+                          Unlinked audio
+                        </span>
+                      )}
+                    </div>
+                  </Card>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 2f. DEDICATED PAYMENT PROOFS COLLECTION */}
+        {activeNavTab === "proofs" && (
+          <div className="space-y-4">
+            <div className="flex items-center gap-2 text-xs text-[var(--muted-foreground)]">
+              <button
+                type="button"
+                onClick={() => openCollection("library")}
+                className="inline-flex items-center gap-1 hover:text-[var(--foreground)] cursor-pointer"
+              >
+                <Home className="h-3.5 w-3.5" />
+                Library
+              </button>
+              <ChevronRight className="h-3.5 w-3.5" />
+              <span className="font-semibold text-[var(--foreground)]">
+                Payment Proofs ({proofDocs.length})
+              </span>
+            </div>
+            {proofDocs.length === 0 ? (
+              <Card className="p-8 text-center text-xs text-[var(--muted-foreground)]">
+                No payment proofs uploaded yet.
+              </Card>
+            ) : (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {proofDocs.map((doc) => (
+                  <Card
+                    key={doc.id}
+                    className="flex flex-col justify-between gap-2.5 border-[var(--border)] bg-[var(--surface)] p-4 text-xs"
+                  >
+                    <div className="flex items-start gap-2.5">
+                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--money-in-bg)] text-[var(--money-in-accent)]">
+                        <ReceiptIndianRupee className="h-4 w-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="truncate font-semibold text-[var(--foreground)]">
+                          {doc.title || doc.fileName}
+                        </div>
+                        <div className="truncate text-[11px] text-[var(--muted-foreground)]">
+                          {doc.transactionPurpose || doc.workspaceName}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between border-t border-[var(--border)] pt-2">
+                      <a
+                        href={`/api/documents/${doc.id}/content`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 font-medium text-[var(--foreground)] hover:underline"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        Open Proof
+                      </a>
+                      {doc.transactionId ? (
+                        <Link
+                          href={`/money/${doc.transactionId}`}
+                          className="font-medium text-[var(--primary)] hover:underline"
+                        >
+                          Open Transaction →
+                        </Link>
+                      ) : (
+                        <span className="text-[var(--muted-foreground)]">
+                          No linked tx
+                        </span>
+                      )}
+                    </div>
+                  </Card>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* 2. COMPANIES DIRECTORY (When Companies tab clicked without a selected company) */}
         {activeNavTab === "companies" && !selectedCompanyId && (
           <div className="space-y-4">
@@ -1488,29 +2124,12 @@ export function DocumentsManager({
                 <Home className="h-3.5 w-3.5" />
                 Library
               </button>
-              {activeNavTab === "companies" && activeCompany ? (
-                <>
-                  <ChevronRight className="h-3.5 w-3.5" />
-                  <button
-                    type="button"
-                    onClick={() => openCollection("companies", null)}
-                    className="hover:text-[var(--foreground)] cursor-pointer"
-                  >
-                    Companies
-                  </button>
-                  <ChevronRight className="h-3.5 w-3.5" />
-                  <span className="font-semibold text-[var(--foreground)]">
-                    {activeCompany.name}
-                  </span>
-                </>
-              ) : (
-                <>
-                  <ChevronRight className="h-3.5 w-3.5" />
-                  <span className="font-semibold text-[var(--foreground)]">
-                    {collectionTitle}
-                  </span>
-                </>
-              )}
+              <>
+                <ChevronRight className="h-3.5 w-3.5" />
+                <span className="font-semibold text-[var(--foreground)]">
+                  {collectionTitle}
+                </span>
+              </>
               {selectedFolderFilter !== "all" && (
                 <>
                   <ChevronRight className="h-3.5 w-3.5" />
@@ -1553,19 +2172,12 @@ export function DocumentsManager({
                     size="sm"
                     onClick={() =>
                       openUploadDialog({
-                        kind:
-                          activeNavTab === "property"
-                            ? "property"
-                            : activeNavTab === "companies" && selectedCompanyId
-                              ? "company"
-                              : "personal",
+                        kind: "personal",
                         workspaceId: selectedCompanyId ?? defaultPersonalId,
                         category:
                           selectedFolderFilter !== "all"
                             ? selectedFolderFilter
-                            : activeNavTab === "property"
-                              ? "property_documents"
-                              : "other",
+                            : "other",
                       })
                     }
                   >
@@ -1618,43 +2230,7 @@ export function DocumentsManager({
               </div>
             )}
 
-            {/* Property Grouping Strip (when inside Property Documents) */}
-            {activeNavTab === "property" && propertyGroups.length > 0 && (
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">
-                  By Property:
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setSelectedPropertyGroup("all")}
-                  className={cn(
-                    "rounded-lg border px-2.5 py-1 text-[11px] font-medium cursor-pointer",
-                    selectedPropertyGroup === "all"
-                      ? "border-[var(--money-in-border)] bg-[var(--money-in-bg)] text-[var(--money-in-text)]"
-                      : "border-[var(--border)] bg-[var(--surface)] text-[var(--muted-foreground)]",
-                  )}
-                >
-                  All Properties
-                </button>
-                {propertyGroups.map((pg) => (
-                  <button
-                    key={pg.key}
-                    type="button"
-                    onClick={() => setSelectedPropertyGroup(pg.key)}
-                    className={cn(
-                      "rounded-lg border px-2.5 py-1 text-[11px] font-medium cursor-pointer",
-                      selectedPropertyGroup === pg.key
-                        ? "border-[var(--money-in-border)] bg-[var(--money-in-bg)] text-[var(--money-in-text)]"
-                        : "border-[var(--border)] bg-[var(--surface)] text-[var(--muted-foreground)]",
-                    )}
-                  >
-                    {pg.label} ({pg.count})
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {/* Search & View Toggle Bar */}
+            {/* Documents Grid or List */}
             <div className="rounded-2xl bg-[var(--surface)] p-3.5 shadow-2xs space-y-2.5">
                 <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
                   <div className="relative flex-1">
@@ -1832,12 +2408,7 @@ export function DocumentsManager({
                   r2Configured
                     ? () =>
                         openUploadDialog({
-                          kind:
-                            activeNavTab === "property"
-                              ? "property"
-                              : activeNavTab === "companies" && selectedCompanyId
-                                ? "company"
-                                : "personal",
+                          kind: "personal",
                           workspaceId: selectedCompanyId ?? defaultPersonalId,
                         })
                     : undefined

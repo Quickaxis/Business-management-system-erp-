@@ -1106,6 +1106,7 @@ export async function insertDocumentMetadataWithStorageRollback(
     propertyId?: string | null;
     leadId?: string | null;
     projectFolderId?: string | null;
+    folderId?: string | null;
     docSection?: string | null;
     isPersonalVault?: boolean;
   },
@@ -1135,6 +1136,7 @@ export async function insertDocumentMetadataWithStorageRollback(
       ...(params.projectFolderId !== undefined
         ? { project_folder_id: params.projectFolderId }
         : {}),
+      ...(params.folderId !== undefined ? { folder_id: params.folderId } : {}),
       ...(params.docSection !== undefined ? { doc_section: params.docSection } : {}),
       ...(params.isPersonalVault !== undefined
         ? { is_personal_vault: params.isPersonalVault }

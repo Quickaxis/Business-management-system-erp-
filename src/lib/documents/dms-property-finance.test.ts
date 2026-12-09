@@ -6,7 +6,20 @@ import {
   resolveDocumentSection,
 } from "./classification.ts";
 import { computePropertyLandFinanceSummary } from "../properties/land-finance.ts";
-import type { DocumentMetadataRecord } from "../../types/workspace.ts";
+import {
+  canDeleteFolder,
+  getFolderBreadcrumbs,
+  isAudioVaultDocument,
+  isPaymentProofDocument,
+  isStrictlyPersonalDocument,
+  validateDocumentMoveToFolder,
+  validateFolderMove,
+  wouldCreateFolderCycle,
+} from "./folders.ts";
+import type {
+  DocumentFolderRecord,
+  DocumentMetadataRecord,
+} from "../../types/workspace.ts";
 
 function makeDoc(
   overrides: Partial<DocumentMetadataRecord> = {},
@@ -235,5 +248,100 @@ describe("Property Land Finance Calculations", () => {
     assert.ok(regRow);
     assert.equal(regRow.overBudget, true);
     assert.equal(regRow.remainingAmount, -50000.25);
+  });
+});
+
+function makeFolder(
+  overrides: Partial<DocumentFolderRecord> = {},
+): DocumentFolderRecord {
+  return {
+    id: "f-1",
+    workspaceId: "ws-1",
+    parentFolderId: null,
+    scopeType: "project",
+    projectId: "proj-1",
+    propertyId: null,
+    name: "Legal Documents",
+    createdBy: null,
+    createdAt: "2026-12-09T00:00:00.000Z",
+    updatedAt: "2026-12-09T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
+describe("Nested Folder Hierarchy, Cycle Prevention & Vault Isolation", () => {
+  it("prevents circular folder nesting and resolves breadcrumbs accurately", () => {
+    const root = makeFolder({ id: "f-root", name: "Legal Documents" });
+    const child = makeFolder({ id: "f-child", parentFolderId: "f-root", name: "Deeds" });
+    const grand = makeFolder({ id: "f-grand", parentFolderId: "f-child", name: "2026" });
+    const folders = [root, child, grand];
+
+    assert.equal(wouldCreateFolderCycle(folders, "f-root", "f-root"), true);
+    assert.equal(wouldCreateFolderCycle(folders, "f-root", "f-child"), true);
+    assert.equal(wouldCreateFolderCycle(folders, "f-root", "f-grand"), true);
+    assert.equal(wouldCreateFolderCycle(folders, "f-grand", "f-root"), false);
+
+    const crumbs = getFolderBreadcrumbs(folders, "f-grand").map((f) => f.name);
+    assert.deepEqual(crumbs, ["Legal Documents", "Deeds", "2026"]);
+  });
+
+  it("blocks cross-workspace, cross-project, and cyclic folder/file moves", () => {
+    const f1 = makeFolder({ id: "f-1", workspaceId: "ws-1", scopeType: "project", projectId: "proj-1" });
+    const f2 = makeFolder({ id: "f-2", workspaceId: "ws-2", scopeType: "project", projectId: "proj-2" });
+    const f3 = makeFolder({ id: "f-3", workspaceId: "ws-1", scopeType: "project", projectId: "proj-other" });
+    const f4 = makeFolder({ id: "f-4", workspaceId: "ws-1", scopeType: "project", projectId: "proj-1", parentFolderId: "f-1" });
+    const folders = [f1, f2, f3, f4];
+
+    assert.equal(validateFolderMove(folders, "f-1", "f-2").ok, false);
+    assert.equal(validateFolderMove(folders, "f-1", "f-3").ok, false);
+    assert.equal(validateFolderMove(folders, "f-1", "f-4").ok, false);
+    assert.equal(validateFolderMove(folders, "f-4", null).ok, true);
+
+    const doc = makeDoc({ workspaceId: "ws-1", projectId: "proj-1" });
+    assert.equal(validateDocumentMoveToFolder(doc, f2).ok, false);
+    assert.equal(validateDocumentMoveToFolder(doc, f3).ok, false);
+    assert.equal(validateDocumentMoveToFolder(doc, f4).ok, true);
+  });
+
+  it("prevents deleting non-empty folders containing subfolders or files", () => {
+    const parent = makeFolder({ id: "f-parent" });
+    const child = makeFolder({ id: "f-child", parentFolderId: "f-parent" });
+    const empty = makeFolder({ id: "f-empty" });
+    const docInChild = makeDoc({ id: "d-1", folderId: "f-child" });
+
+    assert.equal(canDeleteFolder([parent, child, empty], [docInChild], "f-parent").ok, false);
+    assert.equal(canDeleteFolder([parent, child, empty], [docInChild], "f-child").ok, false);
+    assert.equal(canDeleteFolder([parent, child, empty], [docInChild], "f-empty").ok, true);
+  });
+
+  it("keeps Audio Files and Payment Proofs completely separate from My Personal", () => {
+    const personalWs = new Set(["ws-personal"]);
+    const voiceNote = makeDoc({
+      workspaceId: "ws-personal",
+      category: "audio_notes",
+      leadId: "lead-1",
+      mimeType: "audio/webm",
+      docSection: "lead",
+      isPersonalVault: false,
+    });
+    const proof = makeDoc({
+      workspaceId: "ws-personal",
+      category: "payment_proofs",
+      transactionId: "tx-1",
+      docSection: "financial_proof",
+      isPersonalVault: false,
+    });
+    const personalIdCard = makeDoc({
+      workspaceId: "ws-personal",
+      category: "agreements",
+      docSection: "personal",
+      isPersonalVault: true,
+    });
+
+    assert.equal(isStrictlyPersonalDocument(voiceNote, personalWs), false);
+    assert.equal(isAudioVaultDocument(voiceNote), true);
+    assert.equal(isStrictlyPersonalDocument(proof, personalWs), false);
+    assert.equal(isPaymentProofDocument(proof), true);
+    assert.equal(isStrictlyPersonalDocument(personalIdCard, personalWs), true);
   });
 });

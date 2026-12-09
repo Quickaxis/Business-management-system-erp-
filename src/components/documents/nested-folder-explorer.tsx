@@ -1,0 +1,1147 @@
+"use client";
+
+import * as React from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import {
+  ArrowLeft,
+  ChevronRight,
+  Download,
+  Edit3,
+  Eye,
+  FileText,
+  Folder,
+  FolderInput,
+  FolderKanban,
+  FolderPlus,
+  LayoutGrid,
+  List,
+  Loader2,
+  Search,
+  Sparkles,
+  Trash2,
+  UploadCloud,
+} from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import {
+  createDocumentFolderAction,
+  deleteDocumentFolderAction,
+  moveDocumentFolderAction,
+  moveDocumentToFolderAction,
+  renameDocumentFolderAction,
+  seedStarterFoldersAction,
+  touchDocumentAccessedAction,
+} from "@/lib/actions/business-actions";
+import {
+  getFolderBreadcrumbs,
+  STARTER_FOLDERS_BY_SCOPE,
+  wouldCreateFolderCycle,
+} from "@/lib/documents/folders";
+import { formatDate } from "@/lib/format";
+import { uploadDocumentToR2Client } from "@/lib/r2/upload-proof-client";
+import { SELECT_CONTROL_CLASS } from "@/lib/theme/palette";
+import { cn } from "@/lib/utils";
+import type {
+  DocumentCategory,
+  DocumentFolderRecord,
+  DocumentFolderScopeType,
+  DocumentMetadataRecord,
+} from "@/types/workspace";
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function NestedFolderExplorer({
+  workspaceId,
+  scopeType,
+  projectId = null,
+  propertyId = null,
+  rootLabel,
+  breadcrumbPrefix = [],
+  onBackToParent,
+  folders: initialFolders,
+  documents: initialDocuments,
+  r2Configured,
+  virtualProjectsFolder,
+}: {
+  workspaceId: string;
+  scopeType: DocumentFolderScopeType;
+  projectId?: string | null;
+  propertyId?: string | null;
+  rootLabel: string;
+  breadcrumbPrefix?: Array<{ label: string; onClick: () => void }>;
+  onBackToParent?: () => void;
+  folders: DocumentFolderRecord[];
+  documents: DocumentMetadataRecord[];
+  r2Configured: boolean;
+  virtualProjectsFolder?: {
+    projects: Array<{ id: string; name: string; status: string }>;
+    onOpenProject: (projectId: string) => void;
+  };
+}) {
+  const router = useRouter();
+  const [folderOverrides, setFolderOverrides] = React.useState<{
+    upserted: Record<string, DocumentFolderRecord>;
+    deletedIds: Record<string, true>;
+  }>({ upserted: {}, deletedIds: {} });
+
+  const folders = React.useMemo(() => {
+    const baseMap = new Map<string, DocumentFolderRecord>();
+    for (const f of initialFolders) {
+      if (!folderOverrides.deletedIds[f.id]) {
+        baseMap.set(f.id, f);
+      }
+    }
+    for (const f of Object.values(folderOverrides.upserted)) {
+      if (!folderOverrides.deletedIds[f.id]) {
+        baseMap.set(f.id, f);
+      }
+    }
+    return Array.from(baseMap.values());
+  }, [initialFolders, folderOverrides]);
+
+  const [docFolderOverrides, setDocFolderOverrides] = React.useState<
+    Record<string, string | null>
+  >({});
+  const documents = React.useMemo(
+    () =>
+      initialDocuments.map((d) =>
+        d.id in docFolderOverrides
+          ? { ...d, folderId: docFolderOverrides[d.id] }
+          : d,
+      ),
+    [initialDocuments, docFolderOverrides],
+  );
+
+  const scopeKey = `${workspaceId}:${scopeType}:${projectId ?? ""}:${propertyId ?? ""}`;
+  const [navState, setNavState] = React.useState<{
+    scopeKey: string;
+    currentFolderId: string | null;
+    inVirtualProjects: boolean;
+    search: string;
+  }>({
+    scopeKey,
+    currentFolderId: null,
+    inVirtualProjects: false,
+    search: "",
+  });
+
+  const currentFolderId =
+    navState.scopeKey === scopeKey ? navState.currentFolderId : null;
+  const inVirtualProjects =
+    navState.scopeKey === scopeKey ? navState.inVirtualProjects : false;
+  const search = navState.scopeKey === scopeKey ? navState.search : "";
+
+  function setCurrentFolderId(folderId: string | null) {
+    setNavState((prev) => ({
+      scopeKey,
+      currentFolderId: folderId,
+      inVirtualProjects: prev.scopeKey === scopeKey ? prev.inVirtualProjects : false,
+      search: prev.scopeKey === scopeKey ? prev.search : "",
+    }));
+  }
+
+  function setInVirtualProjects(val: boolean) {
+    setNavState((prev) => ({
+      scopeKey,
+      currentFolderId: prev.scopeKey === scopeKey ? prev.currentFolderId : null,
+      inVirtualProjects: val,
+      search: prev.scopeKey === scopeKey ? prev.search : "",
+    }));
+  }
+
+  function setSearch(val: string) {
+    setNavState((prev) => ({
+      scopeKey,
+      currentFolderId: prev.scopeKey === scopeKey ? prev.currentFolderId : null,
+      inVirtualProjects: prev.scopeKey === scopeKey ? prev.inVirtualProjects : false,
+      search: val,
+    }));
+  }
+
+  const [viewMode, setViewMode] = React.useState<"grid" | "list">("grid");
+  const [feedback, setFeedback] = React.useState<{
+    kind: "success" | "error";
+    text: string;
+  } | null>(null);
+
+  // Create folder dialog
+  const [createOpen, setCreateOpen] = React.useState(false);
+  const [newFolderName, setNewFolderName] = React.useState("");
+  const [creating, setCreating] = React.useState(false);
+
+  // Rename folder dialog
+  const [renameTarget, setRenameTarget] =
+    React.useState<DocumentFolderRecord | null>(null);
+  const [renameValue, setRenameValue] = React.useState("");
+  const [renaming, setRenaming] = React.useState(false);
+
+  // Move folder dialog
+  const [moveFolderTarget, setMoveFolderTarget] =
+    React.useState<DocumentFolderRecord | null>(null);
+  const [moveFolderDestId, setMoveFolderDestId] = React.useState<string>("");
+  const [movingFolder, setMovingFolder] = React.useState(false);
+
+  // Move file dialog
+  const [moveFileTarget, setMoveFileTarget] =
+    React.useState<DocumentMetadataRecord | null>(null);
+  const [moveFileDestId, setMoveFileDestId] = React.useState<string>("");
+  const [movingFile, setMovingFile] = React.useState(false);
+
+  // Upload files dialog
+  const [uploadOpen, setUploadOpen] = React.useState(false);
+  const [uploadFiles, setUploadFiles] = React.useState<File[]>([]);
+  const [uploadCategory, setUploadCategory] =
+    React.useState<DocumentCategory>("other");
+  const [uploading, setUploading] = React.useState(false);
+
+  // Starter folders seeding
+  const [seeding, setSeeding] = React.useState(false);
+
+  const scopedFolders = React.useMemo(
+    () =>
+      folders.filter(
+        (f) =>
+          f.workspaceId === workspaceId &&
+          f.scopeType === scopeType &&
+          (f.projectId ?? null) === (projectId ?? null) &&
+          (f.propertyId ?? null) === (propertyId ?? null),
+      ),
+    [folders, workspaceId, scopeType, projectId, propertyId],
+  );
+
+  const breadcrumbs = React.useMemo(
+    () => getFolderBreadcrumbs(scopedFolders, currentFolderId),
+    [scopedFolders, currentFolderId],
+  );
+
+  const q = search.trim().toLowerCase();
+
+  const childFolders = React.useMemo(() => {
+    const list = scopedFolders.filter(
+      (f) => (f.parentFolderId ?? null) === currentFolderId,
+    );
+    if (!q) return list;
+    return list.filter((f) => f.name.toLowerCase().includes(q));
+  }, [scopedFolders, currentFolderId, q]);
+
+  const currentFiles = React.useMemo(() => {
+    const list = documents.filter((d) => {
+      const folderId = d.folderId ?? null;
+      return folderId === currentFolderId;
+    });
+    if (!q) return list;
+    return list.filter(
+      (d) =>
+        (d.title || "").toLowerCase().includes(q) ||
+        d.fileName.toLowerCase().includes(q),
+    );
+  }, [documents, currentFolderId, q]);
+
+  function getFolderStats(folderId: string) {
+    const subCount = scopedFolders.filter(
+      (f) => f.parentFolderId === folderId,
+    ).length;
+    const fileCount = documents.filter((d) => d.folderId === folderId).length;
+    return { subCount, fileCount };
+  }
+
+  function handleBack() {
+    if (inVirtualProjects) {
+      setInVirtualProjects(false);
+      return;
+    }
+    if (currentFolderId) {
+      const cur = scopedFolders.find((f) => f.id === currentFolderId);
+      setCurrentFolderId(cur?.parentFolderId ?? null);
+      return;
+    }
+    onBackToParent?.();
+  }
+
+  async function handleCreateFolder(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newFolderName.trim()) return;
+    setCreating(true);
+    setFeedback(null);
+    const res = await createDocumentFolderAction({
+      workspaceId,
+      parentFolderId: currentFolderId,
+      scopeType,
+      projectId,
+      propertyId,
+      name: newFolderName.trim(),
+    });
+    setCreating(false);
+    if (res.status === "error" || !res.data) {
+      setFeedback({
+        kind: "error",
+        text: res.message ?? "Unable to create folder.",
+      });
+      return;
+    }
+    const created = res.data;
+    setFolderOverrides((prev) => ({
+      ...prev,
+      upserted: { ...prev.upserted, [created.id]: created },
+    }));
+    setNewFolderName("");
+    setCreateOpen(false);
+    router.refresh();
+  }
+
+  async function handleSeedStarters() {
+    setSeeding(true);
+    setFeedback(null);
+    const res = await seedStarterFoldersAction({
+      workspaceId,
+      scopeType,
+      projectId,
+      propertyId,
+      parentFolderId: currentFolderId,
+    });
+    setSeeding(false);
+    if (res.status === "error") {
+      setFeedback({
+        kind: "error",
+        text: res.message ?? "Unable to add starter folders.",
+      });
+      return;
+    }
+    if (res.data && res.data.length > 0) {
+      const added = res.data;
+      setFolderOverrides((prev) => {
+        const nextUpserted = { ...prev.upserted };
+        for (const f of added) nextUpserted[f.id] = f;
+        return { ...prev, upserted: nextUpserted };
+      });
+    }
+    router.refresh();
+  }
+
+  async function handleRenameFolder(e: React.FormEvent) {
+    e.preventDefault();
+    if (!renameTarget || !renameValue.trim()) return;
+    setRenaming(true);
+    setFeedback(null);
+    const res = await renameDocumentFolderAction({
+      workspaceId,
+      folderId: renameTarget.id,
+      name: renameValue.trim(),
+    });
+    setRenaming(false);
+    if (res.status === "error" || !res.data) {
+      setFeedback({
+        kind: "error",
+        text: res.message ?? "Unable to rename folder.",
+      });
+      return;
+    }
+    const updated = res.data;
+    setFolderOverrides((prev) => ({
+      ...prev,
+      upserted: { ...prev.upserted, [updated.id]: updated },
+    }));
+    setRenameTarget(null);
+    router.refresh();
+  }
+
+  async function handleMoveFolder(e: React.FormEvent) {
+    e.preventDefault();
+    if (!moveFolderTarget) return;
+    setMovingFolder(true);
+    setFeedback(null);
+    const targetParentId = moveFolderDestId || null;
+    const res = await moveDocumentFolderAction({
+      workspaceId,
+      folderId: moveFolderTarget.id,
+      targetParentId,
+    });
+    setMovingFolder(false);
+    if (res.status === "error" || !res.data) {
+      setFeedback({
+        kind: "error",
+        text: res.message ?? "Unable to move folder.",
+      });
+      return;
+    }
+    const moved = res.data;
+    setFolderOverrides((prev) => ({
+      ...prev,
+      upserted: { ...prev.upserted, [moved.id]: moved },
+    }));
+    setMoveFolderTarget(null);
+    router.refresh();
+  }
+
+  async function handleDeleteFolder(folder: DocumentFolderRecord) {
+    setFeedback(null);
+    const res = await deleteDocumentFolderAction({
+      workspaceId,
+      folderId: folder.id,
+    });
+    if (res.status === "error") {
+      setFeedback({
+        kind: "error",
+        text: res.message ?? "Unable to delete folder.",
+      });
+      return;
+    }
+    setFolderOverrides((prev) => ({
+      ...prev,
+      deletedIds: { ...prev.deletedIds, [folder.id]: true },
+    }));
+    if (currentFolderId === folder.id) {
+      setCurrentFolderId(folder.parentFolderId ?? null);
+    }
+    router.refresh();
+  }
+
+  async function handleMoveFile(e: React.FormEvent) {
+    e.preventDefault();
+    if (!moveFileTarget) return;
+    setMovingFile(true);
+    setFeedback(null);
+    const targetFolderId = moveFileDestId || null;
+    const res = await moveDocumentToFolderAction({
+      workspaceId,
+      documentId: moveFileTarget.id,
+      targetFolderId,
+    });
+    setMovingFile(false);
+    if (res.status === "error") {
+      setFeedback({
+        kind: "error",
+        text: res.message ?? "Unable to move file.",
+      });
+      return;
+    }
+    setDocFolderOverrides((prev) => ({
+      ...prev,
+      [moveFileTarget.id]: targetFolderId,
+    }));
+    setMoveFileTarget(null);
+    router.refresh();
+  }
+
+  async function handleUploadFiles(e: React.FormEvent) {
+    e.preventDefault();
+    if (uploadFiles.length === 0) return;
+    setUploading(true);
+    setFeedback(null);
+    let successCount = 0;
+    const errors: string[] = [];
+
+    for (const file of uploadFiles) {
+      const res = await uploadDocumentToR2Client({
+        file,
+        workspaceId,
+        category: uploadCategory,
+        title: file.name.replace(/\.[^/.]+$/, ""),
+        projectId,
+        propertyId,
+        folderId: currentFolderId,
+        docSection: scopeType,
+        isPersonalVault: scopeType === "personal",
+      });
+      if (res.ok) {
+        successCount += 1;
+      } else {
+        errors.push(`${file.name}: ${res.error}`);
+      }
+    }
+
+    setUploading(false);
+    if (errors.length > 0) {
+      setFeedback({ kind: "error", text: errors.join(" · ") });
+    } else if (successCount > 0) {
+      setFeedback({
+        kind: "success",
+        text: `Uploaded ${successCount} file${successCount === 1 ? "" : "s"}.`,
+      });
+      setUploadOpen(false);
+      setUploadFiles([]);
+      router.refresh();
+    }
+  }
+
+  const starterNames = STARTER_FOLDERS_BY_SCOPE[scopeType] ?? [];
+
+  return (
+    <div className="space-y-4">
+      {/* Breadcrumb & Back Row */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          {(onBackToParent || currentFolderId || inVirtualProjects) && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={handleBack}
+              className="mr-1 h-7 px-2.5 text-xs"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              Back
+            </Button>
+          )}
+          {breadcrumbPrefix.map((item, idx) => (
+            <React.Fragment key={`${item.label}-${idx}`}>
+              <button
+                type="button"
+                onClick={item.onClick}
+                className="font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:underline cursor-pointer"
+              >
+                {item.label}
+              </button>
+              <ChevronRight className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+            </React.Fragment>
+          ))}
+          <button
+            type="button"
+            onClick={() => {
+              setCurrentFolderId(null);
+              setInVirtualProjects(false);
+            }}
+            className={cn(
+              "font-semibold cursor-pointer",
+              !currentFolderId && !inVirtualProjects
+                ? "text-[var(--foreground)]"
+                : "text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:underline",
+            )}
+          >
+            {rootLabel}
+          </button>
+          {inVirtualProjects && (
+            <>
+              <ChevronRight className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+              <span className="font-semibold text-[var(--foreground)]">
+                Projects
+              </span>
+            </>
+          )}
+          {breadcrumbs.map((crumb, idx) => (
+            <React.Fragment key={crumb.id}>
+              <ChevronRight className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+              <button
+                type="button"
+                onClick={() => setCurrentFolderId(crumb.id)}
+                className={cn(
+                  "cursor-pointer",
+                  idx === breadcrumbs.length - 1
+                    ? "font-semibold text-[var(--foreground)]"
+                    : "font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:underline",
+                )}
+              >
+                {crumb.name}
+              </button>
+            </React.Fragment>
+          ))}
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          {!inVirtualProjects && (
+            <>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setCreateOpen(true)}
+              >
+                <FolderPlus className="h-3.5 w-3.5" />
+                New Folder
+              </Button>
+              {r2Configured && (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => setUploadOpen(true)}
+                >
+                  <UploadCloud className="h-3.5 w-3.5" />
+                  Upload Here
+                </Button>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Toolbar: Folder Search + Grid/List Toggle */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="relative w-full sm:max-w-xs">
+          <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+          <Input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Filter this folder..."
+            className="h-8 pl-8 text-xs"
+          />
+        </div>
+        <div className="flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5">
+          <button
+            type="button"
+            onClick={() => setViewMode("grid")}
+            aria-label="Grid view"
+            className={cn(
+              "rounded-md p-1.5 cursor-pointer",
+              viewMode === "grid"
+                ? "bg-[var(--surface-subtle)] text-[var(--foreground)]"
+                : "text-[var(--muted-foreground)]",
+            )}
+          >
+            <LayoutGrid className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode("list")}
+            aria-label="List view"
+            className={cn(
+              "rounded-md p-1.5 cursor-pointer",
+              viewMode === "list"
+                ? "bg-[var(--surface-subtle)] text-[var(--foreground)]"
+                : "text-[var(--muted-foreground)]",
+            )}
+          >
+            <List className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {feedback && (
+        <div
+          className={cn(
+            "rounded-xl border px-3 py-2 text-xs",
+            feedback.kind === "error"
+              ? "border-[var(--money-out-border)] bg-[var(--money-out-bg)] text-[var(--money-out-text)]"
+              : "border-[var(--money-in-border)] bg-[var(--money-in-bg)] text-[var(--money-in-text)]",
+          )}
+        >
+          {feedback.text}
+        </div>
+      )}
+
+      {/* Virtual Projects View inside a Company */}
+      {inVirtualProjects && virtualProjectsFolder ? (
+        <div className="space-y-3">
+          {virtualProjectsFolder.projects.length === 0 ? (
+            <Card className="p-6 text-center text-xs text-[var(--muted-foreground)]">
+              No projects found in this company yet.
+            </Card>
+          ) : (
+            <div
+              className={cn(
+                viewMode === "grid"
+                  ? "grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3"
+                  : "space-y-2",
+              )}
+            >
+              {virtualProjectsFolder.projects
+                .filter((p) => !q || p.name.toLowerCase().includes(q))
+                .map((proj) => (
+                  <button
+                    key={proj.id}
+                    type="button"
+                    onClick={() => virtualProjectsFolder.onOpenProject(proj.id)}
+                    className="group text-left cursor-pointer"
+                  >
+                    <Card className="flex items-center justify-between gap-3 border-[var(--border)] bg-[var(--surface)] p-3.5 transition-all hover:border-[var(--border-strong)] hover:shadow-sm">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--net-bg)] text-[var(--net-accent)]">
+                          <FolderKanban className="h-4 w-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="truncate text-sm font-semibold text-[var(--foreground)] group-hover:underline">
+                            {proj.name}
+                          </div>
+                          <div className="text-[11px] capitalize text-[var(--muted-foreground)]">
+                            {proj.status.replace(/_/g, " ")}
+                          </div>
+                        </div>
+                      </div>
+                      <ChevronRight className="h-4 w-4 shrink-0 text-[var(--muted-foreground)]" />
+                    </Card>
+                  </button>
+                ))}
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {/* Optional starter folder suggestion when root has no folders yet */}
+          {!currentFolderId && scopedFolders.length === 0 && starterNames.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--surface-subtle)]/50 px-3.5 py-2.5 text-xs">
+              <span className="text-[var(--muted-foreground)]">
+                Suggested folders: {starterNames.join(", ")}
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={handleSeedStarters}
+                disabled={seeding}
+                className="h-7 text-xs"
+              >
+                {seeding ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Sparkles className="h-3 w-3" />
+                )}
+                Add Starter Folders
+              </Button>
+            </div>
+          )}
+
+          {/* Folders Section (Virtual Projects Folder + Persisted Nested Folders) */}
+          {(virtualProjectsFolder && !currentFolderId) || childFolders.length > 0 ? (
+            <div
+              className={cn(
+                viewMode === "grid"
+                  ? "grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3"
+                  : "space-y-2",
+              )}
+            >
+              {virtualProjectsFolder && !currentFolderId && (
+                <button
+                  type="button"
+                  onClick={() => setInVirtualProjects(true)}
+                  className="group text-left cursor-pointer"
+                >
+                  <Card className="flex items-center justify-between gap-3 border-[var(--border)] bg-[var(--surface)] p-3.5 transition-all hover:border-[var(--net-border)] hover:shadow-sm">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--net-bg)] text-[var(--net-accent)]">
+                        <FolderKanban className="h-4 w-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="truncate text-sm font-semibold text-[var(--foreground)] group-hover:underline">
+                          Projects
+                        </div>
+                        <div className="text-[11px] text-[var(--muted-foreground)]">
+                          {virtualProjectsFolder.projects.length} project
+                          {virtualProjectsFolder.projects.length === 1 ? "" : "s"}
+                        </div>
+                      </div>
+                    </div>
+                    <ChevronRight className="h-4 w-4 shrink-0 text-[var(--muted-foreground)]" />
+                  </Card>
+                </button>
+              )}
+
+              {childFolders.map((folder) => {
+                const stats = getFolderStats(folder.id);
+                return (
+                  <Card
+                    key={folder.id}
+                    className="flex items-center justify-between gap-2 border-[var(--border)] bg-[var(--surface)] p-3.5 transition-all hover:border-[var(--border-strong)]"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setCurrentFolderId(folder.id)}
+                      className="flex min-w-0 flex-1 items-center gap-3 text-left cursor-pointer group"
+                    >
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--surface-subtle)] text-[var(--foreground)]">
+                        <Folder className="h-4 w-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="truncate text-sm font-semibold text-[var(--foreground)] group-hover:underline">
+                          {folder.name}
+                        </div>
+                        <div className="text-[11px] text-[var(--muted-foreground)]">
+                          {stats.subCount} folder{stats.subCount === 1 ? "" : "s"} ·{" "}
+                          {stats.fileCount} file{stats.fileCount === 1 ? "" : "s"}
+                        </div>
+                      </div>
+                    </button>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        title="Rename folder"
+                        onClick={() => {
+                          setRenameTarget(folder);
+                          setRenameValue(folder.name);
+                        }}
+                        className="rounded-md p-1.5 text-[var(--muted-foreground)] hover:bg-[var(--surface-subtle)] hover:text-[var(--foreground)] cursor-pointer"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Move folder"
+                        onClick={() => {
+                          setMoveFolderTarget(folder);
+                          setMoveFolderDestId(folder.parentFolderId ?? "");
+                        }}
+                        className="rounded-md p-1.5 text-[var(--muted-foreground)] hover:bg-[var(--surface-subtle)] hover:text-[var(--foreground)] cursor-pointer"
+                      >
+                        <FolderInput className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Delete empty folder"
+                        onClick={() => void handleDeleteFolder(folder)}
+                        className="rounded-md p-1.5 text-[var(--muted-foreground)] hover:bg-[var(--money-out-bg)] hover:text-[var(--money-out-text)] cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </Card>
+                );
+              })}
+            </div>
+          ) : null}
+
+          {/* Files Section */}
+          {currentFiles.length === 0 ? (
+            childFolders.length === 0 && !virtualProjectsFolder ? (
+              <Card className="p-8 text-center text-xs text-[var(--muted-foreground)]">
+                This folder is empty. Create a subfolder or upload files here.
+              </Card>
+            ) : null
+          ) : (
+            <div
+              className={cn(
+                viewMode === "grid"
+                  ? "grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3"
+                  : "space-y-2",
+              )}
+            >
+              {currentFiles.map((doc) => (
+                <Card
+                  key={doc.id}
+                  className="flex flex-col justify-between gap-2.5 border-[var(--border)] bg-[var(--surface)] p-3.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex min-w-0 items-start gap-2.5">
+                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--surface-subtle)] text-[var(--foreground)]">
+                        <FileText className="h-4 w-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-semibold text-[var(--foreground)]">
+                          {doc.title || doc.fileName}
+                        </div>
+                        <div className="truncate text-[11px] text-[var(--muted-foreground)]">
+                          {formatBytes(doc.fileSizeBytes)} · {formatDate(doc.createdAt)}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {(doc.leadId || doc.transactionId) && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {doc.leadId && (
+                        <Link href={`/leads/${doc.leadId}`}>
+                          <Badge variant="info" className="text-[10px]">
+                            Lead: {doc.leadName || "Open Lead"}
+                          </Badge>
+                        </Link>
+                      )}
+                      {doc.transactionId && (
+                        <Link href={`/money/${doc.transactionId}`}>
+                          <Badge variant="positive" className="text-[10px]">
+                            Transaction
+                          </Badge>
+                        </Link>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between border-t border-[var(--border)] pt-2 text-[11px]">
+                    <div className="flex items-center gap-2">
+                      <a
+                        href={`/api/documents/${doc.id}/content`}
+                        target="_blank"
+                        rel="noreferrer"
+                        onClick={() =>
+                          void touchDocumentAccessedAction(doc.id, doc.workspaceId)
+                        }
+                        className="inline-flex items-center gap-1 font-medium text-[var(--foreground)] hover:underline"
+                      >
+                        <Eye className="h-3 w-3" />
+                        Open
+                      </a>
+                      <a
+                        href={`/api/documents/${doc.id}/content?download=1`}
+                        className="inline-flex items-center gap-1 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                      >
+                        <Download className="h-3 w-3" />
+                        Download
+                      </a>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoveFileTarget(doc);
+                        setMoveFileDestId(doc.folderId ?? "");
+                      }}
+                      className="inline-flex items-center gap-1 text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer"
+                    >
+                      <FolderInput className="h-3 w-3" />
+                      Move
+                    </button>
+                  </div>
+                </Card>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Create Folder Modal */}
+      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>New Folder</DialogTitle>
+            <DialogDescription>
+              Create a folder inside{" "}
+              {breadcrumbs.length > 0
+                ? breadcrumbs[breadcrumbs.length - 1].name
+                : rootLabel}
+              .
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleCreateFolder} className="space-y-3 text-xs">
+            <Input
+              value={newFolderName}
+              onChange={(e) => setNewFolderName(e.target.value)}
+              placeholder="e.g. Sale Deeds, Survey Maps, Receipts"
+              autoFocus
+              required
+            />
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setCreateOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" size="sm" disabled={creating}>
+                {creating && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                Create Folder
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Rename Folder Modal */}
+      <Dialog
+        open={Boolean(renameTarget)}
+        onOpenChange={(open) => !open && setRenameTarget(null)}
+      >
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Rename Folder</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={handleRenameFolder} className="space-y-3 text-xs">
+            <Input
+              value={renameValue}
+              onChange={(e) => setRenameValue(e.target.value)}
+              required
+              autoFocus
+            />
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setRenameTarget(null)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" size="sm" disabled={renaming}>
+                {renaming && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                Save Name
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Move Folder Modal */}
+      <Dialog
+        open={Boolean(moveFolderTarget)}
+        onOpenChange={(open) => !open && setMoveFolderTarget(null)}
+      >
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Move Folder</DialogTitle>
+            <DialogDescription>
+              Select a destination parent folder within {rootLabel}.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleMoveFolder} className="space-y-3 text-xs">
+            <select
+              value={moveFolderDestId}
+              onChange={(e) => setMoveFolderDestId(e.target.value)}
+              className={SELECT_CONTROL_CLASS}
+            >
+              <option value="">Root ({rootLabel})</option>
+              {moveFolderTarget &&
+                scopedFolders
+                  .filter(
+                    (f) =>
+                      !wouldCreateFolderCycle(
+                        scopedFolders,
+                        moveFolderTarget.id,
+                        f.id,
+                      ),
+                  )
+                  .map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {getFolderBreadcrumbs(scopedFolders, f.id)
+                        .map((b) => b.name)
+                        .join(" / ")}
+                    </option>
+                  ))}
+            </select>
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setMoveFolderTarget(null)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" size="sm" disabled={movingFolder}>
+                {movingFolder && (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                )}
+                Move Folder
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Move File Modal */}
+      <Dialog
+        open={Boolean(moveFileTarget)}
+        onOpenChange={(open) => !open && setMoveFileTarget(null)}
+      >
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Move File</DialogTitle>
+            <DialogDescription>
+              Choose a destination folder inside {rootLabel}.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleMoveFile} className="space-y-3 text-xs">
+            <select
+              value={moveFileDestId}
+              onChange={(e) => setMoveFileDestId(e.target.value)}
+              className={SELECT_CONTROL_CLASS}
+            >
+              <option value="">Root ({rootLabel})</option>
+              {scopedFolders.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {getFolderBreadcrumbs(scopedFolders, f.id)
+                    .map((b) => b.name)
+                    .join(" / ")}
+                </option>
+              ))}
+            </select>
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setMoveFileTarget(null)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" size="sm" disabled={movingFile}>
+                {movingFile && (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                )}
+                Move File
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Upload Files Here Modal */}
+      <Dialog open={uploadOpen} onOpenChange={setUploadOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Upload Files</DialogTitle>
+            <DialogDescription>
+              Files will be saved into{" "}
+              {breadcrumbs.length > 0
+                ? breadcrumbs[breadcrumbs.length - 1].name
+                : rootLabel}
+              .
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleUploadFiles} className="space-y-3 text-xs">
+            <div className="space-y-1.5">
+              <label className="font-medium text-[var(--foreground)]">
+                Document Type
+              </label>
+              <select
+                value={uploadCategory}
+                onChange={(e) =>
+                  setUploadCategory(e.target.value as DocumentCategory)
+                }
+                className={SELECT_CONTROL_CLASS}
+              >
+                <option value="other">General Document</option>
+                <option value="property_documents">Property Document</option>
+                <option value="agreements">Agreement</option>
+                <option value="contracts">Contract / KYC</option>
+                <option value="payment_proofs">Payment Proof</option>
+                <option value="invoices">Invoice</option>
+                <option value="bills">Bill</option>
+              </select>
+            </div>
+            <div className="space-y-1.5">
+              <label className="font-medium text-[var(--foreground)]">
+                Files *
+              </label>
+              <Input
+                type="file"
+                multiple
+                onChange={(e) =>
+                  setUploadFiles(Array.from(e.target.files ?? []))
+                }
+                required
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setUploadOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                size="sm"
+                disabled={uploading || uploadFiles.length === 0}
+              >
+                {uploading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                Upload ({uploadFiles.length})
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
