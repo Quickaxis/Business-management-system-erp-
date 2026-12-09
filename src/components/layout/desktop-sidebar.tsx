@@ -64,7 +64,7 @@ export function DesktopSidebar() {
     <aside
       aria-label="Primary navigation"
       className={cn(
-        "hidden md:flex md:flex-col md:shrink-0 md:border-r md:border-[var(--sidebar-border)] md:bg-[var(--sidebar-bg)] md:text-[var(--sidebar-fg)] md:transition-all md:duration-200",
+        "hidden md:flex md:h-dvh md:flex-col md:shrink-0 md:border-r md:border-[var(--sidebar-border)] md:bg-[var(--sidebar-bg)] md:text-[var(--sidebar-fg)] md:transition-all md:duration-200",
         isSidebarCollapsed ? "md:w-[68px]" : "md:w-[240px]",
       )}
     >
