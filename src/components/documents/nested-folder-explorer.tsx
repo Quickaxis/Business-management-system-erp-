@@ -4,7 +4,6 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
-  ArrowLeft,
   ChevronRight,
   Download,
   Edit3,
@@ -13,7 +12,9 @@ import {
   Folder,
   FolderInput,
   FolderKanban,
+  FolderOpen,
   FolderPlus,
+  Info,
   LayoutGrid,
   List,
   Loader2,
@@ -23,6 +24,7 @@ import {
   Trash2,
   UploadCloud,
 } from "lucide-react";
+import { DocumentBreadcrumbNav } from "@/components/documents/document-breadcrumb-nav";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -43,17 +45,19 @@ import {
 import { Input } from "@/components/ui/input";
 import {
   createDocumentFolderAction,
-  deleteDocumentFolderAction,
   deleteTransactionDocumentAction,
   moveDocumentFolderAction,
   moveDocumentToFolderAction,
   renameDocumentFolderAction,
   seedStarterFoldersAction,
+  softDeleteDocumentFolderAction,
   touchDocumentAccessedAction,
   updateDocumentMetadataAction,
 } from "@/lib/actions/business-actions";
 import {
+  collectDescendantFolderIds,
   getFolderBreadcrumbs,
+  getFolderHierarchyStats,
   STARTER_FOLDERS_BY_SCOPE,
   wouldCreateFolderCycle,
 } from "@/lib/documents/folders";
@@ -238,6 +242,13 @@ export function NestedFolderExplorer({
   const [deleteFileTarget, setDeleteFileTarget] =
     React.useState<DocumentMetadataRecord | null>(null);
   const [deletingFile, setDeletingFile] = React.useState(false);
+
+  // Folder details & soft-delete confirmation dialogs
+  const [folderDetailsTarget, setFolderDetailsTarget] =
+    React.useState<DocumentFolderRecord | null>(null);
+  const [deleteFolderTarget, setDeleteFolderTarget] =
+    React.useState<DocumentFolderRecord | null>(null);
+  const [deletingFolder, setDeletingFolder] = React.useState(false);
 
   // Upload files dialog
   const [uploadOpen, setUploadOpen] = React.useState(false);
@@ -428,26 +439,49 @@ export function NestedFolderExplorer({
     router.refresh();
   }
 
-  async function handleDeleteFolder(folder: DocumentFolderRecord) {
+  function getParentLocationLabel(folder: DocumentFolderRecord): string {
+    const chain = [
+      ...breadcrumbPrefix.map((b) => b.label),
+      rootLabel,
+      ...getFolderBreadcrumbs(scopedFolders, folder.parentFolderId).map(
+        (b) => b.name,
+      ),
+    ];
+    return chain.join(" › ");
+  }
+
+  async function handleConfirmSoftDeleteFolder() {
+    if (!deleteFolderTarget) return;
+    setDeletingFolder(true);
     setFeedback(null);
-    const res = await deleteDocumentFolderAction({
+    const res = await softDeleteDocumentFolderAction({
       workspaceId,
-      folderId: folder.id,
+      folderId: deleteFolderTarget.id,
     });
+    setDeletingFolder(false);
     if (res.status === "error") {
       setFeedback({
         kind: "error",
-        text: res.message ?? "Unable to delete folder.",
+        text: res.message ?? "Unable to move folder to Recycle Bin.",
       });
       return;
     }
-    setFolderOverrides((prev) => ({
-      ...prev,
-      deletedIds: { ...prev.deletedIds, [folder.id]: true },
-    }));
-    if (currentFolderId === folder.id) {
-      setCurrentFolderId(folder.parentFolderId ?? null);
+    const recycledIds =
+      res.data?.folderIds ??
+      collectDescendantFolderIds(scopedFolders, deleteFolderTarget.id);
+    setFolderOverrides((prev) => {
+      const nextDeleted = { ...prev.deletedIds };
+      for (const fid of recycledIds) nextDeleted[fid] = true;
+      return { ...prev, deletedIds: nextDeleted };
+    });
+    if (currentFolderId && recycledIds.includes(currentFolderId)) {
+      setCurrentFolderId(deleteFolderTarget.parentFolderId ?? null);
     }
+    setFeedback({
+      kind: "success",
+      text: `"${deleteFolderTarget.name}" moved to Recycle Bin.`,
+    });
+    setDeleteFolderTarget(null);
     router.refresh();
   }
 
@@ -598,77 +632,38 @@ export function NestedFolderExplorer({
 
   return (
     <div className="space-y-4">
-      {/* Breadcrumb & Back Row */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5 text-xs">
-          {(onBackToParent || currentFolderId || inVirtualProjects) && (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={handleBack}
-              className="mr-1 h-7 px-2.5 text-xs"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              Back
-            </Button>
-          )}
-          {breadcrumbPrefix.map((item, idx) => (
-            <React.Fragment key={`${item.label}-${idx}`}>
-              <button
-                type="button"
-                onClick={item.onClick}
-                className="font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:underline cursor-pointer"
-              >
-                {item.label}
-              </button>
-              <ChevronRight className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
-            </React.Fragment>
-          ))}
-          <button
-            type="button"
-            onClick={() => {
-              setCurrentFolderId(null);
-              setInVirtualProjects(false);
-            }}
-            className={cn(
-              "font-semibold cursor-pointer",
-              !currentFolderId && !inVirtualProjects
-                ? "text-[var(--foreground)]"
-                : "text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:underline",
-            )}
-          >
-            {rootLabel}
-          </button>
-          {inVirtualProjects && (
-            <>
-              <ChevronRight className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
-              <span className="font-semibold text-[var(--foreground)]">
-                Projects
-              </span>
-            </>
-          )}
-          {breadcrumbs.map((crumb, idx) => (
-            <React.Fragment key={crumb.id}>
-              <ChevronRight className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
-              <button
-                type="button"
-                onClick={() => setCurrentFolderId(crumb.id)}
-                className={cn(
-                  "cursor-pointer",
-                  idx === breadcrumbs.length - 1
-                    ? "font-semibold text-[var(--foreground)]"
-                    : "font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:underline",
-                )}
-              >
-                {crumb.name}
-              </button>
-            </React.Fragment>
-          ))}
-        </div>
-
-        <div className="flex items-center gap-1.5">
-          {!inVirtualProjects && (
+      <DocumentBreadcrumbNav
+        onBack={
+          onBackToParent || currentFolderId || inVirtualProjects
+            ? handleBack
+            : undefined
+        }
+        segments={[
+          ...breadcrumbPrefix.map((item) => ({
+            label: item.label,
+            onClick: item.onClick,
+          })),
+          {
+            label: rootLabel,
+            onClick:
+              currentFolderId || inVirtualProjects
+                ? () => {
+                    setCurrentFolderId(null);
+                    setInVirtualProjects(false);
+                  }
+                : undefined,
+          },
+          ...(inVirtualProjects ? [{ label: "Projects" }] : []),
+          ...breadcrumbs.map((crumb, idx) => ({
+            label: crumb.name,
+            onClick:
+              idx < breadcrumbs.length - 1
+                ? () => setCurrentFolderId(crumb.id)
+                : undefined,
+          })),
+        ]}
+        actions={
+          !inVirtualProjects ? (
             <>
               <Button
                 type="button"
@@ -690,9 +685,9 @@ export function NestedFolderExplorer({
                 </Button>
               )}
             </>
-          )}
-        </div>
-      </div>
+          ) : undefined
+        }
+      />
 
       {/* Toolbar: Folder Search + Optional Filters + Grid/List Toggle */}
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -916,14 +911,61 @@ export function NestedFolderExplorer({
                       >
                         <FolderInput className="h-3.5 w-3.5" />
                       </button>
-                      <button
-                        type="button"
-                        title="Delete empty folder"
-                        onClick={() => void handleDeleteFolder(folder)}
-                        className="rounded-md p-1.5 text-[var(--muted-foreground)] hover:bg-[var(--money-out-bg)] hover:text-[var(--money-out-text)] cursor-pointer"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <button
+                            type="button"
+                            aria-label={`More actions for folder ${folder.name}`}
+                            className="rounded-md p-1.5 text-[var(--muted-foreground)] hover:bg-[var(--surface-subtle)] hover:text-[var(--foreground)] cursor-pointer"
+                          >
+                            <MoreHorizontal className="h-3.5 w-3.5" />
+                          </button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="w-48 text-xs">
+                          <DropdownMenuItem
+                            onClick={() => setCurrentFolderId(folder.id)}
+                            className="flex items-center gap-2 cursor-pointer"
+                          >
+                            <FolderOpen className="h-3.5 w-3.5" />
+                            Open
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            onClick={() => {
+                              setRenameTarget(folder);
+                              setRenameValue(folder.name);
+                            }}
+                            className="flex items-center gap-2 cursor-pointer"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                            Rename
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            onClick={() => {
+                              setMoveFolderTarget(folder);
+                              setMoveFolderDestId(folder.parentFolderId ?? "");
+                            }}
+                            className="flex items-center gap-2 cursor-pointer"
+                          >
+                            <FolderInput className="h-3.5 w-3.5" />
+                            Move
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            onClick={() => setFolderDetailsTarget(folder)}
+                            className="flex items-center gap-2 cursor-pointer"
+                          >
+                            <Info className="h-3.5 w-3.5" />
+                            View Details
+                          </DropdownMenuItem>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem
+                            onClick={() => setDeleteFolderTarget(folder)}
+                            className="flex items-center gap-2 text-[var(--money-out-text)] focus:text-[var(--money-out-text)] cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            Move to Recycle Bin
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
                     </div>
                   </Card>
                 );
@@ -1425,6 +1467,138 @@ export function NestedFolderExplorer({
               </div>
             </div>
           )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Folder Details Modal */}
+      <Dialog
+        open={Boolean(folderDetailsTarget)}
+        onOpenChange={(open) => !open && setFolderDetailsTarget(null)}
+      >
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Folder Details</DialogTitle>
+          </DialogHeader>
+          {folderDetailsTarget && (() => {
+            const hStats = getFolderHierarchyStats(
+              scopedFolders,
+              documents,
+              folderDetailsTarget.id,
+            );
+            return (
+              <div className="space-y-2.5 text-xs">
+                <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-3 space-y-1.5">
+                  <div>
+                    <span className="text-[var(--muted-foreground)]">Name: </span>
+                    <span className="font-semibold text-[var(--foreground)]">
+                      {folderDetailsTarget.name}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[var(--muted-foreground)]">
+                      Parent Location:{" "}
+                    </span>
+                    <span className="font-medium text-[var(--foreground)]">
+                      {getParentLocationLabel(folderDetailsTarget)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[var(--muted-foreground)]">
+                      Contents:{" "}
+                    </span>
+                    <span className="font-medium text-[var(--foreground)]">
+                      {hStats.nestedFolderCount} nested folder
+                      {hStats.nestedFolderCount === 1 ? "" : "s"} ·{" "}
+                      {hStats.containedFileCount} file
+                      {hStats.containedFileCount === 1 ? "" : "s"}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[var(--muted-foreground)]">
+                      Created:{" "}
+                    </span>
+                    <span>{formatDate(folderDetailsTarget.createdAt)}</span>
+                  </div>
+                </div>
+                <div className="flex justify-end">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setFolderDetailsTarget(null)}
+                  >
+                    Close
+                  </Button>
+                </div>
+              </div>
+            );
+          })()}
+        </DialogContent>
+      </Dialog>
+
+      {/* Folder Soft-Delete Confirmation Modal (Move to Recycle Bin) */}
+      <Dialog
+        open={Boolean(deleteFolderTarget)}
+        onOpenChange={(open) => !open && setDeleteFolderTarget(null)}
+      >
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Move Folder to Recycle Bin?</DialogTitle>
+            <DialogDescription>
+              This will move the entire folder hierarchy (including all nested
+              subfolders and files inside it) to the Recycle Bin. You can restore
+              the full hierarchy later. Linked Money transactions and Leads are
+              never deleted.
+            </DialogDescription>
+          </DialogHeader>
+          {deleteFolderTarget && (() => {
+            const hStats = getFolderHierarchyStats(
+              scopedFolders,
+              documents,
+              deleteFolderTarget.id,
+            );
+            return (
+              <div className="space-y-3 text-xs">
+                <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-3 space-y-1">
+                  <div className="font-semibold text-[var(--foreground)]">
+                    {deleteFolderTarget.name}
+                  </div>
+                  <div className="text-[11px] text-[var(--muted-foreground)]">
+                    Parent: {getParentLocationLabel(deleteFolderTarget)}
+                  </div>
+                  <div className="text-[11px] text-[var(--muted-foreground)]">
+                    Contains {hStats.containedFileCount} file
+                    {hStats.containedFileCount === 1 ? "" : "s"} and{" "}
+                    {hStats.nestedFolderCount} nested folder
+                    {hStats.nestedFolderCount === 1 ? "" : "s"}
+                  </div>
+                </div>
+                <div className="flex justify-end gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setDeleteFolderTarget(null)}
+                    disabled={deletingFolder}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => void handleConfirmSoftDeleteFolder()}
+                    disabled={deletingFolder}
+                    className="bg-[var(--money-out-accent)] text-white hover:opacity-90"
+                  >
+                    {deletingFolder && (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    )}
+                    Move to Recycle Bin
+                  </Button>
+                </div>
+              </div>
+            );
+          })()}
         </DialogContent>
       </Dialog>
     </div>

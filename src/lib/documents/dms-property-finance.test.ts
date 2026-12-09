@@ -9,7 +9,9 @@ import { computePropertyLandFinanceSummary } from "../properties/land-finance.ts
 import {
   canDeleteFolder,
   classifyPrimaryVault,
+  collectDescendantFolderIds,
   getFolderBreadcrumbs,
+  getFolderHierarchyStats,
   isAudioVaultDocument,
   isPaymentProofDocument,
   isStrictlyPersonalDocument,
@@ -454,5 +456,35 @@ describe("Nested Folder Hierarchy, Cycle Prevention & Vault Isolation", () => {
       classifyPrimaryVault(compContract, new Set(), companyWs),
       "company",
     );
+  });
+
+  it("collects full nested folder hierarchy & file counts for safe soft-delete and restore", () => {
+    const fRoot = makeFolder({ id: "f-root", name: "Finance" });
+    const fChild = makeFolder({
+      id: "f-child",
+      parentFolderId: "f-root",
+      name: "Bills",
+    });
+    const fGrand = makeFolder({
+      id: "f-grand",
+      parentFolderId: "f-child",
+      name: "2026",
+    });
+    const fOther = makeFolder({ id: "f-other", name: "Legal" });
+    const folders = [fRoot, fChild, fGrand, fOther];
+
+    const docs = [
+      makeDoc({ id: "d1", folderId: "f-root" }),
+      makeDoc({ id: "d2", folderId: "f-child" }),
+      makeDoc({ id: "d3", folderId: "f-grand" }),
+      makeDoc({ id: "d4", folderId: "f-other" }),
+    ];
+
+    const descendants = collectDescendantFolderIds(folders, "f-root");
+    assert.deepEqual(descendants, ["f-root", "f-child", "f-grand"]);
+
+    const stats = getFolderHierarchyStats(folders, docs, "f-root");
+    assert.equal(stats.nestedFolderCount, 2);
+    assert.equal(stats.containedFileCount, 3);
   });
 });

@@ -636,6 +636,18 @@ export interface DocumentFolderRecord {
   updatedAt: string;
 }
 
+export interface DeletedFolderRecord {
+  id: string;
+  workspaceId: string;
+  workspaceName: string;
+  parentFolderId: string | null;
+  scopeType: DocumentFolderScopeType;
+  name: string;
+  nestedFolderCount: number;
+  containedFileCount: number;
+  deletedAt: string;
+}
+
 export interface DocumentAssociationRecord {
   id: string;
   workspaceId: string;

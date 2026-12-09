@@ -16,6 +16,7 @@ import {
   computePropertyLandFinanceSummary,
   type PropertyLandFinanceSummary,
 } from "@/lib/properties/land-finance";
+import { getFolderHierarchyStats } from "@/lib/documents/folders";
 import {
   normalizeAuditRecord,
   resolveAuditQueryFilters,
@@ -45,6 +46,7 @@ import type {
   ComparisonMode,
   DateRangePreset,
   DeletedDocumentRecord,
+  DeletedFolderRecord,
   DocumentAssociationRecord,
   DocumentCategory,
   DocumentCollectionRecord,
@@ -7036,7 +7038,9 @@ export async function getPropertyDetail(
       transactions,
       budgets,
       documents,
-      documentFolders: (propFoldersRes.data ?? []).map((f) => ({
+      documentFolders: (propFoldersRes.data ?? [])
+        .filter((f) => !(f as { deleted_at?: string | null }).deleted_at)
+        .map((f) => ({
         id: String(f.id),
         workspaceId: String(f.workspace_id),
         parentFolderId: f.parent_folder_id ? String(f.parent_folder_id) : null,
@@ -7072,6 +7076,7 @@ export async function getDmsReferenceData(
   documentFolders: DocumentFolderRecord[];
   documentCollections: DocumentCollectionRecord[];
   deletedDocuments: DeletedDocumentRecord[];
+  deletedFolders: DeletedFolderRecord[];
   scanJobDocumentIds: string[];
   dmsSchemaPending?: boolean;
   people: { id: string; workspaceId: string; fullName: string }[];
@@ -7086,6 +7091,7 @@ export async function getDmsReferenceData(
       documentFolders: [],
       documentCollections: [],
       deletedDocuments: [],
+      deletedFolders: [],
       scanJobDocumentIds: [],
       dmsSchemaPending: false,
       people: [],
@@ -7139,7 +7145,7 @@ export async function getDmsReferenceData(
     supabase
       .from("document_metadata")
       .select(
-        "id, workspace_id, title, file_name, mime_type, file_size_bytes, category, transaction_id, lead_id, deleted_at",
+        "id, workspace_id, title, file_name, mime_type, file_size_bytes, category, transaction_id, lead_id, folder_id, deleted_at",
       )
       .in("workspace_id", scopedWorkspaceIds)
       .not("deleted_at", "is", null)
@@ -7165,7 +7171,9 @@ export async function getDmsReferenceData(
       name: f.name,
       createdAt: f.created_at,
     })),
-    documentFolders: (docFoldersRes.data ?? []).map((f) => ({
+    documentFolders: (docFoldersRes.data ?? [])
+      .filter((f) => !(f as { deleted_at?: string | null }).deleted_at)
+      .map((f) => ({
       id: String(f.id),
       workspaceId: String(f.workspace_id),
       parentFolderId: f.parent_folder_id ? String(f.parent_folder_id) : null,
@@ -7209,6 +7217,47 @@ export async function getDmsReferenceData(
       leadId: d.lead_id ? String(d.lead_id) : null,
       deletedAt: String(d.deleted_at),
     })),
+    deletedFolders: (() => {
+      const deletedRows = (docFoldersRes.data ?? []).filter((f) =>
+        Boolean((f as { deleted_at?: string | null }).deleted_at),
+      );
+      const deletedIdSet = new Set(deletedRows.map((f) => String(f.id)));
+      const mappedDeleted = deletedRows.map((f) => ({
+        id: String(f.id),
+        parentFolderId: f.parent_folder_id ? String(f.parent_folder_id) : null,
+      }));
+      const deletedDocsForCount = (deletedDocsRes.data ?? []).map((d) => ({
+        folderId: (d as { folder_id?: string | null }).folder_id ?? null,
+      }));
+      return deletedRows
+        .filter(
+          (f) =>
+            !f.parent_folder_id || !deletedIdSet.has(String(f.parent_folder_id)),
+        )
+        .map((f) => {
+          const stats = getFolderHierarchyStats(
+            mappedDeleted,
+            deletedDocsForCount,
+            String(f.id),
+          );
+          return {
+            id: String(f.id),
+            workspaceId: String(f.workspace_id),
+            workspaceName:
+              wsMap.get(String(f.workspace_id))?.name ?? "Workspace",
+            parentFolderId: f.parent_folder_id
+              ? String(f.parent_folder_id)
+              : null,
+            scopeType: String(f.scope_type) as DocumentFolderScopeType,
+            name: String(f.name),
+            nestedFolderCount: stats.nestedFolderCount,
+            containedFileCount: stats.containedFileCount,
+            deletedAt: String(
+              (f as { deleted_at?: string | null }).deleted_at ?? f.updated_at,
+            ),
+          };
+        });
+    })(),
     scanJobDocumentIds: Array.from(
       new Set(
         (scanDocsRes.data ?? [])

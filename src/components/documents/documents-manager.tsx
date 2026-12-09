@@ -6,7 +6,6 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   Building2,
-  ChevronRight,
   Download,
   Edit3,
   Eye,
@@ -16,7 +15,6 @@ import {
   FolderKanban,
   FolderPlus,
   HardDrive,
-  Home,
   Landmark,
   LayoutGrid,
   List,
@@ -45,6 +43,7 @@ import {
   type UploadDestinationKind,
 } from "@/components/documents/bulk-upload-modal";
 import { DocumentCategoryModal } from "@/components/documents/document-category-modal";
+import { DocumentBreadcrumbNav } from "@/components/documents/document-breadcrumb-nav";
 import { NestedFolderExplorer } from "@/components/documents/nested-folder-explorer";
 import { DocumentFileCard } from "@/components/documents/document-file-card";
 import {
@@ -92,8 +91,10 @@ import {
   deleteDocumentCollectionAction,
   deleteNoteAction,
   deleteTransactionDocumentAction,
+  permanentlyDeleteDocumentFolderAction,
   permanentlyDeleteRecycledItemAction,
   renameDocumentCollectionAction,
+  restoreDocumentFolderAction,
   restoreRecycledItemAction,
   updateDocumentMetadataAction,
   updateNoteAction,
@@ -239,6 +240,11 @@ export function DocumentsManager({
   errorMessage,
   r2Configured,
   initialTab = "documents",
+  initialView,
+  initialCompanyId = null,
+  initialProjectId = null,
+  initialPropertyId = null,
+  initialCollectionId = null,
 }: {
   documents: DocumentMetadataRecord[];
   notes: NoteRecord[];
@@ -267,6 +273,7 @@ export function DocumentsManager({
     documentFolders?: import("@/types/workspace").DocumentFolderRecord[];
     documentCollections?: import("@/types/workspace").DocumentCollectionRecord[];
     deletedDocuments?: import("@/types/workspace").DeletedDocumentRecord[];
+    deletedFolders?: import("@/types/workspace").DeletedFolderRecord[];
     scanJobDocumentIds?: string[];
     dmsSchemaPending?: boolean;
     people: { id: string; workspaceId: string; fullName: string }[];
@@ -282,6 +289,11 @@ export function DocumentsManager({
   errorMessage?: string;
   r2Configured: boolean;
   initialTab?: "documents" | "notes";
+  initialView?: string;
+  initialCompanyId?: string | null;
+  initialProjectId?: string | null;
+  initialPropertyId?: string | null;
+  initialCollectionId?: string | null;
 }) {
   const router = useRouter();
   const { workspaces, activeWorkspace, scopedWorkspaceIds } = useWorkspace();
@@ -449,21 +461,61 @@ export function DocumentsManager({
     resolveDefaultDestinationWorkspaceId(workspaces, activeWorkspace);
 
   // Navigation & folder drill-down state
-  const [activeNavTab, setActiveNavTab] = React.useState<TopNavTab>(
-    initialTab === "notes" ? "notes" : "library",
-  );
+  const [activeNavTab, setActiveNavTab] = React.useState<TopNavTab>(() => {
+    if (initialTab === "notes") return "notes";
+    const allowed: TopNavTab[] = [
+      "library",
+      "personal",
+      "companies",
+      "projects",
+      "property",
+      "audio",
+      "proofs",
+      "other",
+      "collection",
+      "notes",
+      "all_files",
+      "recycle_bin",
+    ];
+    if (initialView && allowed.includes(initialView as TopNavTab)) {
+      return initialView as TopNavTab;
+    }
+    return "library";
+  });
   const [selectedCompanyId, setSelectedCompanyId] = React.useState<
     string | null
-  >(null);
+  >(initialCompanyId);
   const [selectedProjectId, setSelectedProjectId] = React.useState<
     string | null
-  >(null);
+  >(initialProjectId);
   const [selectedPropertyId, setSelectedPropertyId] = React.useState<
     string | null
-  >(null);
+  >(initialPropertyId);
   const [selectedCollectionId, setSelectedCollectionId] = React.useState<
     string | null
-  >(null);
+  >(initialCollectionId);
+
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const url = new URL(window.location.href);
+    if (activeNavTab === "library") url.searchParams.delete("view");
+    else url.searchParams.set("view", activeNavTab);
+    if (selectedCompanyId) url.searchParams.set("companyId", selectedCompanyId);
+    else url.searchParams.delete("companyId");
+    if (selectedProjectId) url.searchParams.set("projectId", selectedProjectId);
+    else url.searchParams.delete("projectId");
+    if (selectedPropertyId) url.searchParams.set("propertyId", selectedPropertyId);
+    else url.searchParams.delete("propertyId");
+    if (selectedCollectionId) url.searchParams.set("collectionId", selectedCollectionId);
+    else url.searchParams.delete("collectionId");
+    window.history.replaceState(null, "", `${url.pathname}${url.search}`);
+  }, [
+    activeNavTab,
+    selectedCompanyId,
+    selectedProjectId,
+    selectedPropertyId,
+    selectedCollectionId,
+  ]);
 
   // Projects Directory state
   const [projectSearch, setProjectSearch] = React.useState("");
@@ -544,8 +596,21 @@ export function DocumentsManager({
       (dmsRefs?.deletedDocuments ?? []).filter((d) => !removedRecycleIds[d.id]),
     [dmsRefs?.deletedDocuments, removedRecycleIds],
   );
+  const [removedRecycleFolderIds, setRemovedRecycleFolderIds] = React.useState<
+    Record<string, true>
+  >({});
+  const localDeletedFolders = React.useMemo(
+    () =>
+      (dmsRefs?.deletedFolders ?? []).filter(
+        (f) => !removedRecycleFolderIds[f.id],
+      ),
+    [dmsRefs?.deletedFolders, removedRecycleFolderIds],
+  );
   const [permDeleteTarget, setPermDeleteTarget] = React.useState<
     import("@/types/workspace").DeletedDocumentRecord | null
+  >(null);
+  const [permDeleteFolderTarget, setPermDeleteFolderTarget] = React.useState<
+    import("@/types/workspace").DeletedFolderRecord | null
   >(null);
   const [recycleBusyId, setRecycleBusyId] = React.useState<string | null>(null);
 
@@ -1903,7 +1968,9 @@ export function DocumentsManager({
                           </div>
                         </div>
                       </div>
-                      <Badge variant="neutral">{localDeletedDocs.length}</Badge>
+                      <Badge variant="neutral">
+                        {localDeletedDocs.length + localDeletedFolders.length}
+                      </Badge>
                     </div>
                   </Card>
                 </button>
@@ -2089,22 +2156,13 @@ export function DocumentsManager({
 
             return (
               <div className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs text-[var(--muted-foreground)]">
-                    <button
-                      type="button"
-                      onClick={() => openCollection("library")}
-                      className="inline-flex items-center gap-1 hover:text-[var(--foreground)] cursor-pointer"
-                    >
-                      <Home className="h-3.5 w-3.5" />
-                      Library
-                    </button>
-                    <ChevronRight className="h-3.5 w-3.5" />
-                    <span className="font-semibold text-[var(--foreground)]">
-                      Projects ({filteredProjects.length})
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2">
+                <DocumentBreadcrumbNav
+                  onBack={() => openCollection("library")}
+                  segments={[
+                    { label: "Library", onClick: () => openCollection("library") },
+                    { label: `Projects (${filteredProjects.length})` },
+                  ]}
+                  actions={
                     <Button
                       type="button"
                       size="sm"
@@ -2113,8 +2171,8 @@ export function DocumentsManager({
                       <Plus className="h-3.5 w-3.5" />
                       New Project
                     </Button>
-                  </div>
-                </div>
+                  }
+                />
 
                 {/* General Project Collection Folders (New Folder + Nested Explorer) */}
                 <NestedFolderExplorer
@@ -2329,28 +2387,21 @@ export function DocumentsManager({
 
             return (
               <div className="space-y-4">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs text-[var(--muted-foreground)]">
-                    <button
-                      type="button"
-                      onClick={() => openCollection("library")}
-                      className="inline-flex items-center gap-1 hover:text-[var(--foreground)] cursor-pointer"
+                <DocumentBreadcrumbNav
+                  onBack={() => openCollection("library")}
+                  segments={[
+                    { label: "Library", onClick: () => openCollection("library") },
+                    { label: "Property Documents" },
+                  ]}
+                  actions={
+                    <Link
+                      href="/properties"
+                      className="text-xs font-medium text-[var(--primary)] hover:underline"
                     >
-                      <Home className="h-3.5 w-3.5" />
-                      Library
-                    </button>
-                    <ChevronRight className="h-3.5 w-3.5" />
-                    <span className="font-semibold text-[var(--foreground)]">
-                      Property Documents
-                    </span>
-                  </div>
-                  <Link
-                    href="/properties"
-                    className="text-xs font-medium text-[var(--primary)] hover:underline"
-                  >
-                    Manage Properties &amp; Land Finance →
-                  </Link>
-                </div>
+                      Manage Properties &amp; Land Finance →
+                    </Link>
+                  }
+                />
 
                 {allProps.length === 0 ? (
                   <Card className="p-8 text-center text-xs text-[var(--muted-foreground)]">
@@ -2592,20 +2643,13 @@ export function DocumentsManager({
         {/* 2. COMPANIES DIRECTORY (When Companies tab clicked without a selected company) */}
         {activeNavTab === "companies" && !selectedCompanyId && (
           <div className="space-y-4">
-            <div className="flex items-center gap-2 text-xs text-[var(--muted-foreground)]">
-              <button
-                type="button"
-                onClick={() => openCollection("library")}
-                className="inline-flex items-center gap-1 hover:text-[var(--foreground)] cursor-pointer"
-              >
-                <Home className="h-3.5 w-3.5" />
-                Library
-              </button>
-              <ChevronRight className="h-3.5 w-3.5" />
-              <span className="font-semibold text-[var(--foreground)]">
-                Companies
-              </span>
-            </div>
+            <DocumentBreadcrumbNav
+              onBack={() => openCollection("library")}
+              segments={[
+                { label: "Library", onClick: () => openCollection("library") },
+                { label: "Companies" },
+              ]}
+            />
 
             {companyWorkspaces.length === 0 ? (
               <EmptyState
@@ -2672,36 +2716,26 @@ export function DocumentsManager({
           </div>
         )}
 
-        {/* 3. INSIDE A COLLECTION / FOLDER VIEW (Personal, Selected Company, Property, Other, All Files) */}
+        {/* 3. ALL FILES VIEW */}
         {isCollectionView && (
           <div className="space-y-4">
-            {/* Breadcrumb */}
-            <div className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--muted-foreground)]">
-              <button
-                type="button"
-                onClick={() => openCollection("library")}
-                className="inline-flex items-center gap-1 hover:text-[var(--foreground)] cursor-pointer"
-              >
-                <Home className="h-3.5 w-3.5" />
-                Library
-              </button>
-              <>
-                <ChevronRight className="h-3.5 w-3.5" />
-                <span className="font-semibold text-[var(--foreground)]">
-                  {collectionTitle}
-                </span>
-              </>
-              {selectedFolderFilter !== "all" && (
-                <>
-                  <ChevronRight className="h-3.5 w-3.5" />
-                  <span className="font-medium text-[var(--foreground)]">
-                    {collectionFolders.find(
-                      (f) => f.key === selectedFolderFilter,
-                    )?.label ?? "Folder"}
-                  </span>
-                </>
-              )}
-            </div>
+            <DocumentBreadcrumbNav
+              onBack={() => openCollection("library")}
+              segments={[
+                { label: "Library", onClick: () => openCollection("library") },
+                { label: collectionTitle },
+                ...(selectedFolderFilter !== "all"
+                  ? [
+                      {
+                        label:
+                          collectionFolders.find(
+                            (f) => f.key === selectedFolderFilter,
+                          )?.label ?? "Folder",
+                      },
+                    ]
+                  : []),
+              ]}
+            />
 
             {/* Collection Banner */}
             <Card className="border-[var(--border)] bg-[var(--surface)] p-4">
@@ -3135,40 +3169,109 @@ export function DocumentsManager({
           </div>
         )}
 
-        {/* 3b. RECYCLE BIN SECTION (Restore or Permanently Delete soft-deleted documents) */}
+        {/* 3b. RECYCLE BIN SECTION (Restore or Permanently Delete folders & documents) */}
         {activeNavTab === "recycle_bin" && (
           <div className="space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs text-[var(--muted-foreground)]">
-                <button
-                  type="button"
-                  onClick={() => openCollection("library")}
-                  className="inline-flex items-center gap-1 hover:text-[var(--foreground)] cursor-pointer"
-                >
-                  <Home className="h-3.5 w-3.5" />
-                  Library
-                </button>
-                <ChevronRight className="h-3.5 w-3.5" />
-                <span className="font-semibold text-[var(--foreground)]">
-                  Recycle Bin ({localDeletedDocs.length})
-                </span>
-              </div>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => openCollection("library")}
-              >
-                Back to Library
-              </Button>
-            </div>
+            <DocumentBreadcrumbNav
+              onBack={() => openCollection("library")}
+              segments={[
+                { label: "Library", onClick: () => openCollection("library") },
+                {
+                  label: `Recycle Bin (${localDeletedFolders.length + localDeletedDocs.length})`,
+                },
+              ]}
+            />
 
-            {localDeletedDocs.length === 0 ? (
+            {localDeletedFolders.length > 0 && (
+              <div className="space-y-2.5">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">
+                  Deleted Folders ({localDeletedFolders.length})
+                </h3>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {localDeletedFolders.map((folder) => {
+                    const busy = recycleBusyId === folder.id;
+                    return (
+                      <Card
+                        key={folder.id}
+                        className="flex flex-col justify-between gap-3 border-[var(--border)] bg-[var(--surface)] p-4 text-xs"
+                      >
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-2 font-semibold text-[var(--foreground)]">
+                            <Folder className="h-4 w-4 shrink-0" />
+                            <span className="truncate">{folder.name}</span>
+                          </div>
+                          <div className="text-[11px] text-[var(--muted-foreground)]">
+                            {folder.workspaceName} · {folder.nestedFolderCount} nested folder
+                            {folder.nestedFolderCount === 1 ? "" : "s"} ·{" "}
+                            {folder.containedFileCount} file
+                            {folder.containedFileCount === 1 ? "" : "s"}
+                          </div>
+                          <div className="text-[11px] text-[var(--muted-foreground)]">
+                            Deleted{" "}
+                            {new Date(folder.deletedAt).toLocaleDateString("en-IN", {
+                              day: "numeric",
+                              month: "short",
+                              year: "numeric",
+                            })}
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-end gap-2 border-t border-[var(--border)] pt-2.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={busy}
+                            onClick={async () => {
+                              setRecycleBusyId(folder.id);
+                              setUploadErr(null);
+                              const res = await restoreDocumentFolderAction({
+                                workspaceId: folder.workspaceId,
+                                folderId: folder.id,
+                              });
+                              setRecycleBusyId(null);
+                              if (res.status === "error") {
+                                setUploadErr(
+                                  res.message ?? "Unable to restore folder.",
+                                );
+                                return;
+                              }
+                              setRemovedRecycleFolderIds((prev) => ({
+                                ...prev,
+                                [folder.id]: true,
+                              }));
+                              setUploadMsg(
+                                res.message ?? "Folder hierarchy restored.",
+                              );
+                              router.refresh();
+                            }}
+                          >
+                            {busy && <Loader2 className="h-3 w-3 animate-spin" />}
+                            Restore
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={busy}
+                            onClick={() => setPermDeleteFolderTarget(folder)}
+                            className="border-[var(--money-out-border)] text-[var(--money-out-text)] hover:bg-[var(--money-out-bg)]"
+                          >
+                            Permanently Delete
+                          </Button>
+                        </div>
+                      </Card>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {localDeletedDocs.length === 0 && localDeletedFolders.length === 0 ? (
               <Card className="p-8 text-center text-xs text-[var(--muted-foreground)]">
-                Recycle Bin is empty. Soft-deleted documents appear here so you
-                can restore them or permanently delete them.
+                Recycle Bin is empty. Soft-deleted folders and documents appear
+                here so you can restore them or permanently delete them.
               </Card>
-            ) : (
+            ) : localDeletedDocs.length > 0 ? (
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 {localDeletedDocs.map((doc) => {
                   const busy = recycleBusyId === doc.id;
@@ -3243,26 +3346,30 @@ export function DocumentsManager({
                   );
                 })}
               </div>
-            )}
+            ) : null}
           </div>
         )}
 
         {/* 4. NOTES TAB */}
         <TabsContent value="notes" className="space-y-4">
-          <div className="flex items-center gap-2 text-xs text-[var(--muted-foreground)]">
-            <button
-              type="button"
-              onClick={() => openCollection("library")}
-              className="inline-flex items-center gap-1 hover:text-[var(--foreground)] cursor-pointer"
-            >
-              <Home className="h-3.5 w-3.5" />
-              Library
-            </button>
-            <ChevronRight className="h-3.5 w-3.5" />
-            <span className="font-semibold text-[var(--foreground)]">
-              Business Notes ({localNotes.length})
-            </span>
-          </div>
+          <DocumentBreadcrumbNav
+            onBack={() => openCollection("library")}
+            segments={[
+              { label: "Library", onClick: () => openCollection("library") },
+              { label: `Business Notes (${localNotes.length})` },
+            ]}
+            actions={
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={openCreateNoteModal}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Create Note
+              </Button>
+            }
+          />
           <Card>
             <CardContent className="grid grid-cols-1 gap-2.5 p-3.5 sm:grid-cols-12">
               <div className="relative sm:col-span-6">
@@ -3996,6 +4103,87 @@ export function DocumentsManager({
                   }}
                 >
                   {recycleBusyId === permDeleteTarget.id && (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  )}
+                  Permanently Delete Forever
+                </Button>
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Second Explicit Confirmation Modal for Permanent Folder Hierarchy Deletion */}
+      <Dialog
+        open={Boolean(permDeleteFolderTarget)}
+        onOpenChange={(open) => !open && setPermDeleteFolderTarget(null)}
+      >
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Permanently Delete Folder Hierarchy?</DialogTitle>
+            <DialogDescription>
+              This action is irreversible. This folder, all nested subfolders,
+              and all soft-deleted files inside them will be permanently purged.
+              Linked Money transactions and Leads will remain intact.
+            </DialogDescription>
+          </DialogHeader>
+          {permDeleteFolderTarget && (
+            <div className="space-y-3 text-xs">
+              <div className="rounded-xl border border-[var(--money-out-border)] bg-[var(--money-out-bg)] p-3 space-y-1 text-[var(--money-out-text)]">
+                <div className="font-semibold">
+                  {permDeleteFolderTarget.name}
+                </div>
+                <div className="text-[11px] opacity-90">
+                  {permDeleteFolderTarget.workspaceName} ·{" "}
+                  {permDeleteFolderTarget.nestedFolderCount} nested folder
+                  {permDeleteFolderTarget.nestedFolderCount === 1 ? "" : "s"} ·{" "}
+                  {permDeleteFolderTarget.containedFileCount} file
+                  {permDeleteFolderTarget.containedFileCount === 1 ? "" : "s"}
+                </div>
+              </div>
+              <div className="flex justify-end gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setPermDeleteFolderTarget(null)}
+                  disabled={recycleBusyId === permDeleteFolderTarget.id}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={recycleBusyId === permDeleteFolderTarget.id}
+                  className="bg-[var(--money-out-accent)] text-white hover:opacity-90"
+                  onClick={async () => {
+                    const target = permDeleteFolderTarget;
+                    setRecycleBusyId(target.id);
+                    setUploadErr(null);
+                    const res = await permanentlyDeleteDocumentFolderAction({
+                      workspaceId: target.workspaceId,
+                      folderId: target.id,
+                    });
+                    setRecycleBusyId(null);
+                    if (res.status === "error") {
+                      setUploadErr(
+                        res.message ??
+                          "Unable to permanently delete folder hierarchy.",
+                      );
+                      return;
+                    }
+                    setRemovedRecycleFolderIds((prev) => ({
+                      ...prev,
+                      [target.id]: true,
+                    }));
+                    setPermDeleteFolderTarget(null);
+                    setUploadMsg(
+                      res.message ?? "Folder hierarchy permanently deleted.",
+                    );
+                    router.refresh();
+                  }}
+                >
+                  {recycleBusyId === permDeleteFolderTarget.id && (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   )}
                   Permanently Delete Forever

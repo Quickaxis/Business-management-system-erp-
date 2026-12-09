@@ -43,6 +43,7 @@ import {
 } from "@/lib/finance/financial-rules";
 import {
   canDeleteFolder,
+  collectDescendantFolderIds,
   STARTER_FOLDERS_BY_SCOPE,
   validateDocumentMoveToFolder,
   validateFolderMove,
@@ -6734,6 +6735,302 @@ export async function deleteDocumentCollectionAction(input: {
     return {
       status: "error",
       message: err instanceof Error ? err.message : "Unable to delete collection.",
+    };
+  }
+}
+
+export async function softDeleteDocumentFolderAction(input: {
+  workspaceId: string;
+  folderId: string;
+}): Promise<ActionResult<{ folderIds: string[]; recycledFilesCount: number }>> {
+  try {
+    const { supabase, user } = await requireAuthedUserAndWorkspaceOwner(
+      input.workspaceId,
+    );
+
+    const { data: allFolders, error: listErr } = await supabase
+      .from("document_folders")
+      .select("id, parent_folder_id, deleted_at, property_id")
+      .eq("workspace_id", input.workspaceId);
+
+    if (listErr) {
+      return {
+        status: "error",
+        message: formatDbError(listErr, "folder soft-delete"),
+      };
+    }
+
+    const activeFolders = (allFolders ?? []).filter(
+      (f) => !(f as { deleted_at?: string | null }).deleted_at,
+    );
+    const target = activeFolders.find((f) => f.id === input.folderId);
+    if (!target) {
+      return {
+        status: "error",
+        message: "Folder not found or already in Recycle Bin.",
+      };
+    }
+
+    const folderIds = collectDescendantFolderIds(
+      activeFolders.map((f) => ({
+        id: String(f.id),
+        parentFolderId: f.parent_folder_id ? String(f.parent_folder_id) : null,
+      })),
+      input.folderId,
+    );
+
+    const nowIso = new Date().toISOString();
+    const { error: folderErr } = await supabase
+      .from("document_folders")
+      .update({ deleted_at: nowIso, deleted_by: user.id })
+      .in("id", folderIds)
+      .eq("workspace_id", input.workspaceId)
+      .is("deleted_at", null);
+
+    if (folderErr) {
+      return {
+        status: "error",
+        message: formatDbError(folderErr, "folder Recycle Bin"),
+      };
+    }
+
+    const { data: recycledDocs, error: docsErr } = await supabase
+      .from("document_metadata")
+      .update({ deleted_at: nowIso, deleted_by: user.id })
+      .in("folder_id", folderIds)
+      .eq("workspace_id", input.workspaceId)
+      .is("deleted_at", null)
+      .select("id");
+
+    if (docsErr) {
+      return {
+        status: "error",
+        message: formatDbError(docsErr, "folder files soft-delete"),
+      };
+    }
+
+    revalidatePath("/documents");
+    if (target.property_id) {
+      revalidatePath(`/properties/${target.property_id}`);
+    }
+
+    return {
+      status: "success",
+      message: "Folder moved to Recycle Bin.",
+      data: {
+        folderIds,
+        recycledFilesCount: (recycledDocs ?? []).length,
+      },
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message:
+        err instanceof Error
+          ? err.message
+          : "Unable to move folder to Recycle Bin.",
+    };
+  }
+}
+
+export async function restoreDocumentFolderAction(input: {
+  workspaceId: string;
+  folderId: string;
+}): Promise<ActionResult<{ folderIds: string[]; restoredFilesCount: number }>> {
+  try {
+    const { supabase } = await requireAuthedUserAndWorkspaceOwner(
+      input.workspaceId,
+    );
+
+    const { data: allFolders, error: listErr } = await supabase
+      .from("document_folders")
+      .select("id, parent_folder_id, deleted_at, property_id")
+      .eq("workspace_id", input.workspaceId);
+
+    if (listErr) {
+      return {
+        status: "error",
+        message: formatDbError(listErr, "folder restore"),
+      };
+    }
+
+    const rows = allFolders ?? [];
+    const target = rows.find((f) => f.id === input.folderId);
+    if (!target || !(target as { deleted_at?: string | null }).deleted_at) {
+      return {
+        status: "error",
+        message: "Folder not found in Recycle Bin.",
+      };
+    }
+
+    // If parent folder is deleted or missing, promote restored root folder cleanly
+    const parentRow = target.parent_folder_id
+      ? rows.find((f) => f.id === target.parent_folder_id)
+      : null;
+    const parentStillDeleted =
+      !parentRow || Boolean((parentRow as { deleted_at?: string | null }).deleted_at);
+
+    const deletedRows = rows.filter((f) =>
+      Boolean((f as { deleted_at?: string | null }).deleted_at),
+    );
+    const folderIds = collectDescendantFolderIds(
+      deletedRows.map((f) => ({
+        id: String(f.id),
+        parentFolderId: f.parent_folder_id ? String(f.parent_folder_id) : null,
+      })),
+      input.folderId,
+    );
+
+    if (parentStillDeleted && target.parent_folder_id) {
+      await supabase
+        .from("document_folders")
+        .update({ parent_folder_id: null })
+        .eq("id", input.folderId)
+        .eq("workspace_id", input.workspaceId);
+    }
+
+    const { error: restoreErr } = await supabase
+      .from("document_folders")
+      .update({ deleted_at: null, deleted_by: null })
+      .in("id", folderIds)
+      .eq("workspace_id", input.workspaceId);
+
+    if (restoreErr) {
+      return {
+        status: "error",
+        message: formatDbError(restoreErr, "folder restore"),
+      };
+    }
+
+    const { data: restoredDocs, error: docsErr } = await supabase
+      .from("document_metadata")
+      .update({ deleted_at: null, deleted_by: null })
+      .in("folder_id", folderIds)
+      .eq("workspace_id", input.workspaceId)
+      .not("deleted_at", "is", null)
+      .select("id");
+
+    if (docsErr) {
+      return {
+        status: "error",
+        message: formatDbError(docsErr, "folder files restore"),
+      };
+    }
+
+    revalidatePath("/documents");
+    if (target.property_id) {
+      revalidatePath(`/properties/${target.property_id}`);
+    }
+
+    return {
+      status: "success",
+      message: "Folder hierarchy restored.",
+      data: {
+        folderIds,
+        restoredFilesCount: (restoredDocs ?? []).length,
+      },
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message: err instanceof Error ? err.message : "Unable to restore folder.",
+    };
+  }
+}
+
+export async function permanentlyDeleteDocumentFolderAction(input: {
+  workspaceId: string;
+  folderId: string;
+}): Promise<ActionResult> {
+  try {
+    const { supabase } = await requireAuthedUserAndWorkspaceOwner(
+      input.workspaceId,
+    );
+
+    const { data: allFolders, error: listErr } = await supabase
+      .from("document_folders")
+      .select("id, parent_folder_id, deleted_at")
+      .eq("workspace_id", input.workspaceId);
+
+    if (listErr) {
+      return {
+        status: "error",
+        message: formatDbError(listErr, "folder permanent delete"),
+      };
+    }
+
+    const deletedRows = (allFolders ?? []).filter((f) =>
+      Boolean((f as { deleted_at?: string | null }).deleted_at),
+    );
+    const target = deletedRows.find((f) => f.id === input.folderId);
+    if (!target) {
+      return {
+        status: "error",
+        message: "Folder must be in Recycle Bin before permanent deletion.",
+      };
+    }
+
+    const folderIds = collectDescendantFolderIds(
+      deletedRows.map((f) => ({
+        id: String(f.id),
+        parentFolderId: f.parent_folder_id ? String(f.parent_folder_id) : null,
+      })),
+      input.folderId,
+    );
+
+    // Permanently delete soft-deleted documents in this hierarchy via the canonical action
+    const { data: docsInFolders } = await supabase
+      .from("document_metadata")
+      .select("id")
+      .in("folder_id", folderIds)
+      .eq("workspace_id", input.workspaceId)
+      .not("deleted_at", "is", null);
+
+    for (const d of docsInFolders ?? []) {
+      const delRes = await permanentlyDeleteRecycledItemAction({
+        entityType: "document_metadata",
+        id: String(d.id),
+        workspaceId: input.workspaceId,
+      });
+      if (delRes.status === "error") {
+        return {
+          status: "error",
+          message:
+            delRes.message ??
+            "Could not permanently delete a file inside this folder.",
+        };
+      }
+    }
+
+    // Delete folders from leaves up to root
+    for (const fId of [...folderIds].reverse()) {
+      const { error: delErr } = await supabase
+        .from("document_folders")
+        .delete()
+        .eq("id", fId)
+        .eq("workspace_id", input.workspaceId)
+        .not("deleted_at", "is", null);
+
+      if (delErr) {
+        return {
+          status: "error",
+          message: formatDbError(delErr, "folder permanent delete"),
+        };
+      }
+    }
+
+    revalidatePath("/documents");
+    return {
+      status: "success",
+      message: "Folder hierarchy permanently deleted.",
+    };
+  } catch (err) {
+    return {
+      status: "error",
+      message:
+        err instanceof Error
+          ? err.message
+          : "Unable to permanently delete folder.",
     };
   }
 }

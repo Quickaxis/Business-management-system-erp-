@@ -19,7 +19,14 @@ export const metadata: Metadata = {
 async function DocumentsContent({
   searchParams,
 }: {
-  searchParams: Promise<{ tab?: string }>;
+  searchParams: Promise<{
+    tab?: string;
+    view?: string;
+    companyId?: string;
+    projectId?: string;
+    propertyId?: string;
+    collectionId?: string;
+  }>;
 }) {
   const params = await searchParams;
   const initialTab = params.tab === "notes" ? "notes" : "documents";
@@ -52,6 +59,11 @@ async function DocumentsContent({
         errorMessage={res.errorMessage}
         r2Configured={storageReady}
         initialTab={initialTab}
+        initialView={params.view}
+        initialCompanyId={params.companyId ?? null}
+        initialProjectId={params.projectId ?? null}
+        initialPropertyId={params.propertyId ?? null}
+        initialCollectionId={params.collectionId ?? null}
       />
     </>
   );
@@ -60,7 +72,14 @@ async function DocumentsContent({
 export default function DocumentsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ tab?: string }>;
+  searchParams: Promise<{
+    tab?: string;
+    view?: string;
+    companyId?: string;
+    projectId?: string;
+    propertyId?: string;
+    collectionId?: string;
+  }>;
 }) {
   return (
     <Suspense

@@ -184,6 +184,51 @@ export function canDeleteFolder(
   return { ok: true };
 }
 
+/**
+ * Collects `rootFolderId` and all descendant subfolder IDs safely (cycle-guarded).
+ */
+export function collectDescendantFolderIds(
+  folders: readonly Pick<DocumentFolderRecord, "id" | "parentFolderId">[],
+  rootFolderId: string,
+): string[] {
+  const childrenByParent = new Map<string, string[]>();
+  for (const f of folders) {
+    if (!f.parentFolderId) continue;
+    const list = childrenByParent.get(f.parentFolderId) ?? [];
+    list.push(f.id);
+    childrenByParent.set(f.parentFolderId, list);
+  }
+
+  const result: string[] = [];
+  const seen = new Set<string>();
+  const queue: string[] = [rootFolderId];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    if (seen.has(cur)) continue;
+    seen.add(cur);
+    result.push(cur);
+    const children = childrenByParent.get(cur) ?? [];
+    for (const childId of children) {
+      if (!seen.has(childId)) queue.push(childId);
+    }
+  }
+  return result;
+}
+
+export function getFolderHierarchyStats(
+  folders: readonly Pick<DocumentFolderRecord, "id" | "parentFolderId">[],
+  documents: readonly Pick<DocumentMetadataRecord, "folderId">[],
+  folderId: string,
+): { nestedFolderCount: number; containedFileCount: number } {
+  const allIds = collectDescendantFolderIds(folders, folderId);
+  const idSet = new Set(allIds);
+  const nestedFolderCount = Math.max(0, allIds.length - 1);
+  const containedFileCount = documents.filter(
+    (d) => d.folderId && idSet.has(d.folderId),
+  ).length;
+  return { nestedFolderCount, containedFileCount };
+}
+
 export function getFolderBreadcrumbs(
   folders: readonly DocumentFolderRecord[],
   currentFolderId: string | null,
