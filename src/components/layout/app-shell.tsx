@@ -141,11 +141,11 @@ export function AppShell({
   }, [user.id, activeWorkspace.id, scopeIdsKey, pathname, router]);
 
   return (
-    <div className="flex min-h-dvh w-full bg-[var(--background)] text-[var(--foreground)]">
+    <div className="flex min-h-dvh w-full bg-[var(--background)] text-[var(--foreground)] md:h-dvh md:overflow-hidden">
       <TopNavProgress />
       <DesktopSidebar />
 
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {isPlatformSuperAdmin && isSupportMode && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-violet-200 bg-violet-50 px-4 py-2 text-xs text-violet-950 sm:px-6">
             <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -203,9 +203,11 @@ export function AppShell({
           </div>
         )}
 
-        <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 pt-5 pb-24 sm:px-6 md:pb-10">
-          {children}
-        </main>
+        <div className="min-h-0 flex-1 md:overflow-y-auto">
+          <main className="mx-auto w-full max-w-[1440px] px-4 pt-5 pb-24 sm:px-6 md:pb-10">
+            {children}
+          </main>
+        </div>
       </div>
 
       <MobileBottomNav />
