@@ -954,7 +954,7 @@ export function NestedFolderExplorer({
             <Input
               value={newFolderName}
               onChange={(e) => setNewFolderName(e.target.value)}
-              placeholder="e.g. Sale Deeds, Survey Maps, Receipts"
+              placeholder="Folder name"
               autoFocus
               required
             />

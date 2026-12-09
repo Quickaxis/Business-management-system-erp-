@@ -1292,7 +1292,7 @@ export function DocumentsManager({
             onClick={openNewCollectionModal}
           >
             <Plus className="h-3.5 w-3.5" />
-            + New Collection
+            New Collection
           </Button>
           <Button
             type="button"
@@ -2013,7 +2013,7 @@ export function DocumentsManager({
                       onClick={() => openNewProjectModal()}
                     >
                       <Plus className="h-3.5 w-3.5" />
-                      + New Project
+                      New Project
                     </Button>
                   </div>
                 </div>
@@ -3455,7 +3455,7 @@ export function DocumentsManager({
               <Input
                 value={noteTitle}
                 onChange={(e) => setNoteTitle(e.target.value)}
-                placeholder="e.g. Supplier terms discussion"
+                placeholder="Note title"
               />
             </div>
             <div>
@@ -3570,7 +3570,7 @@ export function DocumentsManager({
               <Input
                 value={newColName}
                 onChange={(e) => setNewColName(e.target.value)}
-                placeholder="e.g. Compliance, Vendor Contracts, Licenses"
+                placeholder="Collection name"
                 required
                 autoFocus
               />
@@ -3669,7 +3669,7 @@ export function DocumentsManager({
               <Input
                 value={newProjName}
                 onChange={(e) => setNewProjName(e.target.value)}
-                placeholder="e.g. Nokhrai Land Development"
+                placeholder="Project name"
                 required
                 autoFocus
               />
