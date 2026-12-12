@@ -18,7 +18,7 @@ export async function createSupabaseServerClient() {
   const cookieStore = await cookies();
   const requestHeaders = await headers();
   const authorization = requestHeaders.get("authorization")?.trim() ?? "";
-  const bearerAuthorization = /^Bearer\\s+\\S+$/i.test(authorization)
+  const bearerAuthorization = /^Bearer\s+\S+$/i.test(authorization)
     ? authorization
     : "";
   const supportToken =
