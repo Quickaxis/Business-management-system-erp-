@@ -6,6 +6,7 @@ import {
   isMissingRelationOrFunctionError,
 } from "@/lib/data/query-error-utils";
 import { getR2ObjectStream, isR2Configured } from "@/lib/r2/client";
+import { sendFcmNotificationToUser } from "@/lib/push/fcm";
 import {
   resolveActiveStorageProvider,
   resolveSupabaseStorageBucket,
@@ -355,6 +356,27 @@ export async function drainLeadCaptureQueue(options?: {
       if (outcome === "completed") completed += 1;
       else if (outcome === "retried") retried += 1;
       else failed += 1;
+
+      if (outcome === "completed" || outcome === "failed") {
+        void sendFcmNotificationToUser({
+          admin,
+          userId: row.user_id,
+          title:
+            outcome === "completed"
+              ? "Voice lead processed"
+              : "Voice lead failed",
+          body:
+            outcome === "completed"
+              ? "AI lead extraction finished. Open BizFlow to view the lead."
+              : "Open BizFlow to inspect or retry the voice lead job.",
+          data: {
+            type: "lead_capture_job",
+            jobId: row.id,
+            workspaceId: row.workspace_id,
+            outcome,
+          },
+        }).catch(() => {});
+      }
     }
 
     return {

@@ -7,6 +7,7 @@ import { isMissingColumnError, isMissingRelationOrFunctionError } from "@/lib/da
 import { resolveActiveStorageProvider, resolveSupabaseStorageBucket } from "@/lib/storage/provider-config";
 import { getSupabasePublicConfig } from "@/lib/supabase/config";
 import { isR2Configured, getR2ObjectStream } from "@/lib/r2/client";
+import { sendFcmNotificationToUser } from "@/lib/push/fcm";
 import { classifyGeminiError, withTransientRetry } from "./scan-error-classifier";
 import {
   DEFAULT_GEMINI_MODEL,
@@ -648,6 +649,33 @@ export async function drainPaymentScanQueue(options?: {
     else if (outcome === "needs_review") needsReview += 1;
     else if (outcome === "retried") retried += 1;
     else failed += 1;
+
+    if (outcome === "saved" || outcome === "needs_review" || outcome === "failed") {
+      const title =
+        outcome === "saved"
+          ? "Payment scan saved"
+          : outcome === "needs_review"
+            ? "Payment scan ready for review"
+            : "Payment scan failed";
+      const body =
+        outcome === "saved"
+          ? "Your payment screenshot has been recorded in Money."
+          : outcome === "needs_review"
+            ? "Open BizFlow to review and confirm the scanned payment."
+            : "Open BizFlow to inspect or retry the payment scan.";
+      void sendFcmNotificationToUser({
+        admin,
+        userId: row.user_id,
+        title,
+        body,
+        data: {
+          type: "payment_scan_job",
+          jobId: row.id,
+          workspaceId: row.workspace_id,
+          outcome,
+        },
+      }).catch(() => {});
+    }
   }
 
   return {

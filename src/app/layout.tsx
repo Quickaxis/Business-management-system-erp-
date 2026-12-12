@@ -1,6 +1,8 @@
 import type { Metadata, Viewport } from "next";
+import { Suspense } from "react";
 import { Geist_Mono, Inter } from "next/font/google";
 import { PwaRegister } from "@/components/pwa/pwa-register";
+import { CapacitorShellBoot } from "@/components/mobile/capacitor-bridge";
 import "./globals.css";
 
 const inter = Inter({
@@ -49,6 +51,7 @@ export const viewport: Viewport = {
   initialScale: 1,
   themeColor: "#030116",
   viewportFit: "cover",
+  interactiveWidget: "resizes-content",
 };
 
 export default function RootLayout({
@@ -63,6 +66,9 @@ export default function RootLayout({
     >
       <body className="min-h-full bg-[var(--background)] text-[var(--foreground)]">
         <PwaRegister />
+        <Suspense fallback={null}>
+          <CapacitorShellBoot />
+        </Suspense>
         {children}
       </body>
     </html>

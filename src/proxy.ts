@@ -9,6 +9,7 @@ const PUBLIC_AUTH_ROUTES = new Set([
   "/auth/callback",
   "/auth/confirm",
   "/auth/error",
+  "/api/version",
 ]);
 
 const CRON_API_ROUTES = new Set([
@@ -22,6 +23,32 @@ const REDIRECT_IF_AUTHENTICATED = new Set([
 ]);
 
 const AUTH_REFRESH_LEEWAY_SECONDS = 90;
+
+const ALLOWED_MOBILE_ORIGINS = new Set([
+  "https://localhost",
+  "http://localhost",
+  "capacitor://localhost",
+]);
+
+function applyMobileCorsHeaders(
+  response: NextResponse,
+  origin: string | null,
+): NextResponse {
+  if (origin && ALLOWED_MOBILE_ORIGINS.has(origin)) {
+    response.headers.set("Access-Control-Allow-Origin", origin);
+    response.headers.set("Access-Control-Allow-Credentials", "true");
+    response.headers.set(
+      "Access-Control-Allow-Methods",
+      "GET, POST, PATCH, PUT, DELETE, OPTIONS",
+    );
+    response.headers.set(
+      "Access-Control-Allow-Headers",
+      "Authorization, Content-Type",
+    );
+    response.headers.set("Vary", "Origin");
+  }
+  return response;
+}
 
 function isPublicRoute(pathname: string): boolean {
   if (PUBLIC_AUTH_ROUTES.has(pathname)) return true;
@@ -108,15 +135,24 @@ function getSupabaseCookieState(request: NextRequest): {
  */
 export async function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
+  const origin = request.headers.get("origin");
+
+  if (pathname.startsWith("/api/") && request.method === "OPTIONS") {
+    return applyMobileCorsHeaders(new NextResponse(null, { status: 204 }), origin);
+  }
+
   const config = getSupabasePublicConfig();
 
   // When Supabase env vars are not configured yet, block protected routes safely
   // by sending users to /login (which displays the missing configuration notice).
   if (!config) {
     if (pathname.startsWith("/api/")) {
-      return NextResponse.json(
-        { error: "Supabase is not configured." },
-        { status: 503 },
+      return applyMobileCorsHeaders(
+        NextResponse.json(
+          { error: "Supabase is not configured." },
+          { status: 503 },
+        ),
+        origin,
       );
     }
     if (!isPublicRoute(pathname)) {
@@ -129,12 +165,22 @@ export async function proxy(request: NextRequest) {
 
   const cookieState = getSupabaseCookieState(request);
   const publicRoute = isPublicRoute(pathname);
+  const hasBearerAuth =
+    pathname.startsWith("/api/") &&
+    /^Bearer\s+\S+/i.test(request.headers.get("authorization") ?? "");
 
   // Fast path 1: No auth cookie on protected routes -> immediate redirect / 401
+  // (API routes with Authorization: Bearer <jwt> pass through to authoritative getUser() in the handler)
   if (!cookieState.hasAuthCookie) {
+    if (hasBearerAuth) {
+      return applyMobileCorsHeaders(NextResponse.next({ request }), origin);
+    }
     if (!publicRoute) {
       if (pathname.startsWith("/api/")) {
-        return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+        return applyMobileCorsHeaders(
+          NextResponse.json({ error: "Unauthorized" }, { status: 401 }),
+          origin,
+        );
       }
       const loginUrl = new URL("/login", request.url);
       if (pathname !== "/") {
@@ -142,13 +188,16 @@ export async function proxy(request: NextRequest) {
       }
       return NextResponse.redirect(loginUrl);
     }
-    return NextResponse.next({ request });
+    return applyMobileCorsHeaders(NextResponse.next({ request }), origin);
   }
 
   // Fast path 2: Fresh access token on protected route -> skip duplicate Auth RTT in Proxy;
   // Server Components (requireAuthenticatedAppContext) and API routes still run authoritative getUser().
   if (!publicRoute && !cookieState.needsRefresh) {
-    return NextResponse.next({ request });
+    const res = NextResponse.next({ request });
+    return pathname.startsWith("/api/")
+      ? applyMobileCorsHeaders(res, origin)
+      : res;
   }
 
   // Only hit Supabase Auth in Proxy when cookie refresh is near/due or on auth redirect routes
@@ -181,7 +230,10 @@ export async function proxy(request: NextRequest) {
 
   if (!user && !publicRoute) {
     if (pathname.startsWith("/api/")) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+      return applyMobileCorsHeaders(
+        NextResponse.json({ error: "Unauthorized" }, { status: 401 }),
+        origin,
+      );
     }
     const loginUrl = new URL("/login", request.url);
     if (pathname !== "/") {
@@ -194,7 +246,9 @@ export async function proxy(request: NextRequest) {
     return NextResponse.redirect(new URL("/", request.url));
   }
 
-  return response;
+  return pathname.startsWith("/api/")
+    ? applyMobileCorsHeaders(response, origin)
+    : response;
 }
 
 export const config = {

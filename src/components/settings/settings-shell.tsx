@@ -25,6 +25,7 @@ import {
 import { InlineRoutePendingState } from "@/components/feedback/status-states";
 import { ApprovalPoliciesCard } from "@/components/settings/approval-policies-card";
 import { CustomCategoriesCard } from "@/components/settings/custom-categories-card";
+import { NativePermissionsCard } from "@/components/settings/native-permissions-card";
 import { VoucherBrandingCard } from "@/components/settings/voucher-branding-card";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -764,6 +765,8 @@ export function SettingsShell({
                   </div>
                 </CardContent>
               </Card>
+
+              <NativePermissionsCard />
             </div>
           )}
         </div>

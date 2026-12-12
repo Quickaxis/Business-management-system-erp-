@@ -33,6 +33,14 @@ const CommandSearchDialog = dynamic(
   { ssr: false },
 );
 
+const CapacitorNativeBridge = dynamic(
+  () =>
+    import("@/components/mobile/capacitor-bridge").then(
+      (mod) => mod.CapacitorNativeBridge,
+    ),
+  { ssr: false },
+);
+
 export function AppShell({
   children,
   pendingInvitationsCount = 0,
@@ -46,6 +54,7 @@ export function AppShell({
   const pathname = usePathname();
   const {
     user,
+    workspaces,
     activeWorkspace,
     scopedWorkspaceIds,
     isQuickCaptureOpen,
@@ -256,14 +265,20 @@ export function AppShell({
           </div>
         )}
 
-        <div className="min-h-0 flex-1 md:overflow-y-auto">
-          <main className="mx-auto w-full max-w-[1440px] px-4 pt-5 pb-24 sm:px-6 md:pb-10">
+        <div className="min-w-0 min-h-0 flex-1 md:overflow-y-auto">
+          <main className="mx-auto w-full min-w-0 max-w-[1440px] overflow-x-clip px-3.5 pt-5 pb-[calc(6.5rem+env(safe-area-inset-bottom))] sm:px-6 md:pb-10">
             {children}
           </main>
         </div>
       </div>
 
       <MobileBottomNav attentionCounts={attentionCounts} />
+      <CapacitorNativeBridge
+        userId={user.id}
+        userEmail={user.email}
+        activeWorkspaceId={activeWorkspace.id}
+        workspaces={workspaces}
+      />
       {isQuickCaptureOpen && <QuickCaptureDialog />}
       {isSearchOpen && <CommandSearchDialog />}
     </div>

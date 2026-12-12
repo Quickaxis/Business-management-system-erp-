@@ -14,6 +14,11 @@ import {
   UploadCloud,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import {
+  isNativeAndroidRuntime,
+  openAndroidAppSettings,
+  requestFeaturePermissionWithRationale,
+} from "@/lib/mobile/permissions";
 import { Input } from "@/components/ui/input";
 import {
   formatLeadCaptureJobSummary,
@@ -108,6 +113,20 @@ export function QuickCaptureAiLead({
 
   async function startRecording() {
     setErrorText(null);
+    if (isNativeAndroidRuntime()) {
+      const permStatus = await requestFeaturePermissionWithRationale("microphone");
+      if (permStatus !== "granted") {
+        setErrorText(
+          permStatus === "permanently_denied"
+            ? "Microphone permission is blocked in Android Settings. Enable it to record voice leads."
+            : "Microphone permission is required to record voice leads.",
+        );
+        if (permStatus === "permanently_denied") {
+          void openAndroidAppSettings();
+        }
+        return;
+      }
+    }
     if (
       typeof navigator === "undefined" ||
       !navigator.mediaDevices?.getUserMedia ||
@@ -124,7 +143,9 @@ export function QuickCaptureAiLead({
       mediaStreamRef.current = stream;
 
       const { mimeType, ext } = pickSupportedAudioMime();
-      const recorder = new MediaRecorder(stream, { mimeType });
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream);
       chunksRef.current = [];
       durationRef.current = 0;
       setDurationSeconds(0);
@@ -169,10 +190,17 @@ export function QuickCaptureAiLead({
         durationRef.current += 1;
         setDurationSeconds(durationRef.current);
       }, 1_000);
-    } catch {
+    } catch (err) {
       cleanupRecorder();
+      const errName = err instanceof Error ? err.name : "";
+      const isPermDenied =
+        errName === "NotAllowedError" || errName === "PermissionDeniedError";
       setErrorText(
-        "Microphone permission denied or unavailable. Allow mic access or attach an audio file.",
+        isPermDenied
+          ? "Microphone permission denied. Allow mic access in Android Settings or attach an audio file."
+          : err instanceof Error && err.message
+            ? `Unable to start audio recording (${err.message}). You can attach an audio file instead.`
+            : "Unable to start audio recording. Attach an audio file instead.",
       );
     }
   }

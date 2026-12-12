@@ -57,6 +57,9 @@ export async function GET(request: NextRequest) {
     error: authError,
   } = await supabase.auth.getUser();
   if (authError || !user) {
+    console.warn("[scan-jobs] POST auth failed", {
+      hasAuthError: Boolean(authError),
+    });
     return NextResponse.json(
       { error: "Unauthorized" },
       { status: 401, headers: PRIVATE_NO_STORE },
@@ -146,6 +149,9 @@ export async function POST(request: NextRequest) {
   } = await supabase.auth.getUser();
 
   if (authError || !user) {
+    console.warn("[scan-jobs] POST auth failed", {
+      hasAuthError: Boolean(authError),
+    });
     return NextResponse.json(
       { error: "Unauthorized" },
       { status: 401, headers: PRIVATE_NO_STORE },
@@ -303,6 +309,11 @@ export async function POST(request: NextRequest) {
     contentLength: bytes.byteLength,
   });
   if (!putRes.ok) {
+    console.warn("[scan-jobs] POST storage upload failed", {
+      code: putRes.code,
+      httpStatus: putRes.httpStatus,
+      error: putRes.error,
+    });
     return NextResponse.json(
       { error: putRes.error ?? "Failed to upload screenshot to private storage." },
       { status: putRes.httpStatus, headers: PRIVATE_NO_STORE },
@@ -356,6 +367,9 @@ export async function POST(request: NextRequest) {
     .single();
 
   if (jobErr || !jobRow) {
+    console.warn("[scan-jobs] POST queue insert failed", {
+      code: jobErr?.code ?? "unknown",
+    });
     // Roll back document hash, metadata row, and storage object so failed queue inserts
     // never leave orphaned "Queued AI Scan" documents that cause false duplicates.
     await removeDocumentContentHashFromSettings(supabase, workspaceId, docRes.id).catch(
@@ -383,10 +397,17 @@ export async function POST(request: NextRequest) {
     await drainPaymentScanQueue({ limit: 3 });
   });
 
+  const uploadMs = Date.now() - startedAt;
+  console.info("[scan-jobs] POST queued", {
+    jobId: jobRow.id,
+    workspaceId,
+    uploadMs,
+  });
+
   return NextResponse.json(
     {
       ok: true,
-      uploadMs: Date.now() - startedAt,
+      uploadMs,
       job: mapScanJobRow(jobRow),
     },
     { status: 202, headers: PRIVATE_NO_STORE },

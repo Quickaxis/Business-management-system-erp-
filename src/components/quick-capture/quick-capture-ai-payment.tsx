@@ -21,6 +21,11 @@ import {
 import { useWorkspace } from "@/context/workspace-context";
 import { ScanJobsHistory } from "@/components/money/scan-jobs-history";
 import { Button } from "@/components/ui/button";
+import {
+  isNativeAndroidRuntime,
+  openAndroidAppSettings,
+  requestFeaturePermissionWithRationale,
+} from "@/lib/mobile/permissions";
 import { Input } from "@/components/ui/input";
 import {
   checkPaymentDuplicateAction,
@@ -384,6 +389,7 @@ export function QuickCaptureAiPayment({
       }>((resolve) => {
         const xhr = new XMLHttpRequest();
         xhr.open("POST", "/api/money/scan-jobs");
+        xhr.timeout = 45_000;
         xhr.upload.onprogress = (ev) => {
           if (ev.lengthComputable && ev.total > 0) {
             const pct = Math.min(99, Math.round((ev.loaded / ev.total) * 100));
@@ -439,13 +445,30 @@ export function QuickCaptureAiPayment({
             });
           }
         };
-        xhr.onerror = () =>
+        xhr.onerror = () => {
+          console.warn("[QuickCaptureAiPayment] XHR network error", {
+            endpoint: "/api/money/scan-jobs",
+            stage: "upload_queue",
+          });
           resolve({
             ok: false,
             status: 0,
             error:
               "Upload was interrupted before the background job could be queued. Check your connection and retry.",
           });
+        };
+        xhr.ontimeout = () => {
+          console.warn("[QuickCaptureAiPayment] XHR timeout", {
+            endpoint: "/api/money/scan-jobs",
+            stage: "upload_queue",
+          });
+          resolve({
+            ok: false,
+            status: 0,
+            error:
+              "Upload timed out before the background job could be queued. Check your connection and retry.",
+          });
+        };
         xhr.onabort = () =>
           resolve({
             ok: false,
@@ -897,7 +920,24 @@ export function QuickCaptureAiPayment({
                 size="sm"
                 variant="outline"
                 className="sm:hidden"
-                onClick={() => cameraInputRef.current?.click()}
+                onClick={async () => {
+                  if (isNativeAndroidRuntime()) {
+                    const permStatus =
+                      await requestFeaturePermissionWithRationale("camera");
+                    if (permStatus !== "granted") {
+                      setErrorText(
+                        permStatus === "permanently_denied"
+                          ? "Camera permission is blocked in Android Settings. Enable it to scan receipts."
+                          : "Camera permission is required to scan receipts.",
+                      );
+                      if (permStatus === "permanently_denied") {
+                        void openAndroidAppSettings();
+                      }
+                      return;
+                    }
+                  }
+                  cameraInputRef.current?.click();
+                }}
               >
                 <Camera className="h-3.5 w-3.5" />
                 Camera

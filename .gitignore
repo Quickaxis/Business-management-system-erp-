@@ -60,3 +60,16 @@ backup-manifest.txt
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# mobile & capacitor build artifacts
+/mobile-dist/
+/android/local.properties
+/android/.gradle/
+/android/app/build/
+/android/capacitor-cordova-android-plugins/build/
+android/app/google-services.json
+google-services.json
+*.apk
+
+.vercel
+.env*

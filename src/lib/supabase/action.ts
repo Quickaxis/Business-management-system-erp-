@@ -1,6 +1,7 @@
 import "server-only";
 import { createServerClient } from "@supabase/ssr";
-import { cookies } from "next/headers";
+import { createClient } from "@supabase/supabase-js";
+import { cookies, headers } from "next/headers";
 import { requireSupabasePublicConfig } from "@/lib/supabase/config";
 import {
   SUPPORT_TOKEN_COOKIE_NAME,
@@ -8,12 +9,32 @@ import {
 } from "@/lib/super-admin/super-admin-utils";
 
 /**
- * Creates a Supabase client for Server Actions and Route Handlers where cookies are writable.
- * Attaches the server-only support session header when an httpOnly support token is present.
+ * Creates a Supabase client for Server Actions and Route Handlers.
+ * - On web: uses writable SSR cookies (+ optional httpOnly support session header).
+ * - On Capacitor mobile: accepts `Authorization: Bearer <jwt>` when no SSR cookies exist,
+ *   still enforcing RLS and authoritative `supabase.auth.getUser()` verification.
  */
 export async function createSupabaseActionClient() {
   const { url, publishableKey } = requireSupabasePublicConfig();
+  const headerStore = await headers();
+  const authHeader = headerStore.get("authorization") ?? "";
+  const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
   const cookieStore = await cookies();
+
+  if (bearerMatch?.[1]) {
+    return createClient(url, publishableKey, {
+      global: {
+        headers: {
+          Authorization: `Bearer ${bearerMatch[1].trim()}`,
+        },
+      },
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+      },
+    });
+  }
+
   const supportToken =
     cookieStore.get(SUPPORT_TOKEN_COOKIE_NAME)?.value?.trim() || "";
 
@@ -39,4 +60,3 @@ export async function createSupabaseActionClient() {
     },
   });
 }
-
