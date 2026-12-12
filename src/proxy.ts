@@ -33,7 +33,7 @@ function isAllowedMobileOrigin(origin: string | null): origin is string {
 }
 
 function addCorsHeaders(response: NextResponse, origin: string | null): NextResponse {
-  if (!isAllowedMobileOrigin(origin)) return addCorsHeaders(response, origin);
+  if (!isAllowedMobileOrigin(origin)) return response;
   response.headers.set("Access-Control-Allow-Origin", origin);
   response.headers.set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
   response.headers.set("Access-Control-Allow-Headers", "Authorization, Content-Type, apikey, x-client-info");
@@ -179,7 +179,7 @@ export async function proxy(request: NextRequest) {
       }
       return NextResponse.redirect(loginUrl);
     }
-    return NextResponse.next({ request });
+    return addCorsHeaders(NextResponse.next({ request }), origin);
   }
 
   // Fast path 2: Fresh access token on protected route -> skip duplicate Auth RTT in Proxy;
@@ -218,7 +218,7 @@ export async function proxy(request: NextRequest) {
 
   if (!user && !publicRoute) {
     if (pathname.startsWith("/api/")) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+      return jsonApiError("Unauthorized", 401, origin);
     }
     const loginUrl = new URL("/login", request.url);
     if (pathname !== "/") {
