@@ -9,6 +9,7 @@ const PUBLIC_AUTH_ROUTES = new Set([
   "/auth/callback",
   "/auth/confirm",
   "/auth/error",
+  "/api/version",
 ]);
 
 const CRON_API_ROUTES = new Set([
@@ -22,6 +23,28 @@ const REDIRECT_IF_AUTHENTICATED = new Set([
 ]);
 
 const AUTH_REFRESH_LEEWAY_SECONDS = 90;
+const MOBILE_ORIGINS = new Set([
+  "https://localhost",
+  ...(process.env.ALLOWED_MOBILE_ORIGINS ?? "").split(",").map((origin) => origin.trim()).filter(Boolean),
+]);
+
+function isAllowedMobileOrigin(origin: string | null): origin is string {
+  return Boolean(origin && MOBILE_ORIGINS.has(origin));
+}
+
+function addCorsHeaders(response: NextResponse, origin: string | null): NextResponse {
+  if (!isAllowedMobileOrigin(origin)) return addCorsHeaders(response, origin);
+  response.headers.set("Access-Control-Allow-Origin", origin);
+  response.headers.set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
+  response.headers.set("Access-Control-Allow-Headers", "Authorization, Content-Type, apikey, x-client-info");
+  response.headers.set("Access-Control-Max-Age", "86400");
+  response.headers.append("Vary", "Origin");
+  return response;
+}
+
+function jsonApiError(message: string, status: number, origin: string | null) {
+  return addCorsHeaders(NextResponse.json({ error: message }, { status }), origin);
+}
 
 function isPublicRoute(pathname: string): boolean {
   if (PUBLIC_AUTH_ROUTES.has(pathname)) return true;
@@ -108,23 +131,37 @@ function getSupabaseCookieState(request: NextRequest): {
  */
 export async function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
+  const origin = request.headers.get("origin");
+  const isApiRoute = pathname.startsWith("/api/");
+
+  if (isApiRoute && request.method === "OPTIONS") {
+    if (!isAllowedMobileOrigin(origin)) {
+      return NextResponse.json({ error: "Origin not allowed" }, { status: 403 });
+    }
+    return addCorsHeaders(new NextResponse(null, { status: 204 }), origin);
+  }
+
+  const hasBearerAuth = new RegExp("^Bearer\\s+\\S+$", "i").test(
+    request.headers.get("authorization") ?? "",
+  );
   const config = getSupabasePublicConfig();
 
   // When Supabase env vars are not configured yet, block protected routes safely
   // by sending users to /login (which displays the missing configuration notice).
   if (!config) {
     if (pathname.startsWith("/api/")) {
-      return NextResponse.json(
-        { error: "Supabase is not configured." },
-        { status: 503 },
-      );
+      return jsonApiError("Supabase is not configured.", 503, origin);
     }
     if (!isPublicRoute(pathname)) {
       const loginUrl = new URL("/login", request.url);
       loginUrl.searchParams.set("next", `${pathname}${search}`);
       return NextResponse.redirect(loginUrl);
     }
-    return NextResponse.next({ request });
+    return addCorsHeaders(NextResponse.next({ request }), origin);
+  }
+
+  if (isApiRoute && hasBearerAuth) {
+    return addCorsHeaders(NextResponse.next({ request }), origin);
   }
 
   const cookieState = getSupabaseCookieState(request);
@@ -134,7 +171,7 @@ export async function proxy(request: NextRequest) {
   if (!cookieState.hasAuthCookie) {
     if (!publicRoute) {
       if (pathname.startsWith("/api/")) {
-        return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+        return jsonApiError("Unauthorized", 401, origin);
       }
       const loginUrl = new URL("/login", request.url);
       if (pathname !== "/") {
