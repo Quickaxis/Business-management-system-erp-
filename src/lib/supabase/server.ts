@@ -1,6 +1,6 @@
 import "server-only";
 import { createServerClient } from "@supabase/ssr";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { requireSupabasePublicConfig } from "@/lib/supabase/config";
 import {
   SUPPORT_TOKEN_COOKIE_NAME,
@@ -16,18 +16,21 @@ import {
 export async function createSupabaseServerClient() {
   const { url, publishableKey } = requireSupabasePublicConfig();
   const cookieStore = await cookies();
+  const requestHeaders = await headers();
+  const authorization = requestHeaders.get("authorization")?.trim() ?? "";
+  const bearerAuthorization = /^Bearer\\s+\\S+$/i.test(authorization)
+    ? authorization
+    : "";
   const supportToken =
     cookieStore.get(SUPPORT_TOKEN_COOKIE_NAME)?.value?.trim() || "";
 
+  const globalHeaders: Record<string, string> = {};
+  if (bearerAuthorization) globalHeaders.Authorization = bearerAuthorization;
+  if (supportToken) globalHeaders[SUPPORT_TOKEN_HEADER_NAME] = supportToken;
+
   return createServerClient(url, publishableKey, {
-    ...(supportToken
-      ? {
-          global: {
-            headers: {
-              [SUPPORT_TOKEN_HEADER_NAME]: supportToken,
-            },
-          },
-        }
+    ...(Object.keys(globalHeaders).length > 0
+      ? { global: { headers: globalHeaders } }
       : {}),
     cookies: {
       getAll() {
