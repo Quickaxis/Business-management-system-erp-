@@ -6,9 +6,19 @@ import {
 } from "./supabase-client.ts";
 
 export interface ActionResult<T = unknown> {
+  status: "success" | "error";
+  message?: string;
   ok: boolean;
   error?: string;
   data?: T;
+}
+
+function okResult<T = unknown>(data?: T, message = "Saved."): ActionResult<T> {
+  return { status: "success", message, ok: true, data };
+}
+
+function errResult<T = unknown>(message: string): ActionResult<T> {
+  return { status: "error", message, ok: false, error: message };
 }
 
 type AnyInput = Record<string, unknown>;
@@ -43,7 +53,7 @@ export async function createPersonAction(input: unknown): Promise<ActionResult> 
   const workspaceId = str(p.workspaceId) ?? str(p.workspace_id);
   const fullName = str(p.fullName) ?? str(p.full_name);
   if (!workspaceId || !fullName) {
-    return { ok: false, error: "Workspace and full name are required." };
+    return errResult("Workspace and full name are required.");
   }
   const mobile = str(p.mobile) ?? null;
   const email = str(p.email) ?? null;
@@ -73,7 +83,7 @@ export async function createPersonAction(input: unknown): Promise<ActionResult> 
       updatedAt: nowIso,
     });
     notifyMutationSuccess();
-    return { ok: true };
+    return okResult();
   }
 
   const supabase = getMobileSupabase();
@@ -89,9 +99,9 @@ export async function createPersonAction(input: unknown): Promise<ActionResult> 
     })
     .select("*")
     .single();
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true, data };
+  return okResult(data);
 }
 
 export async function linkPersonToWorkspaceAction(
@@ -103,7 +113,7 @@ export async function linkPersonToWorkspaceAction(
 export async function updatePersonAction(input: unknown): Promise<ActionResult> {
   const p = asObj(input);
   const id = str(p.id) ?? str(p.personId);
-  if (!id) return { ok: false, error: "Person ID is required." };
+  if (!id) return errResult("Person ID is required.");
   const supabase = getMobileSupabase();
   const patch: AnyInput = {};
   if (str(p.fullName)) patch.full_name = str(p.fullName);
@@ -118,9 +128,9 @@ export async function updatePersonAction(input: unknown): Promise<ActionResult> 
     .eq("id", id)
     .select("*")
     .single();
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true, data };
+  return okResult(data);
 }
 
 export async function addPersonUpiAction(input: unknown): Promise<ActionResult> {
@@ -129,7 +139,7 @@ export async function addPersonUpiAction(input: unknown): Promise<ActionResult> 
   const workspaceId = str(p.workspaceId) ?? str(p.workspace_id);
   const upiId = str(p.upiId) ?? str(p.upi_id);
   if (!personId || !workspaceId || !upiId) {
-    return { ok: false, error: "Person, workspace, and UPI ID are required." };
+    return errResult("Person, workspace, and UPI ID are required.");
   }
   const supabase = getMobileSupabase();
   const { data, error } = await supabase
@@ -143,15 +153,15 @@ export async function addPersonUpiAction(input: unknown): Promise<ActionResult> 
     })
     .select("*")
     .single();
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true, data };
+  return okResult(data);
 }
 
 export async function updatePersonUpiAction(input: unknown): Promise<ActionResult> {
   const p = asObj(input);
   const id = str(p.id);
-  if (!id) return { ok: false, error: "UPI record ID is required." };
+  if (!id) return errResult("UPI record ID is required.");
   const supabase = getMobileSupabase();
   const patch: AnyInput = {};
   if (str(p.upiId)) patch.upi_id = str(p.upiId);
@@ -163,9 +173,9 @@ export async function updatePersonUpiAction(input: unknown): Promise<ActionResul
     .eq("id", id)
     .select("*")
     .single();
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true, data };
+  return okResult(data);
 }
 
 export async function checkPaymentDuplicateAction(
@@ -206,12 +216,14 @@ export async function recordTransactionAction(
     str(p.transactionDate) ??
     str(p.transaction_date) ??
     new Date().toISOString().slice(0, 10);
-  const purpose = str(p.purpose) ?? "Transaction";
-  const category = str(p.category) ?? "General";
+  const purpose =
+    str(p.purpose) ??
+    (direction === "in" ? "Business Income" : "General Expense");
+  const category = str(p.category) ?? purpose;
   const paymentMethod = str(p.paymentMethod) ?? str(p.payment_method) ?? "upi";
 
   if (!workspaceId || amount <= 0) {
-    return { ok: false, error: "Workspace and positive amount are required." };
+    return errResult("Workspace and positive amount are required.");
   }
 
   if (!isMobileOnline()) {
@@ -219,8 +231,9 @@ export async function recordTransactionAction(
     const store = getMobileOfflineStore();
     await store.init();
     const nowIso = new Date().toISOString();
+    const outboxId = `outbox-tx-${Date.now()}`;
     await store.enqueueOutbox({
-      id: `outbox-tx-${Date.now()}`,
+      id: outboxId,
       userId,
       workspaceId,
       entityType: "transaction",
@@ -249,7 +262,7 @@ export async function recordTransactionAction(
       updatedAt: nowIso,
     });
     notifyMutationSuccess();
-    return { ok: true };
+    return okResult({ id: outboxId, queuedOffline: true, pendingSync: true });
   }
 
   const supabase = getMobileSupabase();
@@ -272,9 +285,9 @@ export async function recordTransactionAction(
     })
     .select("*")
     .single();
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true, data };
+  return okResult(data);
 }
 
 export async function updateTransactionAction(
@@ -282,7 +295,7 @@ export async function updateTransactionAction(
 ): Promise<ActionResult> {
   const p = asObj(input);
   const id = str(p.id) ?? str(p.transactionId);
-  if (!id) return { ok: false, error: "Transaction ID is required." };
+  if (!id) return errResult("Transaction ID is required.");
   const supabase = getMobileSupabase();
   const patch: AnyInput = {};
   if (num(p.amount) !== undefined) patch.amount = num(p.amount);
@@ -298,9 +311,9 @@ export async function updateTransactionAction(
     .eq("id", id)
     .select("*")
     .single();
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true, data };
+  return okResult(data);
 }
 
 export async function deleteTransactionAction(
@@ -308,15 +321,15 @@ export async function deleteTransactionAction(
 ): Promise<ActionResult> {
   const p = asObj(input);
   const id = typeof input === "string" ? input : (str(p.id) ?? str(p.transactionId));
-  if (!id) return { ok: false, error: "Transaction ID is required." };
+  if (!id) return errResult("Transaction ID is required.");
   const supabase = getMobileSupabase();
   const { error } = await supabase
     .from("transactions")
     .update({ deleted_at: new Date().toISOString() })
     .eq("id", id);
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true };
+  return okResult();
 }
 
 export async function createObligationAction(
@@ -327,7 +340,7 @@ export async function createObligationAction(
   const title = str(p.title);
   const expectedAmount = num(p.expectedAmount) ?? num(p.expected_amount) ?? 0;
   if (!workspaceId || !title || expectedAmount <= 0) {
-    return { ok: false, error: "Workspace, title, and expected amount are required." };
+    return errResult("Workspace, title, and expected amount are required.");
   }
   const supabase = getMobileSupabase();
   const { data, error } = await supabase
@@ -345,9 +358,9 @@ export async function createObligationAction(
     })
     .select("*")
     .single();
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true, data };
+  return okResult(data);
 }
 
 export async function createLeadAction(input: unknown): Promise<ActionResult> {
@@ -355,7 +368,7 @@ export async function createLeadAction(input: unknown): Promise<ActionResult> {
   const workspaceId = str(p.workspaceId) ?? str(p.workspace_id);
   const leadName = str(p.leadName) ?? str(p.lead_name);
   if (!workspaceId || !leadName) {
-    return { ok: false, error: "Workspace and lead name are required." };
+    return errResult("Workspace and lead name are required.");
   }
 
   if (!isMobileOnline()) {
@@ -391,7 +404,7 @@ export async function createLeadAction(input: unknown): Promise<ActionResult> {
       updatedAt: nowIso,
     });
     notifyMutationSuccess();
-    return { ok: true };
+    return okResult();
   }
 
   const supabase = getMobileSupabase();
@@ -414,16 +427,16 @@ export async function createLeadAction(input: unknown): Promise<ActionResult> {
     })
     .select("*")
     .single();
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true, data };
+  return okResult(data);
 }
 
 export async function updateLeadStageAction(input: unknown): Promise<ActionResult> {
   const p = asObj(input);
   const id = str(p.leadId) ?? str(p.id);
   const stage = str(p.stage);
-  if (!id || !stage) return { ok: false, error: "Lead ID and stage are required." };
+  if (!id || !stage) return errResult("Lead ID and stage are required.");
   const supabase = getMobileSupabase();
   const { data, error } = await supabase
     .from("leads")
@@ -431,9 +444,9 @@ export async function updateLeadStageAction(input: unknown): Promise<ActionResul
     .eq("id", id)
     .select("*")
     .single();
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true, data };
+  return okResult(data);
 }
 
 export async function updateLeadDetailsAction(
@@ -441,7 +454,7 @@ export async function updateLeadDetailsAction(
 ): Promise<ActionResult> {
   const p = asObj(input);
   const id = str(p.leadId) ?? str(p.id);
-  if (!id) return { ok: false, error: "Lead ID is required." };
+  if (!id) return errResult("Lead ID is required.");
   const supabase = getMobileSupabase();
   const patch: AnyInput = {};
   if (str(p.leadName)) patch.lead_name = str(p.leadName);
@@ -460,9 +473,9 @@ export async function updateLeadDetailsAction(
     .eq("id", id)
     .select("*")
     .single();
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true, data };
+  return okResult(data);
 }
 
 export async function addLeadActivityAction(input: unknown): Promise<ActionResult> {
@@ -471,7 +484,7 @@ export async function addLeadActivityAction(input: unknown): Promise<ActionResul
   const workspaceId = str(p.workspaceId) ?? str(p.workspace_id);
   const summary = str(p.summary) ?? str(p.notes);
   if (!leadId || !workspaceId || !summary) {
-    return { ok: false, error: "Lead ID, workspace, and summary are required." };
+    return errResult("Lead ID, workspace, and summary are required.");
   }
   const supabase = getMobileSupabase();
   const { data, error } = await supabase
@@ -485,9 +498,9 @@ export async function addLeadActivityAction(input: unknown): Promise<ActionResul
     })
     .select("*")
     .single();
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true, data };
+  return okResult(data);
 }
 
 export async function convertLeadToPersonAction(
@@ -498,7 +511,7 @@ export async function convertLeadToPersonAction(
   const workspaceId = str(p.workspaceId);
   const fullName = str(p.fullName) ?? str(p.leadName);
   if (!leadId || !workspaceId || !fullName) {
-    return { ok: false, error: "Lead ID, workspace, and name are required." };
+    return errResult("Lead ID, workspace, and name are required.");
   }
   const res = await createPersonAction({
     workspaceId,
@@ -517,7 +530,7 @@ export async function createTaskAction(input: unknown): Promise<ActionResult> {
   const workspaceId = str(p.workspaceId) ?? str(p.workspace_id);
   const title = str(p.title);
   if (!workspaceId || !title) {
-    return { ok: false, error: "Workspace and task title are required." };
+    return errResult("Workspace and task title are required.");
   }
 
   if (!isMobileOnline()) {
@@ -550,7 +563,7 @@ export async function createTaskAction(input: unknown): Promise<ActionResult> {
       updatedAt: nowIso,
     });
     notifyMutationSuccess();
-    return { ok: true };
+    return okResult();
   }
 
   const supabase = getMobileSupabase();
@@ -569,16 +582,16 @@ export async function createTaskAction(input: unknown): Promise<ActionResult> {
     })
     .select("*")
     .single();
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true, data };
+  return okResult(data);
 }
 
 export async function updateTaskStatusAction(input: unknown): Promise<ActionResult> {
   const p = asObj(input);
   const id = str(p.taskId) ?? str(p.id);
   const status = str(p.status);
-  if (!id || !status) return { ok: false, error: "Task ID and status are required." };
+  if (!id || !status) return errResult("Task ID and status are required.");
   const supabase = getMobileSupabase();
   const { data, error } = await supabase
     .from("tasks")
@@ -589,9 +602,9 @@ export async function updateTaskStatusAction(input: unknown): Promise<ActionResu
     .eq("id", id)
     .select("*")
     .single();
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true, data };
+  return okResult(data);
 }
 
 export async function createProjectAction(input: unknown): Promise<ActionResult> {
@@ -599,7 +612,7 @@ export async function createProjectAction(input: unknown): Promise<ActionResult>
   const workspaceId = str(p.workspaceId) ?? str(p.workspace_id);
   const name = str(p.name);
   if (!workspaceId || !name) {
-    return { ok: false, error: "Workspace and project name are required." };
+    return errResult("Workspace and project name are required.");
   }
   const supabase = getMobileSupabase();
   const { data, error } = await supabase
@@ -614,16 +627,16 @@ export async function createProjectAction(input: unknown): Promise<ActionResult>
     })
     .select("*")
     .single();
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true, data };
+  return okResult(data);
 }
 
 export async function createNoteAction(input: unknown): Promise<ActionResult> {
   const p = asObj(input);
   const workspaceId = str(p.workspaceId) ?? str(p.workspace_id);
   const title = str(p.title) ?? "Note";
-  if (!workspaceId) return { ok: false, error: "Workspace is required." };
+  if (!workspaceId) return errResult("Workspace is required.");
   const supabase = getMobileSupabase();
   const { data, error } = await supabase
     .from("notes")
@@ -637,15 +650,15 @@ export async function createNoteAction(input: unknown): Promise<ActionResult> {
     })
     .select("*")
     .single();
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true, data };
+  return okResult(data);
 }
 
 export async function updateNoteAction(input: unknown): Promise<ActionResult> {
   const p = asObj(input);
   const id = str(p.id) ?? str(p.noteId);
-  if (!id) return { ok: false, error: "Note ID is required." };
+  if (!id) return errResult("Note ID is required.");
   const supabase = getMobileSupabase();
   const { data, error } = await supabase
     .from("notes")
@@ -656,20 +669,20 @@ export async function updateNoteAction(input: unknown): Promise<ActionResult> {
     .eq("id", id)
     .select("*")
     .single();
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true, data };
+  return okResult(data);
 }
 
 export async function deleteNoteAction(input: unknown): Promise<ActionResult> {
   const p = asObj(input);
   const id = typeof input === "string" ? input : (str(p.id) ?? str(p.noteId));
-  if (!id) return { ok: false, error: "Note ID is required." };
+  if (!id) return errResult("Note ID is required.");
   const supabase = getMobileSupabase();
   const { error } = await supabase.from("notes").delete().eq("id", id);
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true };
+  return okResult();
 }
 
 export async function updateDocumentMetadataAction(
@@ -677,7 +690,7 @@ export async function updateDocumentMetadataAction(
 ): Promise<ActionResult> {
   const p = asObj(input);
   const id = str(p.documentId) ?? str(p.id);
-  if (!id) return { ok: false, error: "Document ID is required." };
+  if (!id) return errResult("Document ID is required.");
   const supabase = getMobileSupabase();
   const patch: AnyInput = {};
   if (str(p.title)) patch.title = str(p.title);
@@ -689,9 +702,9 @@ export async function updateDocumentMetadataAction(
     .eq("id", id)
     .select("*")
     .single();
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true, data };
+  return okResult(data);
 }
 
 export async function saveDocumentMetadataAction(
@@ -703,7 +716,7 @@ export async function saveDocumentMetadataAction(
   const objectKey =
     str(p.r2ObjectKey) ?? str(p.storageObjectKey) ?? str(p.storagePath);
   if (!workspaceId || !fileName || !objectKey) {
-    return { ok: false, error: "Workspace, fileName, and object key are required." };
+    return errResult("Workspace, fileName, and object key are required.");
   }
   const supabase = getMobileSupabase();
   const { data, error } = await supabase
@@ -722,22 +735,22 @@ export async function saveDocumentMetadataAction(
     })
     .select("*")
     .single();
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true, data };
+  return okResult(data);
 }
 
 export async function createDocumentCategoryAction(): Promise<ActionResult> {
-  return { ok: false, error: "Category creation requires web admin session." };
+  return errResult("Category creation requires web admin session.");
 }
 export async function updateDocumentCategoryAction(): Promise<ActionResult> {
-  return { ok: false, error: "Category update requires web admin session." };
+  return errResult("Category update requires web admin session.");
 }
 export async function archiveDocumentCategoryAction(): Promise<ActionResult> {
-  return { ok: false, error: "Category archive requires web admin session." };
+  return errResult("Category archive requires web admin session.");
 }
 export async function deleteDocumentCategoryAction(): Promise<ActionResult> {
-  return { ok: false, error: "Category deletion requires web admin session." };
+  return errResult("Category deletion requires web admin session.");
 }
 
 export async function createWorkspaceCategoryAction(
@@ -747,7 +760,7 @@ export async function createWorkspaceCategoryAction(
   const workspaceId = str(p.workspaceId);
   const name = str(p.name);
   if (!workspaceId || !name) {
-    return { ok: false, error: "Workspace and category name are required." };
+    return errResult("Workspace and category name are required.");
   }
   const supabase = getMobileSupabase();
   const { data, error } = await supabase
@@ -759,9 +772,9 @@ export async function createWorkspaceCategoryAction(
     })
     .select("*")
     .single();
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true, data };
+  return okResult(data);
 }
 
 export async function updateWorkspaceCategoryAction(
@@ -769,7 +782,7 @@ export async function updateWorkspaceCategoryAction(
 ): Promise<ActionResult> {
   const p = asObj(input);
   const id = str(p.id);
-  if (!id) return { ok: false, error: "Category ID is required." };
+  if (!id) return errResult("Category ID is required.");
   const supabase = getMobileSupabase();
   const { data, error } = await supabase
     .from("workspace_categories")
@@ -777,9 +790,9 @@ export async function updateWorkspaceCategoryAction(
     .eq("id", id)
     .select("*")
     .single();
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true, data };
+  return okResult(data);
 }
 
 export async function archiveWorkspaceCategoryAction(
@@ -787,15 +800,15 @@ export async function archiveWorkspaceCategoryAction(
 ): Promise<ActionResult> {
   const p = asObj(input);
   const id = str(p.id);
-  if (!id) return { ok: false, error: "Category ID is required." };
+  if (!id) return errResult("Category ID is required.");
   const supabase = getMobileSupabase();
   const { error } = await supabase
     .from("workspace_categories")
     .update({ is_archived: true })
     .eq("id", id);
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true };
+  return okResult();
 }
 
 export async function deleteWorkspaceCategoryAction(
@@ -803,12 +816,12 @@ export async function deleteWorkspaceCategoryAction(
 ): Promise<ActionResult> {
   const p = asObj(input);
   const id = str(p.id);
-  if (!id) return { ok: false, error: "Category ID is required." };
+  if (!id) return errResult("Category ID is required.");
   const supabase = getMobileSupabase();
   const { error } = await supabase.from("workspace_categories").delete().eq("id", id);
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true };
+  return okResult();
 }
 
 export async function updateWorkspaceVoucherBrandingAction(
@@ -816,7 +829,7 @@ export async function updateWorkspaceVoucherBrandingAction(
 ): Promise<ActionResult> {
   const p = asObj(input);
   const workspaceId = str(p.workspaceId);
-  if (!workspaceId) return { ok: false, error: "Workspace ID is required." };
+  if (!workspaceId) return errResult("Workspace ID is required.");
   const supabase = getMobileSupabase();
   const { error } = await supabase
     .from("workspace_settings")
@@ -825,9 +838,9 @@ export async function updateWorkspaceVoucherBrandingAction(
       voucher_prefix: str(p.voucherPrefix) ?? "BZF",
       voucher_footer: str(p.voucherFooter) ?? null,
     });
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true };
+  return okResult();
 }
 
 export async function deleteTransactionDocumentAction(
@@ -835,15 +848,15 @@ export async function deleteTransactionDocumentAction(
 ): Promise<ActionResult> {
   const p = asObj(input);
   const id = typeof input === "string" ? input : str(p.documentId);
-  if (!id) return { ok: false, error: "Document ID is required." };
+  if (!id) return errResult("Document ID is required.");
   const supabase = getMobileSupabase();
   const { error } = await supabase
     .from("document_metadata")
     .update({ deleted_at: new Date().toISOString() })
     .eq("id", id);
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true };
+  return okResult();
 }
 
 export async function restoreRecycledItemAction(
@@ -852,7 +865,7 @@ export async function restoreRecycledItemAction(
   const p = asObj(input);
   const id = str(p.id);
   const entityType = str(p.entityType);
-  if (!id || !entityType) return { ok: false, error: "ID and entityType required." };
+  if (!id || !entityType) return errResult("ID and entityType required.");
   const table =
     entityType === "transaction"
       ? "transactions"
@@ -864,9 +877,9 @@ export async function restoreRecycledItemAction(
     .from(table)
     .update({ deleted_at: null })
     .eq("id", id);
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true };
+  return okResult();
 }
 
 export async function permanentlyDeleteRecycledItemAction(
@@ -875,7 +888,7 @@ export async function permanentlyDeleteRecycledItemAction(
   const p = asObj(input);
   const id = str(p.id);
   const entityType = str(p.entityType);
-  if (!id || !entityType) return { ok: false, error: "ID and entityType required." };
+  if (!id || !entityType) return errResult("ID and entityType required.");
   const table =
     entityType === "transaction"
       ? "transactions"
@@ -884,9 +897,9 @@ export async function permanentlyDeleteRecycledItemAction(
         : "document_metadata";
   const supabase = getMobileSupabase();
   const { error } = await supabase.from(table).delete().eq("id", id);
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true };
+  return okResult();
 }
 
 export async function createRecurringScheduleAction(
@@ -895,7 +908,7 @@ export async function createRecurringScheduleAction(
   const p = asObj(input);
   const workspaceId = str(p.workspaceId);
   const title = str(p.title);
-  if (!workspaceId || !title) return { ok: false, error: "Workspace and title required." };
+  if (!workspaceId || !title) return errResult("Workspace and title required.");
   const supabase = getMobileSupabase();
   const { data, error } = await supabase
     .from("recurring_schedules")
@@ -910,9 +923,9 @@ export async function createRecurringScheduleAction(
     })
     .select("*")
     .single();
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true, data };
+  return okResult(data);
 }
 
 export async function updateRecurringScheduleAction(
@@ -920,7 +933,7 @@ export async function updateRecurringScheduleAction(
 ): Promise<ActionResult> {
   const p = asObj(input);
   const id = str(p.id);
-  if (!id) return { ok: false, error: "Schedule ID required." };
+  if (!id) return errResult("Schedule ID required.");
   const supabase = getMobileSupabase();
   const { error } = await supabase
     .from("recurring_schedules")
@@ -930,9 +943,9 @@ export async function updateRecurringScheduleAction(
       frequency: str(p.frequency),
     })
     .eq("id", id);
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true };
+  return okResult();
 }
 
 export async function setRecurringScheduleStatusAction(input: {
@@ -941,29 +954,29 @@ export async function setRecurringScheduleStatusAction(input: {
   status: string;
 }): Promise<ActionResult> {
   const id = input.scheduleId ?? input.id;
-  if (!id) return { ok: false, error: "Schedule ID required." };
+  if (!id) return errResult("Schedule ID required.");
   const supabase = getMobileSupabase();
   const { error } = await supabase
     .from("recurring_schedules")
     .update({ status: input.status })
     .eq("id", id);
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true };
+  return okResult();
 }
 
 export async function triggerRecurringOccurrenceAction(): Promise<ActionResult> {
-  return { ok: false, error: "Occurrence trigger runs via server cron or web." };
+  return errResult("Occurrence trigger runs via server cron or web.");
 }
 export async function processDueAutoRecurringAction(): Promise<ActionResult> {
-  return { ok: false, error: "Auto-recurring runs via server cron." };
+  return errResult("Auto-recurring runs via server cron.");
 }
 
 export async function createReminderAction(input: unknown): Promise<ActionResult> {
   const p = asObj(input);
   const workspaceId = str(p.workspaceId);
   const title = str(p.title);
-  if (!workspaceId || !title) return { ok: false, error: "Workspace and title required." };
+  if (!workspaceId || !title) return errResult("Workspace and title required.");
   const supabase = getMobileSupabase();
   const { data, error } = await supabase
     .from("reminders")
@@ -975,35 +988,35 @@ export async function createReminderAction(input: unknown): Promise<ActionResult
     })
     .select("*")
     .single();
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true, data };
+  return okResult(data);
 }
 
 export async function updateReminderAction(input: unknown): Promise<ActionResult> {
   const p = asObj(input);
   const id = str(p.id);
-  if (!id) return { ok: false, error: "Reminder ID required." };
+  if (!id) return errResult("Reminder ID required.");
   const supabase = getMobileSupabase();
   const { error } = await supabase
     .from("reminders")
     .update({ title: str(p.title), remind_at: str(p.remindAt) })
     .eq("id", id);
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true };
+  return okResult();
 }
 
 export async function setReminderStatusAction(input: unknown): Promise<ActionResult> {
   const p = asObj(input);
   const id = str(p.id) ?? str(p.reminderId);
   const status = str(p.status) ?? "completed";
-  if (!id) return { ok: false, error: "Reminder ID required." };
+  if (!id) return errResult("Reminder ID required.");
   const supabase = getMobileSupabase();
   const { error } = await supabase.from("reminders").update({ status }).eq("id", id);
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true };
+  return okResult();
 }
 
 export async function markNotificationReadAction(
@@ -1011,29 +1024,29 @@ export async function markNotificationReadAction(
 ): Promise<ActionResult> {
   const p = asObj(input);
   const id = typeof input === "string" ? input : str(p.id);
-  if (!id) return { ok: false, error: "Notification ID required." };
+  if (!id) return errResult("Notification ID required.");
   const supabase = getMobileSupabase();
   const { error } = await supabase
     .from("notifications")
     .update({ is_read: true })
     .eq("id", id);
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true };
+  return okResult();
 }
 
 export async function markAllNotificationsReadAction(): Promise<ActionResult> {
   const userId = await getCurrentUserId();
-  if (!userId) return { ok: false, error: "Not signed in." };
+  if (!userId) return errResult("Not signed in.");
   const supabase = getMobileSupabase();
   const { error } = await supabase
     .from("notifications")
     .update({ is_read: true })
     .eq("user_id", userId)
     .eq("is_read", false);
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true };
+  return okResult();
 }
 
 export async function deleteNotificationAction(
@@ -1041,17 +1054,17 @@ export async function deleteNotificationAction(
 ): Promise<ActionResult> {
   const p = asObj(input);
   const id = typeof input === "string" ? input : str(p.id);
-  if (!id) return { ok: false, error: "Notification ID required." };
+  if (!id) return errResult("Notification ID required.");
   const supabase = getMobileSupabase();
   const { error } = await supabase.from("notifications").delete().eq("id", id);
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true };
+  return okResult();
 }
 
 export async function syncMyNotificationsAction(): Promise<ActionResult> {
   notifyMutationSuccess();
-  return { ok: true };
+  return okResult();
 }
 
 export async function createBudgetAction(input: unknown): Promise<ActionResult> {
@@ -1060,7 +1073,7 @@ export async function createBudgetAction(input: unknown): Promise<ActionResult> 
   const name = str(p.name);
   const amount = num(p.amount) ?? 0;
   if (!workspaceId || !name || amount <= 0) {
-    return { ok: false, error: "Workspace, name, and amount are required." };
+    return errResult("Workspace, name, and amount are required.");
   }
   const supabase = getMobileSupabase();
   const { data, error } = await supabase
@@ -1076,15 +1089,15 @@ export async function createBudgetAction(input: unknown): Promise<ActionResult> 
     })
     .select("*")
     .single();
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true, data };
+  return okResult(data);
 }
 
 export async function updateBudgetAction(input: unknown): Promise<ActionResult> {
   const p = asObj(input);
   const id = str(p.id) ?? str(p.budgetId);
-  if (!id) return { ok: false, error: "Budget ID required." };
+  if (!id) return errResult("Budget ID required.");
   const supabase = getMobileSupabase();
   const { error } = await supabase
     .from("budgets")
@@ -1094,28 +1107,28 @@ export async function updateBudgetAction(input: unknown): Promise<ActionResult> 
       category: p.category !== undefined ? (str(p.category) ?? null) : undefined,
     })
     .eq("id", id);
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true };
+  return okResult();
 }
 
 export async function setBudgetStatusAction(input: unknown): Promise<ActionResult> {
   const p = asObj(input);
   const id = str(p.id) ?? str(p.budgetId);
   const status = str(p.status);
-  if (!id || !status) return { ok: false, error: "Budget ID and status required." };
+  if (!id || !status) return errResult("Budget ID and status required.");
   const supabase = getMobileSupabase();
   const { error } = await supabase.from("budgets").update({ status }).eq("id", id);
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true };
+  return okResult();
 }
 
 export async function duplicateBudgetForNextPeriodAction(): Promise<ActionResult> {
-  return { ok: false, error: "Budget duplication requires web session." };
+  return errResult("Budget duplication requires web session.");
 }
 export async function advanceRecurringBudgetsAction(): Promise<ActionResult> {
-  return { ok: false, error: "Recurring budget advance requires web session." };
+  return errResult("Recurring budget advance requires web session.");
 }
 
 export async function upsertApprovalPolicyAction(
@@ -1123,16 +1136,16 @@ export async function upsertApprovalPolicyAction(
 ): Promise<ActionResult> {
   const p = asObj(input);
   const workspaceId = str(p.workspaceId);
-  if (!workspaceId) return { ok: false, error: "Workspace ID required." };
+  if (!workspaceId) return errResult("Workspace ID required.");
   const supabase = getMobileSupabase();
   const { error } = await supabase.from("approval_policies").upsert({
     workspace_id: workspaceId,
     enabled: Boolean(p.enabled),
     threshold_amount: num(p.thresholdAmount) ?? 0,
   });
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true };
+  return okResult();
 }
 
 export async function decideApprovalRequestAction(
@@ -1141,22 +1154,22 @@ export async function decideApprovalRequestAction(
   const p = asObj(input);
   const id = str(p.requestId) ?? str(p.id);
   const decision = str(p.decision);
-  if (!id || !decision) return { ok: false, error: "Request ID and decision required." };
+  if (!id || !decision) return errResult("Request ID and decision required.");
   const supabase = getMobileSupabase();
   const { error } = await supabase
     .from("approval_requests")
     .update({ status: decision })
     .eq("id", id);
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true };
+  return okResult();
 }
 
 export async function saveMoneyOutApprovalDraftAction(): Promise<ActionResult> {
-  return { ok: false, error: "Approval draft requires web session." };
+  return errResult("Approval draft requires web session.");
 }
 export async function updateAndSubmitDraftApprovalAction(): Promise<ActionResult> {
-  return { ok: false, error: "Approval submission requires web session." };
+  return errResult("Approval submission requires web session.");
 }
 
 export async function createPropertyAction(input: unknown): Promise<ActionResult> {
@@ -1164,7 +1177,7 @@ export async function createPropertyAction(input: unknown): Promise<ActionResult
   const workspaceId = str(p.workspaceId);
   const name = str(p.name);
   if (!workspaceId || !name) {
-    return { ok: false, error: "Workspace and property name are required." };
+    return errResult("Workspace and property name are required.");
   }
   const supabase = getMobileSupabase();
   const { data, error } = await supabase
@@ -1184,15 +1197,15 @@ export async function createPropertyAction(input: unknown): Promise<ActionResult
     })
     .select("*")
     .single();
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true, data };
+  return okResult(data);
 }
 
 export async function updatePropertyAction(input: unknown): Promise<ActionResult> {
   const p = asObj(input);
   const id = str(p.id) ?? str(p.propertyId);
-  if (!id) return { ok: false, error: "Property ID required." };
+  if (!id) return errResult("Property ID required.");
   const supabase = getMobileSupabase();
   const patch: AnyInput = {};
   if (str(p.name)) patch.name = str(p.name);
@@ -1203,9 +1216,9 @@ export async function updatePropertyAction(input: unknown): Promise<ActionResult
   if (p.areaUnit !== undefined) patch.area_unit = str(p.areaUnit) ?? null;
   if (p.notes !== undefined) patch.notes = str(p.notes) ?? null;
   const { error } = await supabase.from("properties").update(patch).eq("id", id);
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true };
+  return okResult();
 }
 
 export async function upsertPropertyBudgetAction(
@@ -1215,7 +1228,7 @@ export async function upsertPropertyBudgetAction(
   const propertyId = str(p.propertyId);
   const workspaceId = str(p.workspaceId);
   if (!propertyId || !workspaceId) {
-    return { ok: false, error: "Property ID and workspace ID required." };
+    return errResult("Property ID and workspace ID required.");
   }
   const supabase = getMobileSupabase();
   const { error } = await supabase.from("property_budgets").upsert({
@@ -1224,9 +1237,9 @@ export async function upsertPropertyBudgetAction(
     category: str(p.category) ?? "Land Cost",
     allocated_amount: num(p.allocatedAmount) ?? 0,
   });
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true };
+  return okResult();
 }
 
 export async function createProjectFolderAction(
@@ -1236,7 +1249,7 @@ export async function createProjectFolderAction(
 }
 
 export async function createDocumentAssociationAction(): Promise<ActionResult> {
-  return { ok: true };
+  return okResult();
 }
 export async function classifyUnsortedDocumentAction(
   input: unknown,
@@ -1244,7 +1257,7 @@ export async function classifyUnsortedDocumentAction(
   return updateDocumentMetadataAction(input);
 }
 export async function touchDocumentAccessedAction(): Promise<ActionResult> {
-  return { ok: true };
+  return okResult();
 }
 
 export async function createDocumentFolderAction(
@@ -1253,7 +1266,7 @@ export async function createDocumentFolderAction(
   const p = asObj(input);
   const workspaceId = str(p.workspaceId);
   const name = str(p.name);
-  if (!workspaceId || !name) return { ok: false, error: "Workspace and folder name required." };
+  if (!workspaceId || !name) return errResult("Workspace and folder name required.");
   const supabase = getMobileSupabase();
   const { data, error } = await supabase
     .from("document_folders")
@@ -1266,13 +1279,13 @@ export async function createDocumentFolderAction(
     })
     .select("*")
     .single();
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true, data };
+  return okResult(data);
 }
 
 export async function seedStarterFoldersAction(): Promise<ActionResult> {
-  return { ok: true };
+  return okResult();
 }
 
 export async function renameDocumentFolderAction(
@@ -1281,15 +1294,15 @@ export async function renameDocumentFolderAction(
   const p = asObj(input);
   const id = str(p.folderId) ?? str(p.id);
   const name = str(p.name);
-  if (!id || !name) return { ok: false, error: "Folder ID and name required." };
+  if (!id || !name) return errResult("Folder ID and name required.");
   const supabase = getMobileSupabase();
   const { error } = await supabase
     .from("document_folders")
     .update({ name })
     .eq("id", id);
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true };
+  return okResult();
 }
 
 export async function moveDocumentFolderAction(
@@ -1297,15 +1310,15 @@ export async function moveDocumentFolderAction(
 ): Promise<ActionResult> {
   const p = asObj(input);
   const id = str(p.folderId) ?? str(p.id);
-  if (!id) return { ok: false, error: "Folder ID required." };
+  if (!id) return errResult("Folder ID required.");
   const supabase = getMobileSupabase();
   const { error } = await supabase
     .from("document_folders")
     .update({ parent_id: str(p.parentId) ?? null })
     .eq("id", id);
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true };
+  return okResult();
 }
 
 export async function deleteDocumentFolderAction(input: {
@@ -1316,9 +1329,9 @@ export async function deleteDocumentFolderAction(input: {
     .from("document_folders")
     .delete()
     .eq("id", input.folderId);
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true };
+  return okResult();
 }
 
 export async function moveDocumentToFolderAction(
@@ -1326,15 +1339,15 @@ export async function moveDocumentToFolderAction(
 ): Promise<ActionResult> {
   const p = asObj(input);
   const id = str(p.documentId) ?? str(p.id);
-  if (!id) return { ok: false, error: "Document ID required." };
+  if (!id) return errResult("Document ID required.");
   const supabase = getMobileSupabase();
   const { error } = await supabase
     .from("document_metadata")
     .update({ folder_id: str(p.folderId) ?? null })
     .eq("id", id);
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true };
+  return okResult();
 }
 
 export async function createDocumentCollectionAction(
@@ -1343,7 +1356,7 @@ export async function createDocumentCollectionAction(
   const p = asObj(input);
   const workspaceId = str(p.workspaceId);
   const name = str(p.name);
-  if (!workspaceId || !name) return { ok: false, error: "Workspace and name required." };
+  if (!workspaceId || !name) return errResult("Workspace and name required.");
   const supabase = getMobileSupabase();
   const { data, error } = await supabase
     .from("document_collections")
@@ -1354,9 +1367,9 @@ export async function createDocumentCollectionAction(
     })
     .select("*")
     .single();
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true, data };
+  return okResult(data);
 }
 
 export async function renameDocumentCollectionAction(
@@ -1365,15 +1378,15 @@ export async function renameDocumentCollectionAction(
   const p = asObj(input);
   const id = str(p.collectionId) ?? str(p.id);
   const name = str(p.name);
-  if (!id || !name) return { ok: false, error: "Collection ID and name required." };
+  if (!id || !name) return errResult("Collection ID and name required.");
   const supabase = getMobileSupabase();
   const { error } = await supabase
     .from("document_collections")
     .update({ name })
     .eq("id", id);
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true };
+  return okResult();
 }
 
 export async function deleteDocumentCollectionAction(input: {
@@ -1384,9 +1397,9 @@ export async function deleteDocumentCollectionAction(input: {
     .from("document_collections")
     .delete()
     .eq("id", input.collectionId);
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true };
+  return okResult();
 }
 
 export async function softDeleteDocumentFolderAction(input: {
@@ -1397,9 +1410,9 @@ export async function softDeleteDocumentFolderAction(input: {
     .from("document_folders")
     .update({ deleted_at: new Date().toISOString() })
     .eq("id", input.folderId);
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true };
+  return okResult();
 }
 
 export async function restoreDocumentFolderAction(input: {
@@ -1410,9 +1423,9 @@ export async function restoreDocumentFolderAction(input: {
     .from("document_folders")
     .update({ deleted_at: null })
     .eq("id", input.folderId);
-  if (error) return { ok: false, error: error.message };
+  if (error) return errResult(error.message);
   notifyMutationSuccess();
-  return { ok: true };
+  return okResult();
 }
 
 export async function permanentlyDeleteDocumentFolderAction(input: {

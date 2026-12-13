@@ -9,6 +9,7 @@ import { PushNotifications } from "@capacitor/push-notifications";
 import { SplashScreen } from "@capacitor/splash-screen";
 import { CapacitorUpdater } from "@capgo/capacitor-updater";
 import { cleanupTempMobileFiles } from "@/lib/mobile/storage-manager";
+import { dismissTopOverlay } from "@/lib/mobile/overlay-stack";
 import {
   clearAndroidPendingWake,
   scheduleAndroidBackgroundSync,
@@ -75,6 +76,30 @@ export function CapacitorShellBoot() {
       const backHandle = await CapApp.addListener(
         "backButton",
         ({ canGoBack }) => {
+          const activeEl = document.activeElement;
+          const isEditableFocused =
+            activeEl instanceof HTMLInputElement ||
+            activeEl instanceof HTMLTextAreaElement;
+          const keyboardLikelyOpen =
+            isEditableFocused &&
+            typeof window.visualViewport?.height === "number" &&
+            window.visualViewport.height < window.innerHeight - 120;
+          if (keyboardLikelyOpen) {
+            activeEl.blur();
+            return;
+          }
+          if (dismissTopOverlay()) {
+            return;
+          }
+          const openOverlay = document.querySelector(
+            '[data-bizflow-overlay="true"], [role="dialog"][aria-modal="true"], [data-radix-popper-content-wrapper]',
+          );
+          if (openOverlay) {
+            document.dispatchEvent(
+              new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+            );
+            return;
+          }
           const current = pathnameRef.current;
           if (current === "/" || current === "/login") {
             void CapApp.minimizeApp();

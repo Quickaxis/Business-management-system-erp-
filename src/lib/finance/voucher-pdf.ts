@@ -17,6 +17,7 @@ import {
   sanitizePdfText,
   type ResolvedVoucherIdentity,
 } from "./voucher.ts";
+import { resolveTransactionDisplay } from "./transaction-display.ts";
 
 export interface VoucherProofImageInput {
   bytes: Uint8Array;
@@ -50,40 +51,97 @@ export interface GenerateVoucherPdfInput {
 
 const A4_WIDTH = PageSizes.A4[0]; // 595.28
 const A4_HEIGHT = PageSizes.A4[1]; // 841.89
-const MARGIN = 36;
-const CONTENT_WIDTH = A4_WIDTH - MARGIN * 2; // 523.28
+const MARGIN = 40;
+const CONTENT_WIDTH = A4_WIDTH - MARGIN * 2; // 515.28
 
-// Corporate Navy / Royal Blue / Teal palette inspired by the reference design
-const COLOR_NAVY = rgb(0.09, 0.2, 0.42); // #17336B
-const COLOR_BLUE = rgb(0.15, 0.45, 0.76); // #2673C2
-const COLOR_TEAL = rgb(0.37, 0.76, 0.9); // #5EC2E6
-const COLOR_ICE = rgb(0.93, 0.96, 1); // #EDF5FF
-const COLOR_DARK = rgb(0.07, 0.11, 0.2); // #121C33
-const COLOR_MUTED = rgb(0.39, 0.45, 0.55); // #64748B
-const COLOR_BORDER = rgb(0.84, 0.88, 0.94); // #D6E0F0
-const COLOR_BG_SUBTLE = rgb(0.97, 0.98, 1); // #F7FAFF
+const COLOR_ACCENT = rgb(0.24, 0.27, 0.85); // Subtle BizFlow indigo
+const COLOR_DARK = rgb(0.08, 0.1, 0.16); // #141A29
+const COLOR_MUTED = rgb(0.42, 0.46, 0.54); // #6B758A
+const COLOR_BORDER = rgb(0.87, 0.89, 0.93); // #DEE3ED
+const COLOR_BG_SUBTLE = rgb(0.97, 0.975, 0.99); // #F7F8FC
+const COLOR_GREEN = rgb(0.08, 0.48, 0.28);
+const COLOR_RED = rgb(0.7, 0.16, 0.18);
 const COLOR_WHITE = rgb(1, 1, 1);
 
 function getInitials(name: string): string {
   const words = sanitizePdfText(name)
     .split(/\s+/)
     .filter(Boolean);
-  if (words.length === 0) return "BO";
+  if (words.length === 0) return "BF";
   if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
   return `${words[0][0] ?? ""}${words[1][0] ?? ""}`.toUpperCase();
 }
 
-function formatTransactionStatusForPdf(
+export function formatTransactionStatusForPdf(
   status: string | null | undefined,
+  direction: "in" | "out",
 ): string | null {
   const normalized = status?.trim().toLowerCase();
-  if (!normalized) return null;
-  if (normalized === "settled") return "Completed";
-  if (normalized === "proof_attached") return "Recorded";
+  if (!normalized) return direction === "in" ? "RECEIVED" : "PAID";
   if (normalized === "pending") return "Pending";
+  if (normalized === "cancelled") return "Cancelled";
+  if (
+    normalized === "recorded" ||
+    normalized === "settled" ||
+    normalized === "completed" ||
+    normalized === "proof_attached" ||
+    normalized === "reconciled"
+  ) {
+    return direction === "in" ? "RECEIVED" : "PAID";
+  }
   return normalized
     .replace(/_/g, " ")
     .replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
+function parseStructuredNotesForPdf(notes: string | null | undefined): {
+  ownAccount: string | null;
+  partyUpi: string | null;
+  appOrBank: string | null;
+  remainingNotes: string | null;
+} {
+  if (!notes?.trim()) {
+    return {
+      ownAccount: null,
+      partyUpi: null,
+      appOrBank: null,
+      remainingNotes: null,
+    };
+  }
+  const segments = notes
+    .split(/\s*(?:\||\n|·)\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  let ownAccount: string | null = null;
+  let partyUpi: string | null = null;
+  let appName: string | null = null;
+  let bankName: string | null = null;
+  const leftover: string[] = [];
+
+  for (const seg of segments) {
+    if (/^Account:\s*/i.test(seg)) {
+      ownAccount = seg.replace(/^Account:\s*/i, "").trim();
+    } else if (/^(?:Party|Receiver|Sender)\s+UPI:\s*/i.test(seg)) {
+      partyUpi = seg.replace(/^(?:Party|Receiver|Sender)\s+UPI:\s*/i, "").trim();
+    } else if (/^App:\s*/i.test(seg)) {
+      appName = seg.replace(/^App:\s*/i, "").trim();
+    } else if (/^Bank:\s*/i.test(seg)) {
+      bankName = seg.replace(/^Bank:\s*/i, "").trim();
+    } else if (/^(?:Txn ID|Time):\s*/i.test(seg)) {
+      // Surfaced in dedicated metadata rows
+    } else {
+      leftover.push(seg);
+    }
+  }
+
+  const appOrBank = [appName, bankName].filter(Boolean).join(" / ") || null;
+  return {
+    ownAccount,
+    partyUpi,
+    appOrBank,
+    remainingNotes: leftover.length > 0 ? leftover.join(" · ") : null,
+  };
 }
 
 function wrapText(
@@ -190,109 +248,6 @@ async function embedImageSafely(
     : pdfDoc.embedJpg(bytes);
 }
 
-function drawTopRightGeometricAccents(page: PDFPage) {
-  // Subtle Bauhaus / corporate geometric motif on the top-right corner of the navy header
-  const rightEdge = A4_WIDTH;
-  const topEdge = A4_HEIGHT;
-
-  // Blue block
-  page.drawRectangle({
-    x: rightEdge - 92,
-    y: topEdge - 108,
-    width: 92,
-    height: 108,
-    color: COLOR_BLUE,
-  });
-
-  // Teal vertical accent strip
-  page.drawRectangle({
-    x: rightEdge - 46,
-    y: topEdge - 54,
-    width: 46,
-    height: 54,
-    color: COLOR_TEAL,
-  });
-
-  // Navy circle cutout overlay for geometric balance
-  page.drawCircle({
-    x: rightEdge - 46,
-    y: topEdge - 54,
-    size: 24,
-    color: COLOR_NAVY,
-  });
-
-  // Small teal accent dot
-  page.drawCircle({
-    x: rightEdge - 20,
-    y: topEdge - 84,
-    size: 8,
-    color: COLOR_TEAL,
-  });
-
-  // Horizontal navy bars inside the blue block
-  page.drawRectangle({
-    x: rightEdge - 84,
-    y: topEdge - 96,
-    width: 34,
-    height: 6,
-    color: COLOR_NAVY,
-  });
-  page.drawRectangle({
-    x: rightEdge - 84,
-    y: topEdge - 84,
-    width: 34,
-    height: 6,
-    color: COLOR_TEAL,
-  });
-}
-
-function drawBottomGeometricFooter(page: PDFPage, footerHeight: number) {
-  page.drawRectangle({
-    x: 0,
-    y: 0,
-    width: A4_WIDTH,
-    height: footerHeight,
-    color: COLOR_NAVY,
-  });
-
-  // Left geometric accent block
-  page.drawRectangle({
-    x: 0,
-    y: 0,
-    width: 82,
-    height: footerHeight,
-    color: COLOR_BLUE,
-  });
-  page.drawRectangle({
-    x: 0,
-    y: footerHeight - 28,
-    width: 42,
-    height: 28,
-    color: COLOR_TEAL,
-  });
-  page.drawCircle({
-    x: 56,
-    y: 24,
-    size: 14,
-    color: COLOR_NAVY,
-  });
-
-  // Right geometric accent block
-  page.drawRectangle({
-    x: A4_WIDTH - 86,
-    y: 0,
-    width: 86,
-    height: footerHeight,
-    color: COLOR_BLUE,
-  });
-  page.drawCircle({
-    x: A4_WIDTH - 36,
-    y: 34,
-    size: 16,
-    color: COLOR_TEAL,
-  });
-}
-
 async function generateBrandedPaymentPdfBytes(
   input: GenerateVoucherPdfInput,
   expectedDirection: "in" | "out",
@@ -306,7 +261,7 @@ async function generateBrandedPaymentPdfBytes(
     throw new Error(
       isMoneyIn
         ? "Payment Receipt PDF generation is only supported for Money In transactions."
-        : "Payment Voucher PDF generation is only supported for Money Out transactions.",
+        : "Payment Receipt PDF generation is only supported for Money Out transactions.",
     );
   }
 
@@ -317,20 +272,20 @@ async function generateBrandedPaymentPdfBytes(
   const documentNumber = isMoneyIn
     ? formatReceiptNumber(input.transaction.id, input.transaction.transactionDate)
     : formatVoucherNumber(input.transaction.id, input.transaction.transactionDate);
-  const documentTitle = isMoneyIn ? "PAYMENT RECEIPT" : "PAYMENT VOUCHER";
-  const docNoLabel = isMoneyIn ? "Receipt No:" : "Voucher No:";
   const parsedDateTime = parsePaymentDateTime(
     input.transaction.transactionDate,
     input.transaction.notes,
   );
-  const txDateLabel = parsedDateTime.dateLabel;
   const txDateTimeLabel = parsedDateTime.dateTimeLabel;
   const amountFormatted = formatInrForPdf(input.transaction.amount);
   const amountWords = amountToIndianWords(input.transaction.amount);
+  const statusLabel = formatTransactionStatusForPdf(
+    input.transaction.status,
+    expectedDirection,
+  );
+  const noteMeta = parseStructuredNotesForPdf(input.transaction.notes);
 
   const page1 = pdfDoc.addPage([A4_WIDTH, A4_HEIGHT]);
-
-  // White background
   page1.drawRectangle({
     x: 0,
     y: 0,
@@ -339,49 +294,22 @@ async function generateBrandedPaymentPdfBytes(
     color: COLOR_WHITE,
   });
 
-  // -------------------------------------------------------------------------
-  // 1. TOP HEADER (Left Logo/Identity + Right Deep Navy Geometric Banner)
-  // -------------------------------------------------------------------------
-  const bannerHeight = 108;
-  const bannerBottomY = A4_HEIGHT - bannerHeight;
-  const bannerStartX = 224;
-
-  // Deep navy right header block
+  // Subtle top accent bar
   page1.drawRectangle({
-    x: bannerStartX,
-    y: bannerBottomY,
-    width: A4_WIDTH - bannerStartX,
-    height: bannerHeight,
-    color: COLOR_NAVY,
+    x: 0,
+    y: A4_HEIGHT - 5,
+    width: A4_WIDTH,
+    height: 5,
+    color: COLOR_ACCENT,
   });
-  drawTopRightGeometricAccents(page1);
 
-  // Document heading inside navy header
-  page1.drawText(documentTitle, {
-    x: bannerStartX + 22,
-    y: A4_HEIGHT - 54,
-    font: fontBold,
-    size: 20,
-    color: COLOR_WHITE,
-  });
-  page1.drawText(
-    isMoneyIn
-      ? "OFFICIAL ACKNOWLEDGEMENT OF RECEIPT"
-      : "OFFICIAL PAYMENT DISBURSEMENT VOUCHER",
-    {
-      x: bannerStartX + 22,
-      y: A4_HEIGHT - 74,
-      font: fontRegular,
-      size: 7.5,
-      color: COLOR_TEAL,
-    },
-  );
-
-  // Left top-corner branding: Uploaded Company Logo OR clean monogram
+  // -------------------------------------------------------------------------
+  // 1. CLEAN HEADER (Subtle BizFlow/Workspace Branding + PAYMENT RECEIPT)
+  // -------------------------------------------------------------------------
+  const headerTopY = A4_HEIGHT - 32;
+  const logoSize = 36;
+  const logoY = headerTopY - logoSize;
   let logoDrawn = false;
-  const logoBoxX = MARGIN;
-  const logoBoxY = A4_HEIGHT - 82;
-  const logoSize = 48;
 
   if (input.identity.mode === "company" && input.identity.logoDataUrl) {
     const decoded = decodeBase64DataUrl(input.identity.logoDataUrl);
@@ -399,8 +327,8 @@ async function generateBrandedPaymentPdfBytes(
         const drawW = logoImg.width * scale;
         const drawH = logoImg.height * scale;
         page1.drawRectangle({
-          x: logoBoxX,
-          y: logoBoxY,
+          x: MARGIN,
+          y: logoY,
           width: logoSize,
           height: logoSize,
           color: COLOR_WHITE,
@@ -408,8 +336,8 @@ async function generateBrandedPaymentPdfBytes(
           borderWidth: 0.7,
         });
         page1.drawImage(logoImg, {
-          x: logoBoxX + (logoSize - drawW) / 2,
-          y: logoBoxY + (logoSize - drawH) / 2,
+          x: MARGIN + (logoSize - drawW) / 2,
+          y: logoY + (logoSize - drawH) / 2,
           width: drawW,
           height: drawH,
         });
@@ -423,182 +351,208 @@ async function generateBrandedPaymentPdfBytes(
   if (!logoDrawn) {
     const initials = getInitials(input.identity.headerTitle);
     page1.drawRectangle({
-      x: logoBoxX,
-      y: logoBoxY,
+      x: MARGIN,
+      y: logoY,
       width: logoSize,
       height: logoSize,
-      color: COLOR_NAVY,
+      color: COLOR_BG_SUBTLE,
+      borderColor: COLOR_BORDER,
+      borderWidth: 0.8,
     });
-    page1.drawRectangle({
-      x: logoBoxX + logoSize - 10,
-      y: logoBoxY + logoSize - 10,
-      width: 10,
-      height: 10,
-      color: COLOR_TEAL,
-    });
-    const initWidth = fontBold.widthOfTextAtSize(initials, 16);
+    const initWidth = fontBold.widthOfTextAtSize(initials, 13);
     page1.drawText(initials, {
-      x: logoBoxX + (logoSize - initWidth) / 2,
-      y: logoBoxY + 18,
+      x: MARGIN + (logoSize - initWidth) / 2,
+      y: logoY + 13,
       font: fontBold,
-      size: 16,
-      color: COLOR_WHITE,
+      size: 13,
+      color: COLOR_ACCENT,
     });
   }
 
-  // Issuer name next to logo/monogram in top-left white zone
-  const issuerX = logoBoxX + logoSize + 10;
-  const issuerMaxW = bannerStartX - issuerX - 10;
-  const issuerLines = wrapText(
-    input.identity.headerTitle,
-    fontBold,
-    11,
-    issuerMaxW,
-  ).slice(0, 2);
-  let issuerY = A4_HEIGHT - 46;
-  for (const line of issuerLines) {
-    page1.drawText(line, {
-      x: issuerX,
-      y: issuerY,
-      font: fontBold,
-      size: 11,
-      color: COLOR_DARK,
-    });
-    issuerY -= 14;
-  }
-  if (input.identity.subtitle) {
-    const subLines = wrapText(
-      input.identity.subtitle,
-      fontRegular,
-      8,
-      issuerMaxW,
-    ).slice(0, 1);
-    for (const line of subLines) {
-      page1.drawText(line, {
-        x: issuerX,
-        y: issuerY,
-        font: fontRegular,
-        size: 8,
-        color: COLOR_MUTED,
-      });
-    }
-  }
-
-  // -------------------------------------------------------------------------
-  // 2. METADATA STRIP (Doc No, Date, Status)
-  // -------------------------------------------------------------------------
-  let cursorY = bannerBottomY - 22;
-  page1.drawText(
-    input.identity.mode === "company"
-      ? "COMPANY ACCOUNT DOCUMENT"
-      : "PERSONAL ACCOUNT DOCUMENT",
-    {
-      x: MARGIN,
-      y: cursorY,
-      font: fontBold,
-      size: 8,
-      color: COLOR_BLUE,
-    },
+  const issuerX = MARGIN + logoSize + 12;
+  const issuerLines = wrapText(input.identity.headerTitle, fontBold, 11.5, 220).slice(
+    0,
+    1,
   );
+  page1.drawText(issuerLines[0] ?? "BizFlow", {
+    x: issuerX,
+    y: headerTopY - 14,
+    font: fontBold,
+    size: 11.5,
+    color: COLOR_DARK,
+  });
+  const brandSub = [
+    "BizFlow",
+    input.identity.mode === "company" ? "Company Account" : "Personal Account",
+  ].join(" · ");
+  page1.drawText(sanitizePdfText(brandSub), {
+    x: issuerX,
+    y: headerTopY - 28,
+    font: fontRegular,
+    size: 8.5,
+    color: COLOR_MUTED,
+  });
 
+  // Right side: PAYMENT RECEIPT + Receipt No
   drawRightAlignedText(
     page1,
-    `${docNoLabel} ${documentNumber}`,
+    "PAYMENT RECEIPT",
     A4_WIDTH - MARGIN,
-    cursorY,
+    headerTopY - 15,
     fontBold,
-    9.5,
+    16,
     COLOR_DARK,
   );
-  const statusLabel = formatTransactionStatusForPdf(input.transaction.status);
   drawRightAlignedText(
     page1,
-    statusLabel ? `Date: ${txDateLabel}   |   Status: ${statusLabel}` : `Date: ${txDateLabel}`,
+    `Ref: ${documentNumber}`,
     A4_WIDTH - MARGIN,
-    cursorY - 14,
+    headerTopY - 30,
     fontRegular,
     8.5,
     COLOR_MUTED,
   );
 
-  cursorY -= 26;
+  let cursorY = logoY - 16;
   page1.drawLine({
     start: { x: MARGIN, y: cursorY },
     end: { x: A4_WIDTH - MARGIN, y: cursorY },
-    thickness: 1.2,
-    color: COLOR_BLUE,
+    thickness: 0.8,
+    color: COLOR_BORDER,
   });
 
   // -------------------------------------------------------------------------
-  // 3. PROMINENT TWO-COLUMN PARTIES SECTION (PAID BY / PAID TO or RECEIVED BY / FROM)
+  // 2. TRANSACTION SUMMARY (Prominent Amount + Status + Type + Date/Time)
   // -------------------------------------------------------------------------
-  cursorY -= 14;
-  const colGap = 14;
-  const partyCardW = (CONTENT_WIDTH - colGap) / 2;
-  const partyCardH = 82;
-  const partyBottomY = cursorY - partyCardH;
+  cursorY -= 16;
+  const summaryBoxH = 92;
+  const summaryBottomY = cursorY - summaryBoxH;
 
-  const leftPartyLabel = isMoneyIn ? "RECEIVED BY" : "PAID BY";
-  const rightPartyLabel = isMoneyIn ? "RECEIVED FROM" : "PAID TO";
-  const counterpartyFallback = isMoneyIn
-    ? "Payer Not Specified"
-    : "Beneficiary Not Specified";
-  const counterpartyName =
-    input.transaction.personName?.trim() || counterpartyFallback;
-
-  // Left Party Card (Workspace Owner / Company)
   page1.drawRectangle({
     x: MARGIN,
-    y: partyBottomY,
-    width: partyCardW,
-    height: partyCardH,
+    y: summaryBottomY,
+    width: CONTENT_WIDTH,
+    height: summaryBoxH,
     color: COLOR_BG_SUBTLE,
     borderColor: COLOR_BORDER,
     borderWidth: 0.8,
   });
-  page1.drawRectangle({
-    x: MARGIN,
-    y: cursorY - 3,
-    width: partyCardW,
-    height: 3,
-    color: COLOR_NAVY,
-  });
-  page1.drawText(leftPartyLabel, {
-    x: MARGIN + 12,
-    y: cursorY - 18,
+
+  const typeLabel = isMoneyIn ? "MONEY IN" : "MONEY OUT";
+  const topMetaText = [
+    typeLabel,
+    statusLabel ? statusLabel.toUpperCase() : null,
+    txDateTimeLabel,
+  ]
+    .filter(Boolean)
+    .join("   ·   ");
+
+  page1.drawText(sanitizePdfText(topMetaText), {
+    x: MARGIN + 16,
+    y: cursorY - 20,
     font: fontBold,
-    size: 7.5,
-    color: COLOR_BLUE,
+    size: 8.5,
+    color: isMoneyIn ? COLOR_GREEN : COLOR_RED,
   });
-  const leftNameLines = wrapText(
-    input.identity.headerTitle,
-    fontBold,
-    12,
-    partyCardW - 24,
-  ).slice(0, 2);
-  let ly = cursorY - 36;
-  for (const line of leftNameLines) {
-    page1.drawText(line, {
-      x: MARGIN + 12,
-      y: ly,
-      font: fontBold,
-      size: 12,
-      color: COLOR_DARK,
+
+  page1.drawText(amountFormatted, {
+    x: MARGIN + 16,
+    y: cursorY - 52,
+    font: fontBold,
+    size: 26,
+    color: COLOR_DARK,
+  });
+
+  const wordsLines = wrapText(
+    amountWords,
+    fontRegular,
+    8.5,
+    CONTENT_WIDTH - 32,
+  ).slice(0, 1);
+  if (wordsLines[0]) {
+    page1.drawText(wordsLines[0], {
+      x: MARGIN + 16,
+      y: cursorY - 72,
+      font: fontRegular,
+      size: 8.5,
+      color: COLOR_MUTED,
     });
-    ly -= 15;
   }
-  const leftMeta = [
-    input.identity.mode === "company" && input.identity.gstin
-      ? `GSTIN: ${input.identity.gstin}`
-      : null,
-    input.transaction.workspaceName,
+
+  // -------------------------------------------------------------------------
+  // 3. SENDER & RECIPIENT (Clean Aligned Sections: PAID BY / PAID TO)
+  // -------------------------------------------------------------------------
+  cursorY = summaryBottomY - 18;
+  const colGap = 14;
+  const partyW = (CONTENT_WIDTH - colGap) / 2;
+  const partyH = 74;
+  const partyBottomY = cursorY - partyH;
+
+  const txDisplay = resolveTransactionDisplay(input.transaction);
+  const counterpartyName = txDisplay.counterpartyName;
+
+  const ownerDetails = [
+    input.identity.mode === "company" ? "Company Account" : "Personal Account",
+    noteMeta.ownAccount ? `A/C: ${noteMeta.ownAccount}` : null,
+    input.identity.gstin ? `GSTIN: ${input.identity.gstin}` : null,
   ]
     .filter(Boolean)
     .join(" · ");
+
+  const counterpartyDetails = [
+    txDisplay.counterpartyPhone ? `Phone: ${txDisplay.counterpartyPhone}` : null,
+    noteMeta.partyUpi ? `UPI: ${noteMeta.partyUpi}` : null,
+    noteMeta.appOrBank,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  const leftTitle = isMoneyIn ? "RECEIVED BY" : "PAID BY";
+  const rightTitle = isMoneyIn ? "RECEIVED FROM" : "PAID TO";
+
+  const leftName = isMoneyIn
+    ? input.identity.headerTitle
+    : input.identity.headerTitle;
+  const leftMeta = ownerDetails;
+
+  const rightName = isMoneyIn
+    ? counterpartyName ?? "Sender not specified"
+    : counterpartyName ?? "Beneficiary not specified";
+  const rightMeta = counterpartyDetails;
+
+  // Left Party Card
+  page1.drawRectangle({
+    x: MARGIN,
+    y: partyBottomY,
+    width: partyW,
+    height: partyH,
+    color: COLOR_WHITE,
+    borderColor: COLOR_BORDER,
+    borderWidth: 0.8,
+  });
+  page1.drawText(leftTitle, {
+    x: MARGIN + 12,
+    y: cursorY - 17,
+    font: fontBold,
+    size: 7.5,
+    color: COLOR_MUTED,
+  });
+  const leftLines = wrapText(leftName, fontBold, 11, partyW - 24).slice(0, 2);
+  let py = cursorY - 34;
+  for (const line of leftLines) {
+    page1.drawText(line, {
+      x: MARGIN + 12,
+      y: py,
+      font: fontBold,
+      size: 11,
+      color: COLOR_DARK,
+    });
+    py -= 13;
+  }
   if (leftMeta) {
-    const metaLines = wrapText(leftMeta, fontRegular, 8, partyCardW - 24).slice(0, 1);
-    for (const line of metaLines) {
-      page1.drawText(line, {
+    const metaLine = wrapText(leftMeta, fontRegular, 8, partyW - 24).slice(0, 1);
+    if (metaLine[0]) {
+      page1.drawText(metaLine[0], {
         x: MARGIN + 12,
         y: partyBottomY + 10,
         font: fontRegular,
@@ -608,140 +562,67 @@ async function generateBrandedPaymentPdfBytes(
     }
   }
 
-  // Right Party Card (Counterparty: Payer or Beneficiary)
-  const rightCardX = MARGIN + partyCardW + colGap;
+  // Right Party Card
+  const rightX = MARGIN + partyW + colGap;
   page1.drawRectangle({
-    x: rightCardX,
+    x: rightX,
     y: partyBottomY,
-    width: partyCardW,
-    height: partyCardH,
-    color: COLOR_BG_SUBTLE,
+    width: partyW,
+    height: partyH,
+    color: COLOR_WHITE,
     borderColor: COLOR_BORDER,
     borderWidth: 0.8,
   });
-  page1.drawRectangle({
-    x: rightCardX,
-    y: cursorY - 3,
-    width: partyCardW,
-    height: 3,
-    color: COLOR_TEAL,
-  });
-  page1.drawText(rightPartyLabel, {
-    x: rightCardX + 12,
-    y: cursorY - 18,
+  page1.drawText(rightTitle, {
+    x: rightX + 12,
+    y: cursorY - 17,
     font: fontBold,
     size: 7.5,
-    color: COLOR_BLUE,
+    color: COLOR_MUTED,
   });
-  const rightNameLines = wrapText(
-    counterpartyName,
-    fontBold,
-    12,
-    partyCardW - 24,
-  ).slice(0, 2);
-  let ry = cursorY - 36;
-  for (const line of rightNameLines) {
+  const rightLines = wrapText(rightName, fontBold, 11, partyW - 24).slice(0, 2);
+  let ty = cursorY - 34;
+  for (const line of rightLines) {
     page1.drawText(line, {
-      x: rightCardX + 12,
-      y: ry,
+      x: rightX + 12,
+      y: ty,
       font: fontBold,
-      size: 12,
+      size: 11,
       color: COLOR_DARK,
     });
-    ry -= 15;
+    ty -= 13;
   }
-  page1.drawText(
-    sanitizePdfText(
-      isMoneyIn ? "Counterparty / Payer" : "Counterparty / Beneficiary",
-    ),
-    {
-      x: rightCardX + 12,
-      y: partyBottomY + 10,
-      font: fontRegular,
-      size: 8,
-      color: COLOR_MUTED,
-    },
-  );
-
-  // -------------------------------------------------------------------------
-  // 4. AMOUNT SECTION (Amount Paid / Received + Indian Words)
-  // -------------------------------------------------------------------------
-  cursorY = partyBottomY - 14;
-  const wordsLines = wrapText(
-    `Amount in Words: ${amountWords}`,
-    fontBold,
-    8.5,
-    CONTENT_WIDTH - 220,
-  ).slice(0, 2);
-  const amountBoxH = Math.max(66, 40 + wordsLines.length * 12);
-  const amountBoxBottomY = cursorY - amountBoxH;
-
-  page1.drawRectangle({
-    x: MARGIN,
-    y: amountBoxBottomY,
-    width: CONTENT_WIDTH,
-    height: amountBoxH,
-    color: COLOR_ICE,
-    borderColor: COLOR_BLUE,
-    borderWidth: 0.9,
-  });
-  page1.drawRectangle({
-    x: MARGIN,
-    y: amountBoxBottomY,
-    width: 5,
-    height: amountBoxH,
-    color: COLOR_NAVY,
-  });
-
-  page1.drawText(isMoneyIn ? "AMOUNT RECEIVED" : "AMOUNT PAID", {
-    x: MARGIN + 16,
-    y: cursorY - 18,
-    font: fontBold,
-    size: 8,
-    color: COLOR_BLUE,
-  });
-
-  let wordsY = cursorY - 36;
-  for (const line of wordsLines) {
-    page1.drawText(line, {
-      x: MARGIN + 16,
-      y: wordsY,
-      font: fontBold,
-      size: 8.5,
-      color: COLOR_DARK,
-    });
-    wordsY -= 12;
+  if (rightMeta) {
+    const metaLine = wrapText(rightMeta, fontRegular, 8, partyW - 24).slice(0, 1);
+    if (metaLine[0]) {
+      page1.drawText(metaLine[0], {
+        x: rightX + 12,
+        y: partyBottomY + 10,
+        font: fontRegular,
+        size: 8,
+        color: COLOR_MUTED,
+      });
+    }
   }
 
-  drawRightAlignedText(
-    page1,
-    amountFormatted,
-    A4_WIDTH - MARGIN - 16,
-    cursorY - 40,
-    fontBold,
-    20,
-    COLOR_NAVY,
-  );
-
   // -------------------------------------------------------------------------
-  // 5. PAYMENT PARTICULARS (Omit empty fields, no hardcoded "Vendor Payment")
+  // 4. PAYMENT DETAILS TABLE
   // -------------------------------------------------------------------------
-  cursorY = amountBoxBottomY - 22;
-  page1.drawText("PAYMENT PARTICULARS", {
+  cursorY = partyBottomY - 22;
+  page1.drawText("PAYMENT DETAILS", {
     x: MARGIN,
     y: cursorY,
     font: fontBold,
-    size: 9.5,
-    color: COLOR_NAVY,
+    size: 9,
+    color: COLOR_DARK,
   });
-  cursorY -= 6;
+  cursorY -= 8;
   page1.drawLine({
     start: { x: MARGIN, y: cursorY },
     end: { x: A4_WIDTH - MARGIN, y: cursorY },
-    thickness: 1.1,
-    color: COLOR_BLUE,
+    thickness: 0.8,
+    color: COLOR_BORDER,
   });
-  cursorY -= 4;
 
   const rows: { label: string; value: string }[] = [
     {
@@ -752,22 +633,27 @@ async function generateBrandedPaymentPdfBytes(
 
   if (input.transaction.referenceNumber?.trim()) {
     rows.push({
-      label: "UTR / Reference ID",
+      label: "UPI Reference / UTR",
       value: input.transaction.referenceNumber.trim(),
     });
   }
 
   rows.push({
-    label: "Transaction Date",
+    label: "Transaction Date & Time",
     value: txDateTimeLabel,
   });
 
-  if (input.transaction.purpose?.trim()) {
-    rows.push({
-      label: "Purpose / Description",
-      value: input.transaction.purpose.trim(),
-    });
-  }
+  rows.push({
+    label: "Internal Transaction ID",
+    value: input.transaction.id,
+  });
+
+  rows.push({
+    label: "Workspace / Source",
+    value: `${input.transaction.workspaceName} (${
+      input.transaction.workspaceKind === "personal" ? "Personal" : "Company"
+    })`,
+  });
 
   if (input.transaction.projectName?.trim()) {
     rows.push({
@@ -783,52 +669,53 @@ async function generateBrandedPaymentPdfBytes(
     });
   }
 
+  const cleanedNotesForPdf = resolveTransactionDisplay({
+    direction: input.transaction.direction,
+    personName: input.transaction.personName,
+    purpose: input.transaction.purpose,
+    category: input.transaction.category,
+    notes: noteMeta.remainingNotes,
+  }).cleanedNotes;
+
   rows.push({
-    label: "Workspace",
-    value: `${input.transaction.workspaceName} (${
-      input.transaction.workspaceKind === "personal" ? "Personal" : "Company"
-    })`,
+    label: "Purpose / Category",
+    value: txDisplay.categoryLabel,
   });
 
-  if (input.transaction.notes?.trim()) {
+  const descParts = [
+    txDisplay.purposeLabel !== txDisplay.categoryLabel
+      ? txDisplay.purposeLabel
+      : null,
+    cleanedNotesForPdf,
+  ].filter(Boolean);
+  if (descParts.length > 0) {
     rows.push({
-      label: "Notes",
-      value: input.transaction.notes.trim(),
+      label: "Description / Notes",
+      value: descParts.join(" — "),
     });
   }
 
-  const labelColW = 156;
-  const valueColW = CONTENT_WIDTH - labelColW - 24;
+  const labelColW = 160;
+  const valueColW = CONTENT_WIDTH - labelColW - 20;
 
-  for (let i = 0; i < rows.length; i += 1) {
-    const row = rows[i];
+  for (const row of rows) {
     const wrappedVal = wrapText(row.value, fontRegular, 9, valueColW);
     const lineCount = Math.max(1, wrappedVal.length);
     const rowHeight = Math.max(24, lineCount * 12.5 + 11);
     const rowBottomY = cursorY - rowHeight;
 
-    page1.drawRectangle({
-      x: MARGIN,
-      y: rowBottomY,
-      width: CONTENT_WIDTH,
-      height: rowHeight,
-      color: i % 2 === 0 ? COLOR_WHITE : COLOR_BG_SUBTLE,
-      borderColor: COLOR_BORDER,
-      borderWidth: 0.6,
-    });
-
     page1.drawText(sanitizePdfText(row.label), {
-      x: MARGIN + 12,
-      y: cursorY - 15,
+      x: MARGIN + 4,
+      y: cursorY - 16,
       font: fontBold,
       size: 8.5,
       color: COLOR_MUTED,
     });
 
-    let valY = cursorY - 15;
+    let valY = cursorY - 16;
     for (const line of wrappedVal) {
       page1.drawText(line, {
-        x: MARGIN + labelColW + 10,
+        x: MARGIN + labelColW + 8,
         y: valY,
         font: fontRegular,
         size: 9,
@@ -837,14 +724,26 @@ async function generateBrandedPaymentPdfBytes(
       valY -= 12.5;
     }
 
+    page1.drawLine({
+      start: { x: MARGIN, y: rowBottomY },
+      end: { x: A4_WIDTH - MARGIN, y: rowBottomY },
+      thickness: 0.5,
+      color: COLOR_BORDER,
+    });
+
     cursorY = rowBottomY;
   }
 
   // -------------------------------------------------------------------------
-  // 6. OPTIONAL AUTHORIZED SIGNATORY + GEOMETRIC FOOTER
+  // 5. CLEAN FOOTER (Paid by: <actual payer> | No signature block)
   // -------------------------------------------------------------------------
-  const footerHeight = 68;
-  const sigBaseY = Math.max(footerHeight + 24, Math.min(cursorY - 36, 134));
+  const footerLineY = 44;
+  page1.drawLine({
+    start: { x: MARGIN, y: footerLineY },
+    end: { x: A4_WIDTH - MARGIN, y: footerLineY },
+    thickness: 0.7,
+    color: COLOR_BORDER,
+  });
 
   const cleanPreparedBy =
     input.preparedByName?.trim() &&
@@ -852,272 +751,128 @@ async function generateBrandedPaymentPdfBytes(
       ? input.preparedByName.trim()
       : null;
 
-  if (cleanPreparedBy) {
-    page1.drawText(sanitizePdfText(`Recorded by: ${cleanPreparedBy}`), {
-      x: MARGIN,
-      y: sigBaseY + 6,
-      font: fontRegular,
-      size: 8,
-      color: COLOR_MUTED,
-    });
-  }
+  const dynamicPayerName = isMoneyIn
+    ? counterpartyName || "Counterparty"
+    : cleanPreparedBy || input.identity.headerTitle;
 
-  const customSignatory =
-    input.identity.mode === "company" && input.identity.signatoryName?.trim()
-      ? input.identity.signatoryName.trim()
-      : null;
-
-  page1.drawLine({
-    start: { x: A4_WIDTH - MARGIN - 170, y: sigBaseY + 14 },
-    end: { x: A4_WIDTH - MARGIN, y: sigBaseY + 14 },
-    thickness: 0.8,
-    color: COLOR_MUTED,
+  page1.drawText(sanitizePdfText(`Paid by: ${dynamicPayerName}`), {
+    x: MARGIN,
+    y: 26,
+    font: fontBold,
+    size: 8.5,
+    color: COLOR_DARK,
   });
+
   drawRightAlignedText(
     page1,
-    customSignatory ? `${customSignatory} · Authorized Signatory` : "Authorized Signatory",
+    `Generated from BizFlow  |  ${documentNumber}`,
     A4_WIDTH - MARGIN,
-    sigBaseY + 2,
-    fontBold,
-    8.5,
-    COLOR_DARK,
+    26,
+    fontRegular,
+    8,
+    COLOR_MUTED,
   );
 
-  // Bottom Deep Navy Geometric Footer
-  drawBottomGeometricFooter(page1, footerHeight);
-
-  const footerCenterX = 104;
-  page1.drawText(sanitizePdfText(input.identity.headerTitle), {
-    x: footerCenterX,
-    y: 42,
-    font: fontBold,
-    size: 10,
-    color: COLOR_WHITE,
-  });
-
-  const optionalContactLine = [
-    input.identity.phone,
-    input.identity.email,
-    input.identity.website,
-    input.identity.address,
-  ]
-    .filter((v): v is string => Boolean(v && v.trim()))
-    .join("   |   ");
-
-  if (optionalContactLine) {
-    const contactLines = wrapText(
-      optionalContactLine,
-      fontRegular,
-      8,
-      A4_WIDTH - footerCenterX - 104,
-    ).slice(0, 2);
-    let cy = 27;
-    for (const line of contactLines) {
-      page1.drawText(line, {
-        x: footerCenterX,
-        y: cy,
-        font: fontRegular,
-        size: 8,
-        color: COLOR_TEAL,
-      });
-      cy -= 10;
-    }
-  } else {
-    page1.drawText(
-      `Generated from BizFlow  |  ${documentNumber}`,
-      {
-        x: footerCenterX,
-        y: 26,
-        font: fontRegular,
-        size: 8,
-        color: COLOR_TEAL,
-      },
-    );
-  }
-
   // -------------------------------------------------------------------------
-  // PAGE 2+: Payment Proof / Supporting Images (Preserving Aspect Ratio)
+  // PAGE 2+: ORIGINAL PAYMENT PROOF (1 Image per Page, Uncropped Aspect Ratio)
   // -------------------------------------------------------------------------
   const proofImages = input.proofImages ?? [];
-  if (proofImages.length > 0) {
-    const embeddedProofs: {
-      img: PDFImage;
-      fileName: string;
-      title?: string;
-    }[] = [];
+  for (let idx = 0; idx < proofImages.length; idx += 1) {
+    const proof = proofImages[idx];
+    const img = await embedImageSafely(pdfDoc, proof.bytes, proof.mimeType);
+    const proofPage = pdfDoc.addPage([A4_WIDTH, A4_HEIGHT]);
 
-    for (const proof of proofImages) {
-      const img = await embedImageSafely(pdfDoc, proof.bytes, proof.mimeType);
-      embeddedProofs.push({
-        img,
-        fileName: proof.fileName,
-        title: proof.title,
-      });
-    }
+    proofPage.drawRectangle({
+      x: 0,
+      y: 0,
+      width: A4_WIDTH,
+      height: A4_HEIGHT,
+      color: COLOR_WHITE,
+    });
+    proofPage.drawRectangle({
+      x: 0,
+      y: A4_HEIGHT - 5,
+      width: A4_WIDTH,
+      height: 5,
+      color: COLOR_ACCENT,
+    });
 
-    for (let start = 0; start < embeddedProofs.length; start += 2) {
-      const batch = embeddedProofs.slice(start, start + 2);
-      const proofPage = pdfDoc.addPage([A4_WIDTH, A4_HEIGHT]);
+    proofPage.drawText("Original Payment Proof", {
+      x: MARGIN,
+      y: A4_HEIGHT - 38,
+      font: fontBold,
+      size: 14,
+      color: COLOR_DARK,
+    });
+    drawRightAlignedText(
+      proofPage,
+      proofImages.length > 1
+        ? `Proof ${idx + 1} of ${proofImages.length}`
+        : documentNumber,
+      A4_WIDTH - MARGIN,
+      A4_HEIGHT - 38,
+      fontRegular,
+      8.5,
+      COLOR_MUTED,
+    );
 
-      proofPage.drawRectangle({
-        x: 0,
-        y: A4_HEIGHT - 10,
-        width: A4_WIDTH,
-        height: 10,
-        color: COLOR_NAVY,
-      });
+    const proofSubtitle = [
+      input.transaction.personName?.trim() || input.identity.headerTitle,
+      amountFormatted,
+      txDateTimeLabel,
+    ]
+      .filter(Boolean)
+      .join("   ·   ");
+    proofPage.drawText(sanitizePdfText(proofSubtitle), {
+      x: MARGIN,
+      y: A4_HEIGHT - 54,
+      font: fontRegular,
+      size: 8.5,
+      color: COLOR_MUTED,
+    });
 
-      const pHeaderBottom = A4_HEIGHT - 84;
-      proofPage.drawRectangle({
+    const headerDividerY = A4_HEIGHT - 66;
+    proofPage.drawLine({
+      start: { x: MARGIN, y: headerDividerY },
+      end: { x: A4_WIDTH - MARGIN, y: headerDividerY },
+      thickness: 0.7,
+      color: COLOR_BORDER,
+    });
+
+    const areaTopY = headerDividerY - 16;
+    const areaBottomY = 44;
+    const maxImgW = CONTENT_WIDTH;
+    const maxImgH = areaTopY - areaBottomY;
+    const scale = Math.min(maxImgW / img.width, maxImgH / img.height);
+    const drawW = img.width * scale;
+    const drawH = img.height * scale;
+
+    proofPage.drawImage(img, {
+      x: MARGIN + (maxImgW - drawW) / 2,
+      y: areaBottomY + (maxImgH - drawH) / 2,
+      width: drawW,
+      height: drawH,
+    });
+
+    const caption = sanitizePdfText(proof.title || proof.fileName);
+    if (caption) {
+      proofPage.drawText(caption, {
         x: MARGIN,
-        y: pHeaderBottom,
-        width: CONTENT_WIDTH,
-        height: 54,
-        color: COLOR_BG_SUBTLE,
-        borderColor: COLOR_BORDER,
-        borderWidth: 0.8,
+        y: 22,
+        font: fontRegular,
+        size: 8,
+        color: COLOR_MUTED,
       });
-
-      proofPage.drawText("Payment Proof / Supporting Document", {
-        x: MARGIN + 14,
-        y: A4_HEIGHT - 50,
-        font: fontBold,
-        size: 12.5,
-        color: COLOR_NAVY,
-      });
-      proofPage.drawText(
-        sanitizePdfText(
-          `${input.identity.headerTitle}  |  ${isMoneyIn ? "From" : "To"} ${counterpartyName}  |  ${amountFormatted}`,
-        ),
-        {
-          x: MARGIN + 14,
-          y: A4_HEIGHT - 68,
-          font: fontRegular,
-          size: 8.5,
-          color: COLOR_MUTED,
-        },
-      );
-      drawRightAlignedText(
-        proofPage,
-        `${docNoLabel} ${documentNumber}`,
-        A4_WIDTH - MARGIN - 14,
-        A4_HEIGHT - 50,
-        fontBold,
-        9.5,
-        COLOR_DARK,
-      );
-      drawRightAlignedText(
-        proofPage,
-        `Date: ${txDateLabel}`,
-        A4_WIDTH - MARGIN - 14,
-        A4_HEIGHT - 67,
-        fontRegular,
-        8.5,
-        COLOR_MUTED,
-      );
-
-      const areaTopY = pHeaderBottom - 16;
-      const areaBottomY = 48;
-      const areaHeight = areaTopY - areaBottomY;
-
-      if (batch.length === 1) {
-        const item = batch[0];
-        const frameH = areaHeight;
-        const frameW = CONTENT_WIDTH;
-        const captionH = 22;
-        const maxImgW = frameW - 24;
-        const maxImgH = frameH - captionH - 24;
-        const scale = Math.min(
-          maxImgW / item.img.width,
-          maxImgH / item.img.height,
-        );
-        const drawW = item.img.width * scale;
-        const drawH = item.img.height * scale;
-
-        proofPage.drawRectangle({
-          x: MARGIN,
-          y: areaBottomY,
-          width: frameW,
-          height: frameH,
-          color: COLOR_WHITE,
-          borderColor: COLOR_BORDER,
-          borderWidth: 0.8,
-        });
-
-        proofPage.drawImage(item.img, {
-          x: MARGIN + (frameW - drawW) / 2,
-          y: areaBottomY + captionH + 12 + (maxImgH - drawH) / 2,
-          width: drawW,
-          height: drawH,
-        });
-
-        proofPage.drawText(
-          sanitizePdfText(
-            `Attachment ${start + 1}: ${item.title || item.fileName}`,
-          ),
-          {
-            x: MARGIN + 12,
-            y: areaBottomY + 10,
-            font: fontBold,
-            size: 8.5,
-            color: COLOR_MUTED,
-          },
-        );
-      } else {
-        const gap = 14;
-        const slotH = (areaHeight - gap) / 2;
-        batch.forEach((item, idx) => {
-          const slotBottomY = idx === 0 ? areaBottomY + slotH + gap : areaBottomY;
-          const captionH = 20;
-          const maxImgW = CONTENT_WIDTH - 24;
-          const maxImgH = slotH - captionH - 18;
-          const scale = Math.min(
-            maxImgW / item.img.width,
-            maxImgH / item.img.height,
-          );
-          const drawW = item.img.width * scale;
-          const drawH = item.img.height * scale;
-
-          proofPage.drawRectangle({
-            x: MARGIN,
-            y: slotBottomY,
-            width: CONTENT_WIDTH,
-            height: slotH,
-            color: COLOR_WHITE,
-            borderColor: COLOR_BORDER,
-            borderWidth: 0.8,
-          });
-          proofPage.drawImage(item.img, {
-            x: MARGIN + (CONTENT_WIDTH - drawW) / 2,
-            y: slotBottomY + captionH + 9 + (maxImgH - drawH) / 2,
-            width: drawW,
-            height: drawH,
-          });
-          proofPage.drawText(
-            sanitizePdfText(
-              `Attachment ${start + idx + 1}: ${item.title || item.fileName}`,
-            ),
-            {
-              x: MARGIN + 12,
-              y: slotBottomY + 8,
-              font: fontBold,
-              size: 8,
-              color: COLOR_MUTED,
-            },
-          );
-        });
-      }
-
-      drawRightAlignedText(
-        proofPage,
-        `Page ${pdfDoc.getPageCount()}`,
-        A4_WIDTH - MARGIN,
-        24,
-        fontRegular,
-        8,
-        COLOR_MUTED,
-      );
     }
+    drawRightAlignedText(
+      proofPage,
+      `Page ${pdfDoc.getPageCount()}`,
+      A4_WIDTH - MARGIN,
+      22,
+      fontRegular,
+      8,
+      COLOR_MUTED,
+    );
   }
 
   const bytes = await pdfDoc.save();
@@ -1129,8 +884,8 @@ async function generateBrandedPaymentPdfBytes(
 }
 
 /**
- * Generates an A4 branded Payment Voucher PDF (Money Out) + optional
- * Payment Proof / Supporting Document pages (Page 2+).
+ * Generates an A4 branded Payment Receipt PDF (Money Out) + optional
+ * Original Payment Proof pages (Page 2+).
  */
 export async function generatePaymentVoucherPdfBytes(
   input: GenerateVoucherPdfInput,
@@ -1149,7 +904,7 @@ export async function generatePaymentVoucherPdfBytes(
 
 /**
  * Generates an A4 branded Payment Receipt PDF (Money In) + optional
- * Payment Proof / Supporting Document pages (Page 2+).
+ * Original Payment Proof pages (Page 2+).
  */
 export async function generatePaymentReceiptPdfBytes(
   input: GenerateVoucherPdfInput,

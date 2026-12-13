@@ -15,9 +15,9 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
-  isNativeAndroidRuntime,
+  ensureMicrophonePermission,
   openAndroidAppSettings,
-  requestFeaturePermissionWithRationale,
+  subscribePermissionResumeRefresh,
 } from "@/lib/mobile/permissions";
 import { Input } from "@/components/ui/input";
 import {
@@ -82,6 +82,7 @@ export function QuickCaptureAiLead({
     React.useState<LeadCaptureJobRecord | null>(null);
   const [retryingJob, setRetryingJob] = React.useState(false);
   const [errorText, setErrorText] = React.useState<string | null>(null);
+  const [micBlockedInSettings, setMicBlockedInSettings] = React.useState(false);
 
   const mediaRecorderRef = React.useRef<MediaRecorder | null>(null);
   const mediaStreamRef = React.useRef<MediaStream | null>(null);
@@ -111,21 +112,33 @@ export function QuickCaptureAiLead({
     };
   }, [audioPreviewUrl, cleanupRecorder]);
 
+  React.useEffect(() => {
+    if (!micBlockedInSettings) return;
+    let cleanup: (() => Promise<void>) | null = null;
+    void subscribePermissionResumeRefresh((snapshot) => {
+      if (snapshot.microphone === "granted") {
+        setMicBlockedInSettings(false);
+        setErrorText(null);
+      }
+    }).then((fn) => {
+      cleanup = fn;
+    });
+    return () => {
+      if (cleanup) void cleanup();
+    };
+  }, [micBlockedInSettings]);
+
   async function startRecording() {
     setErrorText(null);
-    if (isNativeAndroidRuntime()) {
-      const permStatus = await requestFeaturePermissionWithRationale("microphone");
-      if (permStatus !== "granted") {
-        setErrorText(
-          permStatus === "permanently_denied"
-            ? "Microphone permission is blocked in Android Settings. Enable it to record voice leads."
-            : "Microphone permission is required to record voice leads.",
-        );
-        if (permStatus === "permanently_denied") {
-          void openAndroidAppSettings();
-        }
-        return;
-      }
+    setMicBlockedInSettings(false);
+    const perm = await ensureMicrophonePermission();
+    if (!perm.granted) {
+      setMicBlockedInSettings(perm.needsSettings);
+      setErrorText(
+        perm.message ??
+          "Microphone permission is required to record voice leads.",
+      );
+      return;
     }
     if (
       typeof navigator === "undefined" ||
@@ -614,9 +627,20 @@ export function QuickCaptureAiLead({
       </div>
 
       {errorText && (
-        <div className="flex items-start gap-2 rounded-xl bg-[var(--money-out-bg)] px-3 py-2 text-xs text-[var(--money-out-text)]">
-          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          <span>{errorText}</span>
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[var(--money-out-bg)] px-3 py-2 text-xs text-[var(--money-out-text)]">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>{errorText}</span>
+          </div>
+          {micBlockedInSettings && (
+            <button
+              type="button"
+              onClick={() => void openAndroidAppSettings()}
+              className="rounded-lg border border-current/30 bg-white/80 px-2.5 py-1 text-[11px] font-semibold text-[var(--foreground)] cursor-pointer"
+            >
+              Open App Settings
+            </button>
+          )}
         </div>
       )}
 

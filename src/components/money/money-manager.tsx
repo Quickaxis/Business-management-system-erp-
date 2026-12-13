@@ -23,7 +23,6 @@ import {
   useCachedModuleSnapshot,
 } from "@/components/cache/module-cache-bridge";
 import { MoneyReportingPanel } from "@/components/money/money-reporting-panel";
-import { ScanJobsHistory } from "@/components/money/scan-jobs-history";
 import { SchemaPendingNotice } from "@/components/feedback/schema-pending-notice";
 import {
   EmptyState,
@@ -40,7 +39,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { SelectPopover } from "@/components/ui/select-popover";
 import { TablePagination } from "@/components/ui/table-pagination";
+import { subscribeTransactionRecorded } from "@/lib/finance/receipt-status";
+import { resolveTransactionDisplay } from "@/lib/finance/transaction-display";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { useWorkspace } from "@/context/workspace-context";
@@ -188,8 +190,14 @@ export function MoneyManager({
       router.refresh();
     }
     window.addEventListener("business-os:record-mutated", handleMutated);
+    const unsubRecorded = subscribeTransactionRecorded((newTx) => {
+      setOptimisticTransactions((prev) =>
+        prev.some((t) => t.id === newTx.id) ? prev : [newTx, ...prev],
+      );
+    });
     return () => {
       window.removeEventListener("business-os:record-mutated", handleMutated);
+      unsubRecorded();
     };
   }, [router]);
 
@@ -631,15 +639,6 @@ export function MoneyManager({
         </>
       )}
 
-      {/* Background AI Payment Scan Jobs */}
-      <ScanJobsHistory
-        workspaceId={
-          activeWorkspace.kind !== "consolidated"
-            ? activeWorkspace.id
-            : undefined
-        }
-      />
-
       {/* Tabs */}
       <Tabs value={tab} onValueChange={setTab} className="space-y-4">
         <TabsList className="flex h-auto w-full flex-wrap justify-start gap-1">
@@ -692,27 +691,29 @@ export function MoneyManager({
                 </div>
                 {activeWorkspace.kind === "consolidated" && (
                   <div className="sm:col-span-3">
-                    <select
+                    <SelectPopover
                       value={workspaceFilter}
-                      onChange={(e) => setWorkspaceFilter(e.target.value)}
-                      className={SELECT_CONTROL_CLASS}
-                    >
-                      <option value="all">All Sources</option>
-                      {workspaces
-                        .filter((w) => w.kind === "personal")
-                        .map((w) => (
-                          <option key={w.id} value={w.id}>
-                            General
-                          </option>
-                        ))}
-                      {workspaces
-                        .filter((w) => w.kind === "company")
-                        .map((w) => (
-                          <option key={w.id} value={w.id}>
-                            {w.name}
-                          </option>
-                        ))}
-                    </select>
+                      onValueChange={setWorkspaceFilter}
+                      placeholder="All Sources"
+                      ariaLabel="Filter by source"
+                      options={[
+                        { value: "all", label: "All Sources" },
+                        ...workspaces
+                          .filter((w) => w.kind === "personal")
+                          .map((w) => ({
+                            value: w.id,
+                            label: w.name || "General (Personal)",
+                            group: "Personal",
+                          })),
+                        ...workspaces
+                          .filter((w) => w.kind === "company")
+                          .map((w) => ({
+                            value: w.id,
+                            label: w.name,
+                            group: "Companies",
+                          })),
+                      ]}
+                    />
                   </div>
                 )}
                 <div
@@ -722,32 +723,34 @@ export function MoneyManager({
                       : "sm:col-span-3",
                   )}
                 >
-                  <select
+                  <SelectPopover
                     value={methodFilter}
-                    onChange={(e) => setMethodFilter(e.target.value)}
-                    className={SELECT_CONTROL_CLASS}
-                  >
-                    <option value="all">All methods</option>
-                    {PAYMENT_METHODS.map((m) => (
-                      <option key={m} value={m}>
-                        {m.replace("_", " ").toUpperCase()}
-                      </option>
-                    ))}
-                  </select>
+                    onValueChange={setMethodFilter}
+                    placeholder="All methods"
+                    ariaLabel="Filter by payment method"
+                    options={[
+                      { value: "all", label: "All methods" },
+                      ...PAYMENT_METHODS.map((m) => ({
+                        value: m,
+                        label: m.replace("_", " ").toUpperCase(),
+                      })),
+                    ]}
+                  />
                 </div>
                 <div className="sm:col-span-3">
-                  <select
+                  <SelectPopover
                     value={statusFilter}
-                    onChange={(e) => setStatusFilter(e.target.value)}
-                    className={SELECT_CONTROL_CLASS}
-                  >
-                    <option value="all">All statuses</option>
-                    {PAYMENT_STATUSES.map((s) => (
-                      <option key={s} value={s}>
-                        {s.replace("_", " ")}
-                      </option>
-                    ))}
-                  </select>
+                    onValueChange={setStatusFilter}
+                    placeholder="All statuses"
+                    ariaLabel="Filter by status"
+                    options={[
+                      { value: "all", label: "All statuses" },
+                      ...PAYMENT_STATUSES.map((s) => ({
+                        value: s,
+                        label: s.replace("_", " "),
+                      })),
+                    ]}
+                  />
                 </div>
               </CardContent>
             </Card>
@@ -793,8 +796,12 @@ export function MoneyManager({
                                   href={`/people/${tx.personId}`}
                                   className="hover:text-[var(--net-text)] hover:underline"
                                 >
-                                  {tx.personName}
+                                  {resolveTransactionDisplay(tx).counterpartyName ?? tx.personName}
                                 </Link>
+                              ) : resolveTransactionDisplay(tx).counterpartyName ? (
+                                <span>
+                                  {resolveTransactionDisplay(tx).counterpartyName}
+                                </span>
                               ) : (
                                 <span className="text-[var(--muted-foreground)]">—</span>
                               )}
@@ -804,10 +811,10 @@ export function MoneyManager({
                                 href={`/money/${tx.id}`}
                                 className="font-semibold text-[var(--foreground)] hover:text-[var(--net-text)] hover:underline"
                               >
-                                {tx.purpose}
+                                {resolveTransactionDisplay(tx).title}
                               </Link>
                               <div className="text-[11px] text-[var(--muted-foreground)]">
-                                {tx.category}
+                                {resolveTransactionDisplay(tx).categoryLabel}
                                 {tx.referenceNumber
                                   ? ` · Ref: ${tx.referenceNumber}`
                                   : ""}
@@ -869,10 +876,10 @@ export function MoneyManager({
                       >
                         <div className="min-w-0">
                           <div className="truncate text-sm font-semibold text-[var(--foreground)]">
-                            {tx.purpose}
+                            {resolveTransactionDisplay(tx).title}
                           </div>
                           <div className="mt-0.5 text-xs text-[var(--muted-foreground)]">
-                            {tx.personName ?? "Unlinked"} ·{" "}
+                            {resolveTransactionDisplay(tx).categoryLabel} ·{" "}
                             {tx.workspaceName}
                           </div>
                         </div>

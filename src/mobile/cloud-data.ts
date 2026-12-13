@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { resolveTransactionPersonName } from "../lib/finance/transaction-display.ts";
 import type {
   ApprovalsCenterData,
   BudgetsPageData,
@@ -411,7 +412,10 @@ export async function fetchHydratedMobileData(
       ) as TransactionRecord["paymentMethod"],
       referenceNumber: (r.reference_number as string | null) ?? null,
       personId,
-      personName: personId ? (personMap.get(personId)?.fullName ?? null) : null,
+      personName: resolveTransactionPersonName(
+        personId ? (personMap.get(personId)?.fullName ?? null) : null,
+        (r.notes as string | null) ?? null,
+      ),
       projectId,
       projectName: projectId ? (projectMap.get(projectId)?.name ?? null) : null,
       propertyId: (r.property_id as string | null) ?? null,
@@ -838,7 +842,7 @@ function buildDerivedData(raw: {
     methodBreakdown: [],
   };
 
-  const reportsData = {
+  const reportsData: ReportsPageData = {
     periodLabel: dashboardSummary.periodLabel,
     compareLabel: "Previous Period",
     compareMode: "previous_period",
@@ -865,29 +869,75 @@ function buildDerivedData(raw: {
       payablesCount,
     },
     comparison: {
-      received: { current: receivedInPeriod, previous: prevReceivedInPeriod, delta: receivedInPeriod - prevReceivedInPeriod, pctChange: null },
-      paid: { current: paidInPeriod, previous: prevPaidInPeriod, delta: paidInPeriod - prevPaidInPeriod, pctChange: null },
-      netCashFlow: { current: receivedInPeriod - paidInPeriod, previous: prevReceivedInPeriod - prevPaidInPeriod, delta: (receivedInPeriod - paidInPeriod) - (prevReceivedInPeriod - prevPaidInPeriod), pctChange: null },
+      received: {
+        current: receivedInPeriod,
+        previous: prevReceivedInPeriod,
+        delta: receivedInPeriod - prevReceivedInPeriod,
+        percentChange: null,
+        direction:
+          receivedInPeriod > prevReceivedInPeriod
+            ? "up"
+            : receivedInPeriod < prevReceivedInPeriod
+              ? "down"
+              : "flat",
+      },
+      paid: {
+        current: paidInPeriod,
+        previous: prevPaidInPeriod,
+        delta: paidInPeriod - prevPaidInPeriod,
+        percentChange: null,
+        direction:
+          paidInPeriod > prevPaidInPeriod
+            ? "up"
+            : paidInPeriod < prevPaidInPeriod
+              ? "down"
+              : "flat",
+      },
+      netCashFlow: {
+        current: receivedInPeriod - paidInPeriod,
+        previous: prevReceivedInPeriod - prevPaidInPeriod,
+        delta: (receivedInPeriod - paidInPeriod) - (prevReceivedInPeriod - prevPaidInPeriod),
+        percentChange: null,
+        direction:
+          receivedInPeriod - paidInPeriod > prevReceivedInPeriod - prevPaidInPeriod
+            ? "up"
+            : receivedInPeriod - paidInPeriod < prevReceivedInPeriod - prevPaidInPeriod
+              ? "down"
+              : "flat",
+      },
     },
     monthlyCashFlow,
     extendedMonthlyCashFlow: [],
     byWorkspace: [],
     byCategory: [],
-    byMethod: [],
-    byProject: [],
-    topPeople: [],
-    availableCategories: [],
-    availablePeople: raw.people.map((p) => ({
+    categoryBreakdown: [],
+    byPeople: [],
+    byProjects: [],
+    outstandingObligations: raw.obligations.filter(
+      (o) => o.status === "open" || o.status === "partial",
+    ),
+    outstandingObligationsCount: raw.obligations.filter(
+      (o) => o.status === "open" || o.status === "partial",
+    ).length,
+    peopleFilterOptions: raw.people.map((p) => ({
       id: p.id,
-      workspaceId: p.workspaceId,
-      name: p.fullName,
+      fullName: p.fullName,
     })),
-    availableProjects: raw.projects.map((p) => ({
+    projectFilterOptions: raw.projects.map((p) => ({
       id: p.id,
-      workspaceId: p.workspaceId,
       name: p.name,
     })),
-  } as unknown as ReportsPageData;
+    categoryFilterOptions: Array.from(
+      new Set(raw.transactions.map((t) => t.category).filter(Boolean)),
+    ),
+    transactionPage: {
+      items: raw.transactions.slice(0, 25),
+      totalCount: raw.transactions.length,
+      page: 1,
+      pageSize: 25,
+      totalPages: Math.max(1, Math.ceil(raw.transactions.length / 25)),
+    },
+  };
 
   const activeExpenseBudgets = raw.budgets.filter(
     (b) => b.status === "active" && b.budgetKind === "expense_limit",

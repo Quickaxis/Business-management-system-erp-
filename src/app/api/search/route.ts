@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { filterAuthorizedActiveWorkspaceIds } from "@/lib/auth/suspension-guard";
 import { isMissingColumnError } from "@/lib/data/query-error-utils";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
+import { resolveTransactionDisplay } from "@/lib/finance/transaction-display";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 const NO_STORE_HEADERS = {
@@ -142,10 +143,10 @@ export async function GET(request: NextRequest) {
 
   const txActiveAttempt = await supabase
     .from("transactions")
-    .select("id, purpose, amount, direction, status, workspace_id, transaction_date")
+    .select("id, purpose, category, notes, amount, direction, status, workspace_id, transaction_date")
     .in("workspace_id", workspaceIds)
     .is("deleted_at", null)
-    .or(`purpose.ilike.${pattern},category.ilike.${pattern},reference_number.ilike.${pattern}`)
+    .or(`purpose.ilike.${pattern},category.ilike.${pattern},reference_number.ilike.${pattern},notes.ilike.${pattern}`)
     .order("transaction_date", { ascending: false })
     .limit(5);
 
@@ -166,9 +167,9 @@ export async function GET(request: NextRequest) {
     txMissingDeletedCol
       ? supabase
           .from("transactions")
-          .select("id, purpose, amount, direction, status, workspace_id, transaction_date")
+          .select("id, purpose, category, notes, amount, direction, status, workspace_id, transaction_date")
           .in("workspace_id", workspaceIds)
-          .or(`purpose.ilike.${pattern},category.ilike.${pattern},reference_number.ilike.${pattern}`)
+          .or(`purpose.ilike.${pattern},category.ilike.${pattern},reference_number.ilike.${pattern},notes.ilike.${pattern}`)
           .order("transaction_date", { ascending: false })
           .limit(5)
       : Promise.resolve(txActiveAttempt),
@@ -197,15 +198,25 @@ export async function GET(request: NextRequest) {
         workspaceId: p.workspace_id,
         role: Array.isArray(p.roles) ? p.roles[0] ?? "other" : "other",
       })),
-      transactions: (txRes.data ?? []).map((t) => ({
-        id: t.id,
-        purpose: t.purpose,
-        amount: Number(t.amount ?? 0),
-        direction: t.direction,
-        status: t.status,
-        workspaceId: t.workspace_id,
-        transactionDate: t.transaction_date,
-      })),
+      transactions: (txRes.data ?? []).map((t) => {
+        const display = resolveTransactionDisplay({
+          direction: t.direction === "in" ? "in" : "out",
+          purpose: t.purpose,
+          category: t.category,
+          notes: t.notes,
+        });
+        return {
+          id: t.id,
+          purpose: display.title,
+          category: display.categoryLabel,
+          personName: display.counterpartyName,
+          amount: Number(t.amount ?? 0),
+          direction: t.direction,
+          status: t.status,
+          workspaceId: t.workspace_id,
+          transactionDate: t.transaction_date,
+        };
+      }),
       leads: (leadsRes.data ?? []).map((l) => ({
         id: l.id,
         leadName: l.lead_name,

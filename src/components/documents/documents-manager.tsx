@@ -508,7 +508,11 @@ export function DocumentsManager({
     else url.searchParams.delete("propertyId");
     if (selectedCollectionId) url.searchParams.set("collectionId", selectedCollectionId);
     else url.searchParams.delete("collectionId");
-    window.history.replaceState(null, "", `${url.pathname}${url.search}`);
+    window.history.replaceState(
+      null,
+      "",
+      `${url.pathname}${url.search}${url.hash}`,
+    );
   }, [
     activeNavTab,
     selectedCompanyId,

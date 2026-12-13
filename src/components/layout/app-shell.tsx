@@ -99,6 +99,13 @@ export function AppShell({
   const prefetchedRef = React.useRef(false);
   const preloadedScopeRef = React.useRef<string>("");
   const lastFetchedScopeRef = React.useRef<string>(scopeIdsKey);
+  const scrollContainerRef = React.useRef<HTMLDivElement | null>(null);
+
+  React.useEffect(() => {
+    if (scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTop = 0;
+    }
+  }, [pathname]);
 
   const refreshAttentionCounts = React.useCallback(async () => {
     try {
@@ -203,7 +210,7 @@ export function AppShell({
   }, [user.id, activeWorkspace.id, scopeIdsKey, pathname, router]);
 
   return (
-    <div className="flex min-h-dvh w-full bg-[var(--background)] text-[var(--foreground)] md:h-dvh md:overflow-hidden">
+    <div className="flex h-dvh w-full overflow-hidden bg-[var(--background)] text-[var(--foreground)]">
       <TopNavProgress />
       <DesktopSidebar attentionCounts={attentionCounts} />
 
@@ -265,8 +272,12 @@ export function AppShell({
           </div>
         )}
 
-        <div className="min-w-0 min-h-0 flex-1 md:overflow-y-auto">
-          <main className="mx-auto w-full min-w-0 max-w-[1440px] overflow-x-clip px-3.5 pt-5 pb-[calc(6.5rem+env(safe-area-inset-bottom))] sm:px-6 md:pb-10">
+        <div
+          ref={scrollContainerRef}
+          data-app-scroll-container="true"
+          className="min-w-0 min-h-0 flex-1 overflow-y-auto overscroll-y-contain touch-pan-y"
+        >
+          <main className="app-main-content mx-auto w-full min-w-0 max-w-[1440px] overflow-x-clip px-3.5 pt-5 sm:px-6">
             {children}
           </main>
         </div>

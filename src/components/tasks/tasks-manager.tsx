@@ -28,6 +28,8 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { SpeakToFillButton } from "@/components/ui/speak-to-fill-button";
+import { mergeSpokenText } from "@/lib/mobile/voice-input";
 import {
   Dialog,
   DialogContent,
@@ -662,9 +664,18 @@ export function TasksManager({
             />
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
-                Task Title *
-              </label>
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <label className="text-xs font-medium text-[var(--foreground)]">
+                  Task Title *
+                </label>
+                <SpeakToFillButton
+                  compact
+                  prompt="Speak task title"
+                  onTranscript={(spoken) =>
+                    setTitle((prev) => mergeSpokenText(prev, spoken))
+                  }
+                />
+              </div>
               <Input
                 required
                 autoFocus

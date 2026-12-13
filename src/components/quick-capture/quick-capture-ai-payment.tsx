@@ -12,7 +12,9 @@ import {
   Download,
   Eye,
   FileText,
+  History,
   Loader2,
+  PenLine,
   RotateCcw,
   Share2,
   Sparkles,
@@ -134,6 +136,7 @@ export function QuickCaptureAiPayment({
     null,
   );
   const [jobsRefreshTrigger, setJobsRefreshTrigger] = React.useState(0);
+  const [showScanHistory, setShowScanHistory] = React.useState(false);
   const [generatingPdf, setGeneratingPdf] = React.useState(false);
   const savingLockRef = React.useRef(false);
 
@@ -865,9 +868,9 @@ export function QuickCaptureAiPayment({
         className="hidden"
       />
 
-      {/* IDLE: Big Upload Dropzone */}
-      {phase === "idle" && (
-        <div className="space-y-3">
+      {/* IDLE: Compact Dual-Path Payment Entry */}
+      {phase === "idle" && !showScanHistory && (
+        <div className="space-y-2.5">
           <div
             onDragOver={(e) => {
               e.preventDefault();
@@ -883,26 +886,22 @@ export function QuickCaptureAiPayment({
               void processScreenshot(e.dataTransfer.files?.[0] ?? null);
             }}
             className={cn(
-              "flex flex-col items-center justify-center gap-3 rounded-2xl px-5 py-9 text-center transition-colors",
+              "flex flex-col items-center justify-center gap-1.5 rounded-2xl border border-[#e6dfd3] px-3.5 py-3 text-center transition-colors",
               isDragging
                 ? "bg-[var(--primary)]/10 ring-2 ring-[var(--primary)]"
                 : "bg-[var(--surface-subtle)]/80",
             )}
           >
-            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--surface)] shadow-xs">
-              <UploadCloud className="h-5 w-5 text-[var(--primary)]" />
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--surface)] shadow-xs">
+              <UploadCloud className="h-4.5 w-4.5 text-[var(--primary)]" />
             </div>
 
-            <div className="space-y-1">
+            <div className="space-y-0.5">
               <p className="text-sm font-semibold text-[var(--foreground)]">
                 Upload Payment Screenshot
               </p>
-              <p className="mx-auto max-w-sm text-xs text-[var(--muted-foreground)]">
-                Upload a UPI or bank payment screenshot. AI will automatically
-                read and record the transaction.
-              </p>
               <p className="text-[11px] text-[var(--muted-foreground)]">
-                UPI · Google Pay · PhonePe · Bank Transfer · IMPS · NEFT · RTGS
+                AI reads UPI, GPay, PhonePe &amp; bank receipts automatically
               </p>
             </div>
 
@@ -943,16 +942,41 @@ export function QuickCaptureAiPayment({
                 Camera
               </Button>
             </div>
+
+            <p className="text-[10px] text-[var(--muted-foreground)]">
+              PNG, JPG, JPEG, WebP · Auto-attaches private proof
+            </p>
           </div>
 
-          <div className="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
-            <span>PNG, JPG, JPEG, WebP · Auto-attaches private proof</span>
+          <button
+            type="button"
+            onClick={onSwitchToManual}
+            className="flex w-full items-center justify-between gap-3 rounded-2xl border border-[#e6dfd3] bg-white px-3.5 py-2.5 text-left shadow-xs transition-colors hover:border-[#cfc4b2] hover:bg-[#faf7f2] cursor-pointer"
+          >
+            <span className="flex items-center gap-2.5">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#f1efff] text-[#5b4ce6]">
+                <PenLine className="h-4 w-4" />
+              </span>
+              <span>
+                <span className="block text-sm font-semibold text-[#191a17]">
+                  Enter Payment Manually
+                </span>
+                <span className="block text-[11px] text-[#7c7569]">
+                  Fast cash, UPI, bank or AI text entry
+                </span>
+              </span>
+            </span>
+            <ArrowUpRight className="h-4 w-4 shrink-0 text-[#5b4ce6]" />
+          </button>
+
+          <div className="flex justify-center pt-0.5">
             <button
               type="button"
-              onClick={onSwitchToManual}
-              className="font-medium text-[var(--primary)] hover:underline cursor-pointer"
+              onClick={() => setShowScanHistory(true)}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#e6dfd3] bg-white px-3 py-1.5 text-xs font-medium text-[#5c574d] hover:bg-[#f5f0e8] cursor-pointer"
             >
-              Enter manually instead
+              <History className="h-3.5 w-3.5" />
+              <span>View Scan History</span>
             </button>
           </div>
         </div>
@@ -1445,13 +1469,32 @@ export function QuickCaptureAiPayment({
         </div>
       )}
 
-      {/* Recent Background Scan Jobs */}
-      <ScanJobsHistory
-        workspaceId={workspaceId}
-        refreshTrigger={jobsRefreshTrigger}
-        compact
-        onJobSaved={onTransactionCreated}
-      />
+      {/* Background Scan History (moved out of primary idle flow) */}
+      {(showScanHistory || phase !== "idle") && (
+        <div className="space-y-2.5">
+          {showScanHistory && phase === "idle" && (
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-[#191a17]">
+                Background AI Payment Scans
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowScanHistory(false)}
+                className="text-xs font-semibold text-[#5b4ce6] hover:underline cursor-pointer"
+              >
+                ← Back to Upload
+              </button>
+            </div>
+          )}
+          <ScanJobsHistory
+            workspaceId={workspaceId}
+            refreshTrigger={jobsRefreshTrigger}
+            compact
+            onJobSaved={onTransactionCreated}
+            onNavigate={onClose}
+          />
+        </div>
+      )}
     </div>
   );
 }

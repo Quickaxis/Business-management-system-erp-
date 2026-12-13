@@ -163,7 +163,8 @@ export function TopBar() {
   }
 
   return (
-    <header className="sticky top-0 z-30 flex h-[56px] md:h-[60px] items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--surface)] px-3.5 sm:px-5 lg:px-6">
+    <div className="relative z-30 shrink-0 bg-[var(--surface)] pt-[env(safe-area-inset-top,0px)] md:pt-0">
+      <header className="flex min-h-[56px] md:min-h-[60px] items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--surface)] px-3.5 sm:px-5 lg:px-6">
       {/* Left: Mobile Brand + Unified Title */}
       <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-2.5">
         <Link
@@ -439,6 +440,7 @@ export function TopBar() {
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
-    </header>
+      </header>
+    </div>
   );
 }

@@ -70,3 +70,42 @@ test("quick-capture-ai-payment uses FormData without manual multipart Content-Ty
   assert.match(compSrc, /xhr\.ontimeout/);
   assert.match(compSrc, /Upload was interrupted before the background job could be queued/);
 });
+
+test("DialogContent prevents horizontal clipping and renders above MobileBottomNav", () => {
+  const dialogSrc = fs.readFileSync(
+    path.join(process.cwd(), "src/components/ui/dialog.tsx"),
+    "utf8",
+  );
+  assert.match(dialogSrc, /z-\[60\]/);
+  assert.match(dialogSrc, /z-\[61\]/);
+  assert.match(dialogSrc, /overflow-x-hidden/);
+  assert.match(dialogSrc, /100vw-24px/);
+});
+
+test("ScanJobsHistory Refresh shows loading/error states and Open in Money closes modal via onNavigate", () => {
+  const historySrc = fs.readFileSync(
+    path.join(process.cwd(), "src/components/money/scan-jobs-history.tsx"),
+    "utf8",
+  );
+  assert.match(historySrc, /setRefreshing\(true\)/);
+  assert.match(historySrc, /setFetchError/);
+  assert.match(historySrc, /onClick=\{\(\) => onNavigate\?\.\(\)\}/);
+  assert.match(historySrc, /href=\{`\/money\/\$\{job\.transactionId\}`\}/);
+});
+
+test("Mobile business-actions shim returns status success/error contract and main.tsx wires detail views", () => {
+  const actionsSrc = fs.readFileSync(
+    path.join(process.cwd(), "src/mobile/shims/actions/business-actions.ts"),
+    "utf8",
+  );
+  const mainSrc = fs.readFileSync(
+    path.join(process.cwd(), "src/mobile/main.tsx"),
+    "utf8",
+  );
+  assert.match(actionsSrc, /status:\s*"success"/);
+  assert.match(actionsSrc, /status:\s*"error"/);
+  assert.match(mainSrc, /TransactionDetailView/);
+  assert.match(mainSrc, /LeadDetailView/);
+  assert.match(mainSrc, /PersonDetailView/);
+  assert.match(mainSrc, /PropertyDetailView/);
+});

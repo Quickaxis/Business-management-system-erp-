@@ -34,15 +34,19 @@ export function ScanJobsHistory({
   refreshTrigger = 0,
   compact = false,
   onJobSaved,
+  onNavigate,
 }: {
   workspaceId?: string;
   refreshTrigger?: number;
   compact?: boolean;
   onJobSaved?: (workspaceId: string) => void;
+  onNavigate?: () => void;
 }) {
   const router = useRouter();
   const [jobs, setJobs] = React.useState<PaymentScanJobRecord[]>([]);
   const [loading, setLoading] = React.useState(true);
+  const [refreshing, setRefreshing] = React.useState(false);
+  const [fetchError, setFetchError] = React.useState<string | null>(null);
   const [reviewingJob, setReviewingJob] =
     React.useState<PaymentScanJobRecord | null>(null);
   const [revDirection, setRevDirection] = React.useState<"in" | "out">("out");
@@ -59,25 +63,46 @@ export function ScanJobsHistory({
   const [reviewError, setReviewError] = React.useState<string | null>(null);
   const [retryingId, setRetryingId] = React.useState<string | null>(null);
 
-  const fetchJobs = React.useCallback(async () => {
-    try {
-      const qs = workspaceId
-        ? `?workspaceId=${encodeURIComponent(workspaceId)}`
-        : "";
-      const res = await fetch(`/api/money/scan-jobs${qs}`, {
-        cache: "no-store",
-      });
-      if (!res.ok) return;
-      const json = (await res.json()) as { jobs?: PaymentScanJobRecord[] };
-      if (Array.isArray(json.jobs)) {
-        setJobs(json.jobs);
+  const fetchJobs = React.useCallback(
+    async (isManual = false) => {
+      if (isManual) {
+        setRefreshing(true);
+        setFetchError(null);
       }
-    } catch {
-      // Ignore transient network errors while polling
-    } finally {
-      setLoading(false);
-    }
-  }, [workspaceId]);
+      try {
+        const qs = workspaceId
+          ? `?workspaceId=${encodeURIComponent(workspaceId)}`
+          : "";
+        const res = await fetch(`/api/money/scan-jobs${qs}`, {
+          cache: "no-store",
+        });
+        if (!res.ok) {
+          if (isManual) {
+            const errJson = (await res.json().catch(() => null)) as {
+              error?: string;
+            } | null;
+            setFetchError(
+              errJson?.error ?? `Unable to refresh scan jobs (HTTP ${res.status}).`,
+            );
+          }
+          return;
+        }
+        const json = (await res.json()) as { jobs?: PaymentScanJobRecord[] };
+        if (Array.isArray(json.jobs)) {
+          setJobs(json.jobs);
+          setFetchError(null);
+        }
+      } catch {
+        if (isManual) {
+          setFetchError("Network error while refreshing scan jobs. Check your connection.");
+        }
+      } finally {
+        setLoading(false);
+        if (isManual) setRefreshing(false);
+      }
+    },
+    [workspaceId],
+  );
 
   React.useEffect(() => {
     let cancelled = false;
@@ -250,13 +275,20 @@ export function ScanJobsHistory({
         </div>
         <button
           type="button"
-          onClick={() => void fetchJobs()}
-          className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer"
+          disabled={refreshing}
+          onClick={() => void fetchJobs(true)}
+          className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)] disabled:opacity-60 cursor-pointer"
         >
-          <RefreshCw className="h-3 w-3" />
-          Refresh
+          <RefreshCw className={`h-3 w-3 ${refreshing ? "animate-spin" : ""}`} />
+          {refreshing ? "Refreshing..." : "Refresh"}
         </button>
       </div>
+
+      {fetchError && (
+        <div className="rounded-lg border border-[var(--money-out-border)] bg-[var(--money-out-bg)] px-2.5 py-1.5 text-[11px] text-[var(--money-out-text)]">
+          {fetchError}
+        </div>
+      )}
 
       {reviewingJob && (
         <form
@@ -405,22 +437,24 @@ export function ScanJobsHistory({
         {displayedJobs.map((job) => (
           <div
             key={job.id}
-            className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5"
+            className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between"
           >
-            <div className="min-w-0 flex-1 space-y-0.5">
-              <div className="flex flex-wrap items-center gap-1.5">
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex items-start gap-1.5">
                 {job.status === "saved" ? (
-                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--money-in-accent)]" />
+                  <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--money-in-accent)]" />
                 ) : job.status === "needs_review" ? (
-                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[var(--pending-text)]" />
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--pending-text)]" />
                 ) : job.status === "failed" ? (
-                  <XCircle className="h-3.5 w-3.5 shrink-0 text-[var(--money-out-text)]" />
+                  <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--money-out-text)]" />
                 ) : (
-                  <Clock className="h-3.5 w-3.5 shrink-0 text-[var(--primary)]" />
+                  <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--primary)]" />
                 )}
-                <span className="truncate font-medium text-[var(--foreground)]">
+                <span className="min-w-0 flex-1 text-xs font-medium leading-snug text-[var(--foreground)]">
                   {formatScanJobSummary(job)}
                 </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 pl-5 text-[10px] text-[var(--muted-foreground)]">
                 <Badge
                   variant={
                     job.status === "saved"
@@ -441,16 +475,17 @@ export function ScanJobsHistory({
                         ? "Failed"
                         : "Processing"}
                 </Badge>
-              </div>
-              <div className="truncate text-[10px] text-[var(--muted-foreground)]">
-                {job.fileName} · Job #{job.id.slice(0, 8).toUpperCase()}
+                <span className="truncate">
+                  {job.fileName} · Job #{job.id.slice(0, 8).toUpperCase()}
+                </span>
               </div>
             </div>
 
-            <div className="flex shrink-0 items-center gap-1.5">
+            <div className="flex shrink-0 items-center justify-end gap-1.5 pl-5 sm:pl-0">
               {job.status === "saved" && job.transactionId && (
                 <Link
                   href={`/money/${job.transactionId}`}
+                  onClick={() => onNavigate?.()}
                   className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 text-[11px] font-medium text-[var(--foreground)] hover:bg-[var(--surface-subtle)]"
                 >
                   <FileText className="h-3 w-3" />

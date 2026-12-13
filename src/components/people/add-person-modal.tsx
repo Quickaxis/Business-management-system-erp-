@@ -17,6 +17,8 @@ import {
   linkPersonToWorkspaceAction,
 } from "@/lib/actions/business-actions";
 import { invalidateModulesForDomain } from "@/lib/cache/module-data-cache";
+import { SpeakToFillButton } from "@/components/ui/speak-to-fill-button";
+import { mergeSpokenText } from "@/lib/mobile/voice-input";
 import { SELECT_CONTROL_CLASS } from "@/lib/theme/palette";
 
 const INPUT_CONTROL_CLASS =
@@ -319,7 +321,7 @@ export function AddPersonModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-[var(--primary)]/55 p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
+      className="fixed inset-0 z-[60] flex items-end justify-center bg-[var(--primary)]/55 p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="add-person-title"
@@ -428,9 +430,18 @@ export function AddPersonModal({
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs font-medium text-[var(--foreground)]">
-                  Full Name *
-                </label>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-medium text-[var(--foreground)]">
+                    Full Name *
+                  </label>
+                  <SpeakToFillButton
+                    compact
+                    prompt="Speak contact full name"
+                    onTranscript={(spoken) =>
+                      setFullName((prev) => mergeSpokenText(prev, spoken))
+                    }
+                  />
+                </div>
                 <input
                   required
                   type="text"

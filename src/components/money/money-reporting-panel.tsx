@@ -1,18 +1,8 @@
 "use client";
 
 import * as React from "react";
-import dynamic from "next/dynamic";
 import Link from "next/link";
-import {
-  ArrowDownLeft,
-  ArrowUpRight,
-  Building2,
-  Clock,
-  Loader2,
-  Receipt,
-  Scale,
-  User,
-} from "lucide-react";
+import { Building2, ArrowDownLeft, ArrowUpRight, Loader2, Scale, User } from "lucide-react";
 import { MetricCard } from "@/components/dashboard/metric-card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -24,13 +14,15 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { formatCompactCurrency, formatCurrency } from "@/lib/format";
-import { isSettledPaymentStatus } from "@/lib/finance/financial-rules";
+import { SelectPopover, type SelectPopoverOption } from "@/components/ui/select-popover";
 import {
-  getObligationStatusBadgeVariant,
-  getTransactionStatusBadgeVariant,
-  SELECT_CONTROL_CLASS,
-} from "@/lib/theme/palette";
+  hasGeneratedReceipt,
+  subscribeReceiptGenerated,
+  subscribeTransactionRecorded,
+} from "@/lib/finance/receipt-status";
+import { resolveTransactionDisplay } from "@/lib/finance/transaction-display";
+import { formatCompactCurrency, formatCurrency } from "@/lib/format";
+import { getTransactionStatusBadgeVariant } from "@/lib/theme/palette";
 import { cn } from "@/lib/utils";
 import type {
   DateRangePreset,
@@ -40,31 +32,32 @@ import type {
   Workspace,
 } from "@/types/workspace";
 
-const CashFlowChart = dynamic(
-  () =>
-    import("@/components/dashboard/cash-flow-chart").then(
-      (mod) => mod.CashFlowChart,
-    ),
-  {
-    loading: () => (
-      <Card className="p-6">
-        <div className="flex items-center gap-2 text-xs text-[var(--muted-foreground)]">
-          <Loader2 className="h-4 w-4 animate-spin" />
-          Loading cash flow chart...
-        </div>
-      </Card>
-    ),
-  },
-);
-
-const PERIOD_OPTIONS: { id: DateRangePreset; label: string }[] = [
-  { id: "today", label: "Today" },
-  { id: "week", label: "This Week" },
-  { id: "month", label: "This Month" },
-  { id: "last_month", label: "Last Month" },
-  { id: "year", label: "This Year" },
-  { id: "custom", label: "Custom" },
-];
+function buildRecentMonthOptions(): SelectPopoverOption[] {
+  const opts: SelectPopoverOption[] = [
+    { value: "preset:month", label: "This Month", group: "Quick Periods" },
+    { value: "preset:last_month", label: "Last Month", group: "Quick Periods" },
+    { value: "preset:today", label: "Today", group: "Quick Periods" },
+    { value: "preset:week", label: "This Week", group: "Quick Periods" },
+    { value: "preset:year", label: "This Year", group: "Quick Periods" },
+    { value: "preset:custom", label: "Custom Range...", group: "Quick Periods" },
+  ];
+  const now = new Date();
+  for (let i = 0; i < 12; i += 1) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, "0");
+    const label = new Intl.DateTimeFormat("en-IN", {
+      month: "long",
+      year: "numeric",
+    }).format(d);
+    opts.push({
+      value: `month:${yyyy}-${mm}`,
+      label,
+      group: "Select Month",
+    });
+  }
+  return opts;
+}
 
 function deltaLabel(current: number, previous: number, periodLabel: string) {
   if (previous === 0) {
@@ -89,13 +82,12 @@ export function MoneyReportingPanel({
   initialReporting,
   workspaces,
   transactions,
-  obligations,
   onNavigateTab,
 }: {
   initialReporting: MoneyReportingSummary;
   workspaces: Workspace[];
   transactions: TransactionRecord[];
-  obligations: ObligationRecord[];
+  obligations?: ObligationRecord[];
   onNavigateTab?: (
     tab:
       | "transactions"
@@ -111,11 +103,53 @@ export function MoneyReportingPanel({
     initialReporting.preset ?? "month",
   );
   const [sourceFilter, setSourceFilter] = React.useState<string>("all");
-  const [trendRange, setTrendRange] = React.useState<"6m" | "12m">("6m");
+  const [selectedPeriodValue, setSelectedPeriodValue] = React.useState<string>(
+    `preset:${initialReporting.preset ?? "month"}`,
+  );
+  const [visiblePaymentsCount, setVisiblePaymentsCount] = React.useState(20);
   const [customFrom, setCustomFrom] = React.useState("");
   const [customTo, setCustomTo] = React.useState("");
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const [receiptRevision, setReceiptRevision] = React.useState(0);
+  const [liveNewTxs, setLiveNewTxs] = React.useState<TransactionRecord[]>([]);
+
+  React.useEffect(() => {
+    const unsubReceipt = subscribeReceiptGenerated(() =>
+      setReceiptRevision((r) => r + 1),
+    );
+    const unsubTx = subscribeTransactionRecorded((tx) => {
+      setLiveNewTxs((prev) =>
+        prev.some((p) => p.id === tx.id) ? prev : [tx, ...prev],
+      );
+    });
+    return () => {
+      unsubReceipt();
+      unsubTx();
+    };
+  }, []);
+
+  const liveReporting = React.useMemo(() => {
+    let extraIn = 0;
+    let extraOut = 0;
+    for (const tx of liveNewTxs) {
+      if (sourceFilter !== "all" && tx.workspaceId !== sourceFilter) continue;
+      if (tx.status === "pending" || tx.status === "cancelled") continue;
+      if (tx.direction === "in") extraIn += tx.amount;
+      else extraOut += tx.amount;
+    }
+    if (extraIn === 0 && extraOut === 0) return reporting;
+    const receivedInPeriod = reporting.receivedInPeriod + extraIn;
+    const paidInPeriod = reporting.paidInPeriod + extraOut;
+    return {
+      ...reporting,
+      receivedInPeriod,
+      paidInPeriod,
+      netCashFlow: receivedInPeriod - paidInPeriod,
+    };
+  }, [reporting, liveNewTxs, sourceFilter]);
+
+  const periodOptions = React.useMemo(() => buildRecentMonthOptions(), []);
 
   const reportCacheRef = React.useRef<Map<string, MoneyReportingSummary>>(
     new Map([[`${initialReporting.preset ?? "month"}|all||`, initialReporting]]),
@@ -135,6 +169,27 @@ export function MoneyReportingPanel({
       ),
     [workspaces],
   );
+
+  const sourceOptions = React.useMemo<SelectPopoverOption[]>(() => {
+    const opts: SelectPopoverOption[] = [
+      { value: "all", label: "All Sources", description: "General & all companies" },
+    ];
+    for (const w of personalWorkspaces) {
+      opts.push({
+        value: w.id,
+        label: w.name || "General (Personal)",
+        group: "Personal",
+      });
+    }
+    for (const w of companyWorkspaces) {
+      opts.push({
+        value: w.id,
+        label: w.name,
+        group: "Companies",
+      });
+    }
+    return opts;
+  }, [personalWorkspaces, companyWorkspaces]);
 
   const activeSourceLabel = React.useMemo(() => {
     if (sourceFilter === "all") return "All Sources";
@@ -194,7 +249,26 @@ export function MoneyReportingPanel({
     [],
   );
 
-  function handlePresetChange(nextPreset: DateRangePreset) {
+  function handlePeriodSelect(nextVal: string) {
+    setSelectedPeriodValue(nextVal);
+    setVisiblePaymentsCount(20);
+    if (nextVal.startsWith("month:")) {
+      const ym = nextVal.slice("month:".length);
+      const [yStr, mStr] = ym.split("-");
+      const y = Number(yStr);
+      const m = Number(mStr);
+      if (Number.isFinite(y) && Number.isFinite(m) && m >= 1 && m <= 12) {
+        const lastDay = new Date(y, m, 0).getDate();
+        const from = `${ym}-01`;
+        const to = `${ym}-${String(lastDay).padStart(2, "0")}`;
+        setPreset("custom");
+        setCustomFrom(from);
+        setCustomTo(to);
+        void fetchReport("custom", sourceFilter, from, to);
+        return;
+      }
+    }
+    const nextPreset = (nextVal.replace(/^preset:/, "") || "month") as DateRangePreset;
     setPreset(nextPreset);
     if (nextPreset === "custom") {
       if (customFrom && customTo) {
@@ -207,6 +281,7 @@ export function MoneyReportingPanel({
 
   function handleSourceChange(nextSource: string) {
     setSourceFilter(nextSource);
+    setVisiblePaymentsCount(20);
     void fetchReport(preset, nextSource, customFrom, customTo);
   }
 
@@ -216,57 +291,28 @@ export function MoneyReportingPanel({
     void fetchReport("custom", sourceFilter, customFrom, customTo);
   }
 
-  const scopedRecentTransactions = React.useMemo(() => {
-    const list =
+  const allScopedTransactions = React.useMemo(() => {
+    const bySource =
       sourceFilter === "all"
         ? transactions
         : transactions.filter((t) => t.workspaceId === sourceFilter);
-    return list.slice(0, 8);
-  }, [transactions, sourceFilter]);
 
-  const pendingItems = React.useMemo(() => {
-    const pendingTx = transactions
-      .filter(
-        (t) =>
-          !isSettledPaymentStatus(t.status) &&
-          t.status !== "cancelled" &&
-          (sourceFilter === "all" || t.workspaceId === sourceFilter),
-      )
-      .slice(0, 3)
-      .map((t) => ({
-        id: `tx-${t.id}`,
-        href: `/money/${t.id}`,
-        direction: t.direction,
-        title: t.personName ?? t.purpose,
-        subtitle: `${t.workspaceName} · ${t.purpose}`,
-        statusLabel: t.status.replace("_", " "),
-        badgeVariant: getTransactionStatusBadgeVariant(t.status),
-        amount: t.amount,
-      }));
+    if (selectedPeriodValue.startsWith("month:")) {
+      const ym = selectedPeriodValue.slice("month:".length);
+      return bySource.filter((t) => t.transactionDate.startsWith(ym));
+    }
+    if (preset === "custom" && customFrom && customTo) {
+      return bySource.filter((t) => {
+        const day = t.transactionDate.slice(0, 10);
+        return day >= customFrom && day <= customTo;
+      });
+    }
+    return bySource;
+  }, [transactions, sourceFilter, selectedPeriodValue, preset, customFrom, customTo]);
 
-    const openObs = obligations
-      .filter(
-        (o) =>
-          (o.status === "open" || o.status === "partial") &&
-          (sourceFilter === "all" || o.workspaceId === sourceFilter),
-      )
-      .slice(0, Math.max(0, 5 - pendingTx.length))
-      .map((o) => ({
-        id: `ob-${o.id}`,
-        href:
-          o.direction === "receivable"
-            ? "/money?tab=receivables"
-            : "/money?tab=payables",
-        direction: o.direction === "receivable" ? ("in" as const) : ("out" as const),
-        title: o.title,
-        subtitle: `${o.workspaceName}${o.personName ? ` · ${o.personName}` : ""}`,
-        statusLabel: o.status,
-        badgeVariant: getObligationStatusBadgeVariant(o.status),
-        amount: o.remainingAmount,
-      }));
-
-    return [...pendingTx, ...openObs];
-  }, [transactions, obligations, sourceFilter]);
+  const scopedRecentTransactions = React.useMemo(() => {
+    return allScopedTransactions.slice(0, visiblePaymentsCount);
+  }, [allScopedTransactions, visiblePaymentsCount]);
 
   const maxSourceVolume = React.useMemo(
     () =>
@@ -287,28 +333,32 @@ export function MoneyReportingPanel({
 
   return (
     <div className="space-y-4">
-      {/* Compact Reporting Controls Bar */}
-      <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex w-full lg:w-auto items-center gap-1 overflow-x-auto rounded-[10px] border border-[var(--border)] bg-[var(--surface)] p-0.5">
-          {PERIOD_OPTIONS.map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              onClick={() => handlePresetChange(opt.id)}
-              className={cn(
-                "shrink-0 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer",
-                preset === opt.id
-                  ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                  : "text-[var(--muted-foreground)] hover:bg-[var(--surface-subtle)] hover:text-[var(--foreground)]",
-              )}
-            >
-              {opt.label}
-            </button>
-          ))}
+      {/* Clean Reporting Controls Bar (Custom BizFlow Popovers) */}
+      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+        <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
+          <div className="sm:w-[190px]">
+            <SelectPopover
+              value={selectedPeriodValue}
+              onValueChange={handlePeriodSelect}
+              options={periodOptions}
+              placeholder="Select Month"
+              ariaLabel="Filter report by month or period"
+            />
+          </div>
+
+          <div className="sm:w-[200px]">
+            <SelectPopover
+              value={sourceFilter}
+              onValueChange={handleSourceChange}
+              options={sourceOptions}
+              placeholder="All Sources"
+              ariaLabel="Filter report by source"
+            />
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {preset === "custom" && (
+          {selectedPeriodValue === "preset:custom" && (
             <form
               onSubmit={handleCustomSubmit}
               className="flex flex-wrap items-center gap-1.5"
@@ -334,27 +384,6 @@ export function MoneyReportingPanel({
             </form>
           )}
 
-          <div className="w-[180px]">
-            <select
-              value={sourceFilter}
-              onChange={(e) => handleSourceChange(e.target.value)}
-              className={SELECT_CONTROL_CLASS}
-              aria-label="Filter report by source"
-            >
-              <option value="all">All Sources</option>
-              {personalWorkspaces.map((w) => (
-                <option key={w.id} value={w.id}>
-                  General
-                </option>
-              ))}
-              {companyWorkspaces.map((w) => (
-                <option key={w.id} value={w.id}>
-                  {w.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
           {loading && (
             <span className="inline-flex items-center gap-1 text-xs text-[var(--muted-foreground)]">
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -370,10 +399,10 @@ export function MoneyReportingPanel({
         </div>
       )}
 
-      {/* 5 Financial Reporting KPI Cards */}
+      {/* 3 Core Cash Flow KPI Cards */}
       <section
         aria-label="Financial KPI summary"
-        className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-5"
+        className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-3"
       >
         <button
           type="button"
@@ -381,12 +410,12 @@ export function MoneyReportingPanel({
           className="text-left cursor-pointer"
         >
           <MetricCard
-            label={`Money Received (${reporting.periodLabel})`}
-            amount={reporting.receivedInPeriod}
+            label={`Money Received (${liveReporting.periodLabel})`}
+            amount={liveReporting.receivedInPeriod}
             sublabel={deltaLabel(
-              reporting.receivedInPeriod,
-              reporting.prevReceivedInPeriod,
-              reporting.periodLabel,
+              liveReporting.receivedInPeriod,
+              liveReporting.prevReceivedInPeriod,
+              liveReporting.periodLabel,
             )}
             tone="positive"
             icon={<ArrowDownLeft className="h-3.5 w-3.5 sm:h-4 sm:w-4" />}
@@ -400,12 +429,12 @@ export function MoneyReportingPanel({
           className="text-left cursor-pointer"
         >
           <MetricCard
-            label={`Money Paid (${reporting.periodLabel})`}
-            amount={reporting.paidInPeriod}
+            label={`Money Paid (${liveReporting.periodLabel})`}
+            amount={liveReporting.paidInPeriod}
             sublabel={deltaLabel(
-              reporting.paidInPeriod,
-              reporting.prevPaidInPeriod,
-              reporting.periodLabel,
+              liveReporting.paidInPeriod,
+              liveReporting.prevPaidInPeriod,
+              liveReporting.periodLabel,
             )}
             tone="negative"
             icon={<ArrowUpRight className="h-3.5 w-3.5 sm:h-4 sm:w-4" />}
@@ -413,165 +442,32 @@ export function MoneyReportingPanel({
           />
         </button>
 
-        <div className="col-span-2 lg:col-span-1">
+        <div className="col-span-2 sm:col-span-1">
           <MetricCard
-            label={`Net Cash Flow (${reporting.periodLabel})`}
-            amount={reporting.netCashFlow}
+            label={`Net Cash Flow (${liveReporting.periodLabel})`}
+            amount={liveReporting.netCashFlow}
             sublabel="Actual received minus paid"
             tone="neutral"
             icon={<Scale className="h-3.5 w-3.5 sm:h-4 sm:w-4" />}
             className="h-full"
           />
         </div>
-
-        <button
-          type="button"
-          onClick={() => onNavigateTab?.("receivables")}
-          className="text-left cursor-pointer"
-        >
-          <MetricCard
-            label="Receivables"
-            amount={reporting.totalReceivables}
-            sublabel={`${reporting.receivablesCount} open ${
-              reporting.receivablesCount === 1 ? "item" : "items"
-            } to collect`}
-            tone="yellow"
-            icon={<Receipt className="h-3.5 w-3.5 sm:h-4 sm:w-4" />}
-            className="h-full"
-          />
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onNavigateTab?.("payables")}
-          className="text-left cursor-pointer"
-        >
-          <MetricCard
-            label="Payables"
-            amount={reporting.totalPayables}
-            sublabel={`${reporting.payablesCount} pending ${
-              reporting.payablesCount === 1 ? "due" : "dues"
-            }`}
-            tone="lavender"
-            icon={<Clock className="h-3.5 w-3.5 sm:h-4 sm:w-4" />}
-            className="h-full"
-          />
-        </button>
       </section>
 
-      {/* Main 2-Column Analytics Section: Cash Flow Trend (~67%) + Pending Panel (~33%) */}
-      <section className="grid grid-cols-1 gap-4 lg:grid-cols-12 items-stretch">
-        <div className="lg:col-span-8">
-          <CashFlowChart
-            data={reporting.monthlyCashFlow}
-            workspaceName={activeSourceLabel}
-            periodLabel={reporting.periodLabel}
-            trendRange={trendRange}
-            onTrendRangeChange={setTrendRange}
-          />
-        </div>
-
-        <Card className="lg:col-span-4 flex flex-col border-[var(--border)] bg-[var(--surface)] shadow-2xs">
-          <CardHeader className="flex flex-row items-center justify-between border-b border-[var(--border)] pb-3">
-            <div className="flex items-center gap-2">
-              <CardTitle className="text-sm font-semibold">
-                Pending &amp; Open
-              </CardTitle>
-              <Badge variant="yellow" className="h-5 px-1.5 text-[10px]">
-                {reporting.pendingCount +
-                  reporting.receivablesCount +
-                  reporting.payablesCount}
-              </Badge>
-            </div>
-            <button
-              type="button"
-              onClick={() => onNavigateTab?.("transactions")}
-              className="text-xs font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer"
-            >
-              View all
-            </button>
-          </CardHeader>
-
-          <CardContent className="flex flex-1 flex-col justify-between pt-3 space-y-3">
-            <div className="divide-y divide-[var(--border)]">
-              {pendingItems.length === 0 ? (
-                <div className="py-8 text-center text-xs text-[var(--muted-foreground)]">
-                  No pending payments or open obligations in {activeSourceLabel}.
-                </div>
-              ) : (
-                pendingItems.map((item) => (
-                  <Link
-                    key={item.id}
-                    href={item.href}
-                    className="flex items-start justify-between gap-2.5 py-2.5 first:pt-1 last:pb-1 rounded-lg px-1.5 -mx-1.5 transition-colors hover:bg-[var(--surface-subtle)]"
-                  >
-                    <div className="flex min-w-0 items-start gap-2.5">
-                      <span
-                        className={cn(
-                          "mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg",
-                          item.direction === "in"
-                            ? "bg-[var(--money-in-bg)] text-[var(--money-in-text)]"
-                            : "bg-[var(--money-out-bg)] text-[var(--money-out-text)]",
-                        )}
-                      >
-                        {item.direction === "in" ? (
-                          <ArrowDownLeft className="h-3.5 w-3.5" />
-                        ) : (
-                          <ArrowUpRight className="h-3.5 w-3.5" />
-                        )}
-                      </span>
-                      <div className="min-w-0">
-                        <div className="truncate text-xs font-semibold text-[var(--foreground)]">
-                          {item.title}
-                        </div>
-                        <div className="truncate text-[11px] text-[var(--muted-foreground)]">
-                          {item.subtitle}
-                        </div>
-                      </div>
-                    </div>
-                    <div className="shrink-0 text-right">
-                      <div className="text-xs font-semibold tabular-nums text-[var(--foreground)]">
-                        {formatCurrency(item.amount)}
-                      </div>
-                      <Badge
-                        variant={item.badgeVariant}
-                        className="mt-0.5 h-4 px-1.5 text-[9px]"
-                      >
-                        {item.statusLabel}
-                      </Badge>
-                    </div>
-                  </Link>
-                ))
-              )}
-            </div>
-
-            <div className="rounded-xl border border-[var(--pending-border)] bg-[var(--pending-bg)]/70 px-3 py-2 text-[11px] text-[var(--pending-text)] tabular-nums">
-              <div className="flex items-center justify-between">
-                <span>Pending In ({reporting.periodLabel})</span>
-                <strong className="font-semibold text-[var(--money-in-text)]">
-                  {formatCurrency(reporting.pendingInPeriod)}
-                </strong>
-              </div>
-              <div className="mt-0.5 flex items-center justify-between">
-                <span>Pending Out ({reporting.periodLabel})</span>
-                <strong className="font-semibold text-[var(--money-out-text)]">
-                  {formatCurrency(reporting.pendingOutPeriod)}
-                </strong>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-      </section>
-
-      {/* Recent Transactions Table (Inside Money -> Overview only) */}
+      {/* Recent Payments — Independent Scrollable List */}
       <Card className="border-[var(--border)] bg-[var(--surface)] shadow-2xs overflow-hidden">
         <CardHeader className="flex flex-row items-center justify-between border-b border-[var(--border)] pb-3">
           <div>
-            <CardTitle className="text-sm font-semibold">
-              Recent Transactions
-            </CardTitle>
+            <div className="flex items-center gap-2">
+              <CardTitle className="text-sm font-semibold">
+                Recent Payments
+              </CardTitle>
+              <Badge variant="neutral" className="h-5 px-1.5 text-[10px] tabular-nums">
+                {allScopedTransactions.length}
+              </Badge>
+            </div>
             <CardDescription className="text-xs">
-              Latest activity · {activeSourceLabel}
+              Latest transactions · {activeSourceLabel}
             </CardDescription>
           </div>
           <Button
@@ -590,22 +486,24 @@ export function MoneyReportingPanel({
             No transactions recorded for {activeSourceLabel} yet.
           </CardContent>
         ) : (
-          <>
+          <div className="max-h-[58dvh] overflow-y-auto overscroll-y-auto">
             {/* Desktop Table */}
             <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-left text-xs">
-                <thead className="border-b border-[var(--border)] bg-[var(--surface-subtle)] text-[11px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">
+                <thead className="sticky top-0 z-10 border-b border-[var(--border)] bg-[var(--surface-subtle)] text-[11px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">
                   <tr>
                     <th className="px-4 py-2.5">Type</th>
                     <th className="px-4 py-2.5">Counterparty / Description</th>
-                    <th className="px-4 py-2.5">Source</th>
+                    <th className="px-4 py-2.5">Method</th>
                     <th className="px-4 py-2.5">Status</th>
                     <th className="px-4 py-2.5 text-right">Amount</th>
                     <th className="px-4 py-2.5 text-right">Date</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border)]">
-                  {scopedRecentTransactions.map((tx) => (
+                  {scopedRecentTransactions.map((tx) => {
+                    const display = resolveTransactionDisplay(tx);
+                    return (
                     <tr
                       key={tx.id}
                       className="transition-colors hover:bg-[var(--surface-subtle)]/70"
@@ -613,18 +511,18 @@ export function MoneyReportingPanel({
                       <td className="px-4 py-2.5 whitespace-nowrap">
                         <span
                           className={cn(
-                            "inline-flex items-center gap-1 text-xs font-medium",
+                            "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium",
                             tx.direction === "in"
-                              ? "text-[var(--money-in-text)]"
-                              : "text-[var(--money-out-text)]",
+                              ? "bg-[var(--money-in-bg)] text-[var(--money-in-text)]"
+                              : "bg-[var(--money-out-bg)] text-[var(--money-out-text)]",
                           )}
                         >
                           {tx.direction === "in" ? (
-                            <ArrowDownLeft className="h-3.5 w-3.5" />
+                            <ArrowDownLeft className="h-3 w-3" />
                           ) : (
-                            <ArrowUpRight className="h-3.5 w-3.5" />
+                            <ArrowUpRight className="h-3 w-3" />
                           )}
-                          {tx.direction === "in" ? "Money In" : "Money Out"}
+                          {display.directionLabel}
                         </span>
                       </td>
                       <td className="px-4 py-2.5">
@@ -632,14 +530,14 @@ export function MoneyReportingPanel({
                           href={`/money/${tx.id}`}
                           className="font-semibold text-[var(--foreground)] hover:underline"
                         >
-                          {tx.personName ?? tx.purpose}
+                          {display.title}
                         </Link>
                         <div className="text-[11px] text-[var(--muted-foreground)]">
-                          {tx.purpose} · {tx.category}
+                          {display.categoryLabel} · {tx.workspaceName}
                         </div>
                       </td>
-                      <td className="px-4 py-2.5 text-[var(--muted-foreground)]">
-                        {tx.workspaceName}
+                      <td className="px-4 py-2.5 text-[var(--muted-foreground)] uppercase">
+                        {tx.paymentMethod.replace(/_/g, " ")}
                       </td>
                       <td className="px-4 py-2.5">
                         <Badge
@@ -665,51 +563,92 @@ export function MoneyReportingPanel({
                         {formatShortDate(tx.transactionDate)}
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
 
-            {/* Mobile Card List */}
+            {/* Mobile Compact Scrollable List */}
             <div className="divide-y divide-[var(--border)] md:hidden">
-              {scopedRecentTransactions.map((tx) => (
+              {scopedRecentTransactions.map((tx) => {
+                const display = resolveTransactionDisplay(tx);
+                return (
                 <Link
                   key={tx.id}
                   href={`/money/${tx.id}`}
-                  className="flex items-start justify-between gap-3 px-4 py-3 transition-colors hover:bg-[var(--surface-subtle)]"
+                  className="flex items-center justify-between gap-3 px-4 py-2.5 transition-colors hover:bg-[var(--surface-subtle)] active:bg-[var(--surface-subtle)]"
                 >
-                  <div className="min-w-0">
-                    <div className="truncate text-xs font-semibold text-[var(--foreground)]">
-                      {tx.personName ?? tx.purpose}
-                    </div>
-                    <div className="truncate text-[11px] text-[var(--muted-foreground)]">
-                      {tx.purpose} · {tx.workspaceName}
-                    </div>
-                    <div className="mt-1 flex items-center gap-2 text-[10px] text-[var(--muted-foreground)]">
-                      <span>{formatShortDate(tx.transactionDate)}</span>
-                      <Badge
-                        variant={getTransactionStatusBadgeVariant(tx.status)}
-                        className="h-4 px-1.5 text-[9px]"
-                      >
-                        {tx.status.replace("_", " ")}
-                      </Badge>
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <span
+                      className={cn(
+                        "flex h-8 w-8 shrink-0 items-center justify-center rounded-xl",
+                        tx.direction === "in"
+                          ? "bg-[var(--money-in-bg)] text-[var(--money-in-text)]"
+                          : "bg-[var(--money-out-bg)] text-[var(--money-out-text)]",
+                      )}
+                    >
+                      {tx.direction === "in" ? (
+                        <ArrowDownLeft className="h-4 w-4" />
+                      ) : (
+                        <ArrowUpRight className="h-4 w-4" />
+                      )}
+                    </span>
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-semibold text-[var(--foreground)]">
+                        {display.title}
+                      </div>
+                      <div className="truncate text-[11px] text-[var(--muted-foreground)]">
+                        {display.categoryLabel} · {formatShortDate(tx.transactionDate)} ·{" "}
+                        {tx.paymentMethod.replace(/_/g, " ").toUpperCase()}
+                      </div>
                     </div>
                   </div>
-                  <span
-                    className={cn(
-                      "shrink-0 text-xs font-semibold tabular-nums",
-                      tx.direction === "in"
-                        ? "text-[var(--money-in-text)]"
-                        : "text-[var(--money-out-text)]",
+                  <div className="shrink-0 text-right">
+                    <div
+                      className={cn(
+                        "text-xs font-semibold tabular-nums",
+                        tx.status === "cancelled"
+                          ? "text-[var(--cancelled-text)] line-through"
+                          : tx.direction === "in"
+                            ? "text-[var(--money-in-text)]"
+                            : "text-[var(--money-out-text)]",
+                      )}
+                    >
+                      {tx.direction === "in" ? "+" : "-"}
+                      {formatCurrency(tx.amount)}
+                    </div>
+                    <Badge
+                      variant={getTransactionStatusBadgeVariant(tx.status)}
+                      className="mt-0.5 h-4 px-1.5 text-[9px]"
+                    >
+                      {tx.status.replace("_", " ")}
+                    </Badge>
+                    {(receiptRevision >= 0 && hasGeneratedReceipt(tx.id)) && (
+                      <div className="mt-0.5 text-[9px] font-medium text-[var(--primary)]">
+                        Receipt ready
+                      </div>
                     )}
-                  >
-                    {tx.direction === "in" ? "+" : "-"}
-                    {formatCurrency(tx.amount)}
-                  </span>
+                  </div>
                 </Link>
-              ))}
+                );
+              })}
             </div>
-          </>
+
+            {allScopedTransactions.length > visiblePaymentsCount && (
+              <div className="border-t border-[var(--border)] bg-[var(--surface-subtle)]/50 px-4 py-2.5 text-center">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setVisiblePaymentsCount((c) => c + 20)}
+                  className="text-xs font-medium"
+                >
+                  Load more ({allScopedTransactions.length - visiblePaymentsCount} remaining)
+                </Button>
+              </div>
+            )}
+          </div>
         )}
       </Card>
 

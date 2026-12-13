@@ -1,18 +1,28 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { describe, it } from "node:test";
 import { deflateSync } from "node:zlib";
 import { PDFDocument } from "pdf-lib";
 import {
   amountToIndianWords,
+  buildTransactionReceiptFileName,
   formatInrForPdf,
   formatVoucherNumber,
   resolveVoucherIdentity,
   sanitizePdfText,
 } from "./voucher.ts";
 import {
+  formatTransactionStatusForPdf,
   generatePaymentReceiptPdfBytes,
   generatePaymentVoucherPdfBytes,
 } from "./voucher-pdf.ts";
+import {
+  deleteCustomPurposeForWorkspace,
+  listCustomPurposesForWorkspace,
+  renameCustomPurposeForWorkspace,
+  saveCustomPurposeForWorkspace,
+} from "./custom-purposes.ts";
 import {
   isProofImageMimeOrFileName,
   VOUCHER_PROOF_MAX_BYTES,
@@ -323,10 +333,10 @@ describe("A4 Payment Voucher PDF generation", () => {
       ],
     });
 
-    assert.equal(result.pageCount, 3);
+    assert.equal(result.pageCount, 4);
     const parsed = await PDFDocument.load(result.bytes);
-    assert.equal(parsed.getPageCount(), 3);
-    for (let i = 0; i < 3; i += 1) {
+    assert.equal(parsed.getPageCount(), 4);
+    for (let i = 0; i < 4; i += 1) {
       const { width, height } = parsed.getPage(i)!.getSize();
       assert.ok(Math.abs(width - 595.28) < 0.5);
       assert.ok(Math.abs(height - 841.89) < 0.5);
@@ -459,5 +469,130 @@ describe("A4 Payment Voucher PDF generation", () => {
     assert.equal(parsed.legalOrDisplayName, "Tora Developers");
     assert.equal(parsed.website, "https://toradevelopers.in");
     assert.equal(parsed.signatoryName, "Unmesh Gogoi");
+  });
+
+  it("simplifies Money dashboard and provides scrollable Recent Payments + receipt detail + native share", () => {
+    const root = process.cwd();
+    const reportingSrc = fs.readFileSync(
+      path.join(root, "src/components/money/money-reporting-panel.tsx"),
+      "utf8",
+    );
+    assert.equal(reportingSrc.includes("CashFlowChart"), false);
+    assert.equal(reportingSrc.includes('label="Receivables"'), false);
+    assert.equal(reportingSrc.includes('label="Payables"'), false);
+    assert.equal(reportingSrc.includes("Pending &amp; Open"), false);
+    assert.equal(reportingSrc.includes("Recent Payments"), true);
+    assert.equal(reportingSrc.includes("overflow-y-auto"), true);
+    assert.equal(reportingSrc.includes("href={`/money/${tx.id}`}"), true);
+
+    const overviewSrc = fs.readFileSync(
+      path.join(root, "src/components/dashboard/overview-dashboard.tsx"),
+      "utf8",
+    );
+    assert.equal(overviewSrc.includes("CashFlowChart"), false);
+    assert.equal(overviewSrc.includes('label="Receivables"'), false);
+    assert.equal(overviewSrc.includes('label="Payables"'), false);
+    assert.equal(overviewSrc.includes("Receivables & Payables"), false);
+    assert.equal(overviewSrc.includes("Recent Payments"), true);
+    assert.equal(overviewSrc.includes("overflow-y-auto"), true);
+    assert.equal(overviewSrc.includes("href={`/money/${tx.id}`}"), true);
+
+    const detailSrc = fs.readFileSync(
+      path.join(root, "src/components/money/transaction-detail-view.tsx"),
+      "utf8",
+    );
+    assert.equal(detailSrc.includes("Back to Money"), true);
+    assert.equal(detailSrc.includes("aria-expanded={showPaymentDetails}"), true);
+    assert.equal(detailSrc.includes("Payment Details"), true);
+    assert.equal(detailSrc.includes("handleShareDocument"), true);
+    assert.equal(
+      detailSrc.includes("/api/documents/${encodeURIComponent(d.id)}/content"),
+      true,
+    );
+
+    const shareUtilsSrc = fs.readFileSync(
+      path.join(root, "src/lib/documents/share-utils.ts"),
+      "utf8",
+    );
+    assert.equal(shareUtilsSrc.includes("shareViaCapacitorAndroid"), true);
+    assert.equal(shareUtilsSrc.includes("shareCacheFile"), true);
+
+    const pluginSrc = fs.readFileSync(
+      path.join(
+        root,
+        "android/app/src/main/java/com/quickaxis/bizflow/NativePermissionsPlugin.java",
+      ),
+      "utf8",
+    );
+    assert.equal(pluginSrc.includes("public void shareCacheFile"), true);
+    assert.equal(pluginSrc.includes("FileProvider.getUriForFile"), true);
+    assert.equal(pluginSrc.includes("Intent.ACTION_SEND"), true);
+
+    const fileName = buildTransactionReceiptFileName({
+      id: "tx-abc12345",
+      amount: 115,
+      referenceNumber: "321275003379",
+    });
+    assert.equal(fileName, "BizFlow-Receipt-115-321275003379.pdf");
+  });
+
+  it("formats Money Out as PAID and Money In as RECEIVED in receipts and wires NewPaymentForm", () => {
+    assert.equal(formatTransactionStatusForPdf("recorded", "out"), "PAID");
+    assert.equal(formatTransactionStatusForPdf("proof_attached", "out"), "PAID");
+    assert.equal(formatTransactionStatusForPdf("recorded", "in"), "RECEIVED");
+    assert.equal(
+      formatTransactionStatusForPdf("proof_attached", "in"),
+      "RECEIVED",
+    );
+    assert.equal(formatTransactionStatusForPdf("pending", "out"), "Pending");
+    assert.equal(formatTransactionStatusForPdf("cancelled", "in"), "Cancelled");
+
+    // Custom purposes work with in-memory fallback when localStorage is unavailable
+    const storageMap = new Map<string, string>();
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = {
+      localStorage: {
+        getItem: (k: string) => storageMap.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          storageMap.set(k, v);
+        },
+        removeItem: (k: string) => {
+          storageMap.delete(k);
+        },
+      },
+    };
+    try {
+      const wsA = "ws-purpose-a";
+      const wsB = "ws-purpose-b";
+      const saved = saveCustomPurposeForWorkspace(wsA, "Site Diesel");
+      assert.equal(saved.some((p) => p.label === "Site Diesel"), true);
+      assert.equal(listCustomPurposesForWorkspace(wsB).length, 0);
+
+      const createdId = saved[0]!.id;
+      const renamed = renameCustomPurposeForWorkspace(
+        wsA,
+        createdId,
+        "Generator Diesel",
+      );
+      assert.equal(renamed[0]?.label, "Generator Diesel");
+
+      const afterDelete = deleteCustomPurposeForWorkspace(wsA, createdId);
+      assert.equal(afterDelete.length, 0);
+    } finally {
+      (globalThis as { window?: unknown }).window = prevWindow;
+    }
+
+    const root = path.resolve(process.cwd());
+    const modalSrc = fs.readFileSync(
+      path.join(root, "src/components/money/record-transaction-modal.tsx"),
+      "utf8",
+    );
+    assert.equal(modalSrc.includes("NewPaymentForm"), true);
+
+    const quickCaptureSrc = fs.readFileSync(
+      path.join(root, "src/components/quick-capture/quick-capture-dialog.tsx"),
+      "utf8",
+    );
+    assert.equal(quickCaptureSrc.includes("NewPaymentForm"), true);
   });
 });

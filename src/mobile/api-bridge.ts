@@ -52,7 +52,19 @@ async function getBearerToken(): Promise<string | null> {
     const {
       data: { session },
     } = await supabase.auth.getSession();
-    return session?.access_token ?? null;
+    if (!session?.access_token) return null;
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (
+      typeof session.expires_at === "number" &&
+      session.expires_at - nowSec <= 60
+    ) {
+      const { data: refreshed } = await supabase.auth.refreshSession();
+      if (refreshed.session?.access_token) {
+        return refreshed.session.access_token;
+      }
+    }
+    return session.access_token;
   } catch {
     return null;
   }

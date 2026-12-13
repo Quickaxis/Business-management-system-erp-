@@ -55,6 +55,7 @@ export function formatScanJobSummary(job: PaymentScanJobRecord): string {
     const formatted = new Intl.NumberFormat("en-IN", {
       style: "currency",
       currency: "INR",
+      minimumFractionDigits: 0,
       maximumFractionDigits: amountInr % 1 === 0 ? 0 : 2,
     }).format(amountInr);
     const party =

@@ -1,7 +1,6 @@
 "use client";
 
 import * as React from "react";
-import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -18,7 +17,6 @@ import {
   Lock,
   Phone,
   Plus,
-  Receipt,
   Scale,
   ShieldCheck,
   User,
@@ -34,6 +32,7 @@ import { MetricCard } from "@/components/dashboard/metric-card";
 import { SchemaPendingNotice } from "@/components/feedback/schema-pending-notice";
 import { InlineRoutePendingState } from "@/components/feedback/status-states";
 import { Badge } from "@/components/ui/badge";
+import { resolveTransactionDisplay } from "@/lib/finance/transaction-display";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Card,
@@ -51,166 +50,58 @@ import {
   formatPaymentDateOnly,
   formatPaymentDateTime,
 } from "@/lib/date/payment-datetime";
-import {
-  invalidateModulesForDomain,
-  readModuleCache,
-  writeModuleCache,
-} from "@/lib/cache/module-data-cache";
+import { invalidateModulesForDomain } from "@/lib/cache/module-data-cache";
 import type { DashboardSummaryData } from "@/lib/data/business-queries";
+import {
+  hasGeneratedReceipt,
+  readLatestRecordedTransaction,
+  subscribeReceiptGenerated,
+  subscribeTransactionRecorded,
+} from "@/lib/finance/receipt-status";
 import { formatCurrency, formatHeaderDate, getGreeting } from "@/lib/format";
 import {
   formatReminderIstSchedule,
   NOTIFICATION_CATEGORY_LABELS,
 } from "@/lib/notifications/notification-utils";
-import { MODULE_ICON_TONES } from "@/lib/theme/palette";
+import {
+  getTransactionStatusBadgeVariant,
+  MODULE_ICON_TONES,
+} from "@/lib/theme/palette";
 import { cn } from "@/lib/utils";
-import type { MonthlyCashFlowPoint, TransactionRecord } from "@/types/workspace";
-
-const CashFlowChart = dynamic(
-  () =>
-    import("@/components/dashboard/cash-flow-chart").then(
-      (mod) => mod.CashFlowChart,
-    ),
-  {
-    loading: () => (
-      <Card className="p-5">
-        <div className="h-[190px] animate-pulse rounded-xl bg-[var(--surface-subtle)]" />
-      </Card>
-    ),
-  },
-);
-
-function OverviewCashFlowTrend() {
-  const { user, activeWorkspace, scopedWorkspaceIds } = useWorkspace();
-  const scopeKey = scopedWorkspaceIds.join(",");
-
-  const [fetched, setFetched] = React.useState<{
-    scopeKey: string;
-    points: MonthlyCashFlowPoint[];
-  } | null>(null);
-
-  const cachedOverviewSeries = useCachedModuleSnapshot<{
-    monthlyCashFlow: MonthlyCashFlowPoint[];
-  }>("dashboard", "cashflow-6m");
-
-  const cachedMoney = useCachedModuleSnapshot<{
-    reporting?: { monthlyCashFlow?: MonthlyCashFlowPoint[] };
-  }>("money");
-
-  const resolvedPoints = React.useMemo(() => {
-    if (fetched && fetched.scopeKey === scopeKey) {
-      return fetched.points;
-    }
-    if (cachedOverviewSeries?.data?.monthlyCashFlow) {
-      return cachedOverviewSeries.data.monthlyCashFlow;
-    }
-    if (cachedMoney?.data?.reporting?.monthlyCashFlow) {
-      return cachedMoney.data.reporting.monthlyCashFlow.slice(-6);
-    }
-    return null;
-  }, [fetched, scopeKey, cachedOverviewSeries, cachedMoney]);
-
-  React.useEffect(() => {
-    if (!scopeKey) return;
-    const ids = scopeKey.split(",");
-
-    const existingDash = readModuleCache<{
-      monthlyCashFlow: MonthlyCashFlowPoint[];
-    }>(user.id, activeWorkspace.id, ids, "dashboard", "cashflow-6m");
-    if (existingDash?.data?.monthlyCashFlow) return;
-
-    const existingMoney = readModuleCache<{
-      reporting?: { monthlyCashFlow?: MonthlyCashFlowPoint[] };
-    }>(user.id, activeWorkspace.id, ids, "money");
-    if (existingMoney?.data?.reporting?.monthlyCashFlow) return;
-
-    let cancelled = false;
-    fetch("/api/money/reporting?seriesOnly=1&months=6", { cache: "no-store" })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((json: { monthlyCashFlow?: MonthlyCashFlowPoint[] } | null) => {
-        if (cancelled || !json?.monthlyCashFlow) return;
-        writeModuleCache(
-          user.id,
-          activeWorkspace.id,
-          ids,
-          "dashboard",
-          { monthlyCashFlow: json.monthlyCashFlow },
-          false,
-          "cashflow-6m",
-        );
-        setFetched({ scopeKey, points: json.monthlyCashFlow });
-      })
-      .catch(() => {
-        // Non-blocking: Overview stays responsive even if chart fetch fails
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [user.id, activeWorkspace.id, scopeKey]);
-
-  const headerAction = (
-    <Link
-      href="/money"
-      className={cn(
-        buttonVariants({ variant: "ghost", size: "sm" }),
-        "h-7 px-2 text-xs font-medium text-[var(--foreground)]",
-      )}
-    >
-      View Financial Reports
-      <ArrowRight className="ml-1 h-3 w-3" />
-    </Link>
-  );
-
-  if (resolvedPoints === null) {
-    return (
-      <Card className="border-[var(--border)] bg-[var(--surface)] shadow-2xs p-5">
-        <div className="mb-3 flex items-center justify-between">
-          <div>
-            <div className="text-sm font-semibold text-[var(--foreground)]">
-              Cash Flow Trend
-            </div>
-            <div className="text-xs text-[var(--muted-foreground)]">
-              Loading 6-month trend...
-            </div>
-          </div>
-          {headerAction}
-        </div>
-        <div className="h-[156px] animate-pulse rounded-xl bg-[var(--surface-subtle)]" />
-      </Card>
-    );
-  }
-
-  return (
-    <CashFlowChart
-      compact
-      hideTrendToggle
-      data={resolvedPoints}
-      workspaceName="All Activity"
-      headerAction={headerAction}
-    />
-  );
-}
+import type { TransactionRecord } from "@/types/workspace";
 
 function OverviewRecentPaymentsCard({
   transactions,
 }: {
   transactions: TransactionRecord[];
 }) {
-  const [direction, setDirection] = React.useState<"in" | "out">("in");
+  const [direction, setDirection] = React.useState<"all" | "in" | "out">("all");
+  const [receiptTick, setReceiptTick] = React.useState(0);
+
+  React.useEffect(() => {
+    return subscribeReceiptGenerated(() => setReceiptTick((t) => t + 1));
+  }, []);
 
   const items = React.useMemo(
-    () => transactions.filter((tx) => tx.direction === direction).slice(0, 4),
+    () =>
+      direction === "all"
+        ? transactions
+        : transactions.filter((tx) => tx.direction === direction),
     [transactions, direction],
   );
 
   return (
-    <Card className="flex h-full flex-col border-[var(--border)] bg-[var(--surface)] shadow-2xs">
+    <Card className="flex h-full flex-col border-[var(--border)] bg-[var(--surface)] shadow-2xs overflow-hidden">
       <CardHeader className="flex flex-row items-center justify-between gap-2 border-b border-[var(--border)] pb-3">
         <div>
-          <CardTitle className="text-base font-semibold tracking-tight">
-            Recent Payments
-          </CardTitle>
+          <div className="flex items-center gap-2">
+            <CardTitle className="text-base font-semibold tracking-tight">
+              Recent Payments
+            </CardTitle>
+            <Badge variant="neutral" className="h-5 px-1.5 text-[10px] tabular-nums">
+              {items.length}
+            </Badge>
+          </div>
           <CardDescription className="text-xs">
             Latest inflows &amp; outflows
           </CardDescription>
@@ -230,22 +121,36 @@ function OverviewRecentPaymentsCard({
         <div
           role="tablist"
           aria-label="Recent payments filter"
-          className="grid grid-cols-2 rounded-[10px] border border-[var(--border)] bg-[var(--surface-subtle)] p-0.5 text-xs"
+          className="grid grid-cols-3 rounded-[10px] border border-[var(--border)] bg-[var(--surface-subtle)] p-0.5 text-xs"
         >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={direction === "all"}
+            onClick={() => setDirection("all")}
+            className={cn(
+              "inline-flex items-center justify-center gap-1 rounded-lg py-1.5 font-medium transition-colors cursor-pointer",
+              direction === "all"
+                ? "bg-[var(--surface)] text-[var(--foreground)] shadow-2xs"
+                : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
+            )}
+          >
+            All
+          </button>
           <button
             type="button"
             role="tab"
             aria-selected={direction === "in"}
             onClick={() => setDirection("in")}
             className={cn(
-              "inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 font-medium transition-colors cursor-pointer",
+              "inline-flex items-center justify-center gap-1 rounded-lg py-1.5 font-medium transition-colors cursor-pointer",
               direction === "in"
                 ? "bg-[var(--surface)] text-[var(--money-in-text)] shadow-2xs"
                 : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
             )}
           >
             <ArrowDownLeft className="h-3.5 w-3.5" />
-            Money Received
+            Received
           </button>
           <button
             type="button"
@@ -253,21 +158,21 @@ function OverviewRecentPaymentsCard({
             aria-selected={direction === "out"}
             onClick={() => setDirection("out")}
             className={cn(
-              "inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 font-medium transition-colors cursor-pointer",
+              "inline-flex items-center justify-center gap-1 rounded-lg py-1.5 font-medium transition-colors cursor-pointer",
               direction === "out"
                 ? "bg-[var(--surface)] text-[var(--money-out-text)] shadow-2xs"
                 : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
             )}
           >
             <ArrowUpRight className="h-3.5 w-3.5" />
-            Money Paid
+            Paid
           </button>
         </div>
 
-        <div className="flex-1 divide-y divide-[var(--border)]">
+        <div className="max-h-[42dvh] overflow-y-auto overscroll-y-auto divide-y divide-[var(--border)] pr-1">
           {items.length === 0 ? (
             <div className="py-10 text-center text-xs text-[var(--muted-foreground)]">
-              No recent {direction === "in" ? "incoming" : "outgoing"} payments
+              No recent {direction === "all" ? "" : direction === "in" ? "incoming " : "outgoing "}payments
               recorded yet.
             </div>
           ) : (
@@ -275,28 +180,60 @@ function OverviewRecentPaymentsCard({
               <Link
                 key={tx.id}
                 href={`/money/${tx.id}`}
-                className="flex items-start justify-between gap-2.5 rounded-lg px-1.5 -mx-1.5 py-2.5 transition-colors hover:bg-[var(--surface-subtle)]"
+                className="flex items-center justify-between gap-2.5 rounded-lg px-1.5 -mx-1.5 py-2.5 transition-colors hover:bg-[var(--surface-subtle)] active:bg-[var(--surface-subtle)]"
               >
-                <div className="min-w-0">
-                  <div className="truncate text-xs font-semibold text-[var(--foreground)]">
-                    {tx.personName ?? tx.purpose}
-                  </div>
-                  <div className="truncate text-[11px] text-[var(--muted-foreground)]">
-                    {tx.personName ? `${tx.purpose} · ` : ""}
-                    {tx.workspaceName} · {formatPaymentDateTime(tx.transactionDate, tx.notes)}
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <span
+                    className={cn(
+                      "flex h-8 w-8 shrink-0 items-center justify-center rounded-xl",
+                      tx.direction === "in"
+                        ? "bg-[var(--money-in-bg)] text-[var(--money-in-text)]"
+                        : "bg-[var(--money-out-bg)] text-[var(--money-out-text)]",
+                    )}
+                  >
+                    {tx.direction === "in" ? (
+                      <ArrowDownLeft className="h-4 w-4" />
+                    ) : (
+                      <ArrowUpRight className="h-4 w-4" />
+                    )}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-semibold text-[var(--foreground)]">
+                      {resolveTransactionDisplay(tx).title}
+                    </div>
+                    <div className="truncate text-[11px] text-[var(--muted-foreground)]">
+                      {resolveTransactionDisplay(tx).categoryLabel} ·{" "}
+                      {formatPaymentDateTime(tx.transactionDate, tx.notes)} ·{" "}
+                      {tx.paymentMethod.replace(/_/g, " ").toUpperCase()}
+                    </div>
                   </div>
                 </div>
-                <span
-                  className={cn(
-                    "shrink-0 text-xs font-semibold tabular-nums",
-                    direction === "in"
-                      ? "text-[var(--money-in-text)]"
-                      : "text-[var(--money-out-text)]",
+                <div className="shrink-0 text-right">
+                  <div
+                    className={cn(
+                      "text-xs font-semibold tabular-nums",
+                      tx.status === "cancelled"
+                        ? "text-[var(--cancelled-text)] line-through"
+                        : tx.direction === "in"
+                          ? "text-[var(--money-in-text)]"
+                          : "text-[var(--money-out-text)]",
+                    )}
+                  >
+                    {tx.direction === "in" ? "+" : "-"}
+                    {formatCurrency(tx.amount)}
+                  </div>
+                  <Badge
+                    variant={getTransactionStatusBadgeVariant(tx.status)}
+                    className="mt-0.5 h-4 px-1.5 text-[9px]"
+                  >
+                    {tx.status.replace("_", " ")}
+                  </Badge>
+                  {receiptTick >= 0 && hasGeneratedReceipt(tx.id) && (
+                    <div className="mt-0.5 text-[9px] font-medium text-[var(--primary)]">
+                      Receipt ready
+                    </div>
                   )}
-                >
-                  {direction === "in" ? "+" : "-"}
-                  {formatCurrency(tx.amount)}
-                </span>
+                </div>
               </Link>
             ))
           )}
@@ -339,6 +276,48 @@ export function OverviewDashboard({
   const [busyReminderId, setBusyReminderId] = React.useState<string | null>(
     null,
   );
+  const [liveNewTxs, setLiveNewTxs] = React.useState<TransactionRecord[]>([]);
+
+  React.useEffect(() => {
+    return subscribeTransactionRecorded((tx) => {
+      setLiveNewTxs((prev) =>
+        prev.some((t) => t.id === tx.id) ? prev : [tx, ...prev],
+      );
+    });
+  }, []);
+
+  const mergedRecentTransactions = React.useMemo(() => {
+    const existingIds = new Set(summary.recentTransactions.map((t) => t.id));
+    const sessionLatest = isClient ? readLatestRecordedTransaction() : null;
+    const candidates = sessionLatest
+      ? [sessionLatest, ...liveNewTxs.filter((t) => t.id !== sessionLatest.id)]
+      : liveNewTxs;
+    const fresh = candidates.filter((t) => !existingIds.has(t.id));
+    return [...fresh, ...summary.recentTransactions];
+  }, [summary.recentTransactions, liveNewTxs, isClient]);
+
+  const liveTotals = React.useMemo(() => {
+    const existingIds = new Set(summary.recentTransactions.map((t) => t.id));
+    const sessionLatest = isClient ? readLatestRecordedTransaction() : null;
+    const candidates = sessionLatest
+      ? [sessionLatest, ...liveNewTxs.filter((t) => t.id !== sessionLatest.id)]
+      : liveNewTxs;
+    let extraIn = 0;
+    let extraOut = 0;
+    for (const tx of candidates) {
+      if (existingIds.has(tx.id)) continue;
+      if (tx.status === "pending" || tx.status === "cancelled") continue;
+      if (tx.direction === "in") extraIn += tx.amount;
+      else extraOut += tx.amount;
+    }
+    const receivedInPeriod = summary.receivedInPeriod + extraIn;
+    const paidInPeriod = summary.paidInPeriod + extraOut;
+    return {
+      receivedInPeriod,
+      paidInPeriod,
+      netCashFlow: receivedInPeriod - paidInPeriod,
+    };
+  }, [summary, liveNewTxs, isClient]);
 
   const companyCount = workspaces.filter(
     (w) => w.kind === "company" && w.status !== "suspended",
@@ -446,15 +425,15 @@ export function OverviewDashboard({
         />
       )}
 
-      {/* Primary Financial Summary Strip (5 Monthly KPI Cards) */}
+      {/* Primary Financial Summary Strip (3 Core Cash Flow KPI Cards) */}
       <section
         aria-label="Financial summary"
-        className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-5"
+        className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-3"
       >
         <Link href="/money?tab=money_in" className="block group">
           <MetricCard
             label={`Money Received (${summary.periodLabel})`}
-            amount={summary.receivedInPeriod}
+            amount={liveTotals.receivedInPeriod}
             sublabel={
               summary.prevReceivedInPeriod === 0
                 ? `${summary.periodLabel} · ${
@@ -486,7 +465,7 @@ export function OverviewDashboard({
         <Link href="/money?tab=money_out" className="block group">
           <MetricCard
             label={`Money Paid (${summary.periodLabel})`}
-            amount={summary.paidInPeriod}
+            amount={liveTotals.paidInPeriod}
             sublabel={
               summary.prevPaidInPeriod === 0
                 ? `${summary.periodLabel} · ${
@@ -515,38 +494,14 @@ export function OverviewDashboard({
         </Link>
         <Link
           href="/money"
-          className="col-span-2 lg:col-span-1 block group"
+          className="col-span-2 sm:col-span-1 block group"
         >
           <MetricCard
             label={`Net Cash Flow (${summary.periodLabel})`}
-            amount={summary.netCashFlow}
+            amount={liveTotals.netCashFlow}
             sublabel="Actual received minus paid"
             tone="neutral"
             icon={<Scale className="h-3.5 w-3.5 sm:h-4 sm:w-4" />}
-            className="h-full"
-          />
-        </Link>
-        <Link href="/money?tab=receivables" className="block group">
-          <MetricCard
-            label="Receivables"
-            amount={summary.totalReceivables}
-            sublabel={`${summary.receivablesCount} open ${
-              summary.receivablesCount === 1 ? "item" : "items"
-            } to collect`}
-            tone="yellow"
-            icon={<Receipt className="h-3.5 w-3.5 sm:h-4 sm:w-4" />}
-            className="h-full"
-          />
-        </Link>
-        <Link href="/money?tab=payables" className="block group">
-          <MetricCard
-            label="Payables"
-            amount={summary.totalPayables}
-            sublabel={`${summary.payablesCount} pending ${
-              summary.payablesCount === 1 ? "due" : "dues"
-            }`}
-            tone="lavender"
-            icon={<Clock className="h-3.5 w-3.5 sm:h-4 sm:w-4" />}
             className="h-full"
           />
         </Link>
@@ -617,17 +572,9 @@ export function OverviewDashboard({
         </Card>
       )}
 
-      {/* Two-Column Financial Section: Cash Flow Trend (~67%) + Recent Payments (~33%) */}
-      <section
-        aria-label="Cash flow and recent payments"
-        className="grid grid-cols-1 gap-4 lg:grid-cols-12 items-stretch"
-      >
-        <div className="lg:col-span-8">
-          <OverviewCashFlowTrend />
-        </div>
-        <div className="lg:col-span-4">
-          <OverviewRecentPaymentsCard transactions={summary.recentTransactions} />
-        </div>
+      {/* Recent Payments (Independent Scrollable List) */}
+      <section aria-label="Recent payments">
+        <OverviewRecentPaymentsCard transactions={mergedRecentTransactions} />
       </section>
 
       {/* Notifications & Upcoming Reminders Strip */}
@@ -967,72 +914,8 @@ export function OverviewDashboard({
         </Card>
       )}
 
-      {/* Receivables/Payables, Follow-ups, and Upcoming Tasks */}
-      <section className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-        {/* Receivables & Payables */}
-        <Card className="flex flex-col">
-          <CardHeader className="flex flex-row items-center justify-between border-b border-[var(--border)] pb-3">
-            <div>
-              <CardTitle>Receivables & Payables</CardTitle>
-              <CardDescription>Open balances & upcoming dues</CardDescription>
-            </div>
-            <Link
-              href="/money?tab=receivables"
-              className={cn(
-                buttonVariants({ variant: "ghost", size: "sm" }),
-                "text-xs",
-              )}
-            >
-              Open Money
-            </Link>
-          </CardHeader>
-          <CardContent className="pt-3 divide-y divide-[var(--border)]">
-            {summary.openObligations.length === 0 ? (
-              <div className="py-8 text-center text-xs text-[var(--muted-foreground)]">
-                No open receivables or payables.
-              </div>
-            ) : (
-              summary.openObligations.map((ob) => (
-                <Link
-                  key={ob.id}
-                  href={`/money?tab=${
-                    ob.direction === "receivable" ? "receivables" : "payables"
-                  }`}
-                  className="flex items-start justify-between gap-2 py-2.5 first:pt-1 last:pb-1 hover:bg-[var(--surface-subtle)]/70 rounded-lg px-1.5 -mx-1.5"
-                >
-                  <div className="min-w-0">
-                    <div className="truncate text-xs font-semibold text-[var(--foreground)]">
-                      {ob.title}
-                    </div>
-                    <div className="truncate text-[11px] text-[var(--muted-foreground)]">
-                      {ob.personName ?? ob.workspaceName}
-                      {ob.dueDate ? ` · Due ${ob.dueDate}` : ""}
-                    </div>
-                  </div>
-                  <div className="shrink-0 text-right">
-                    <div
-                      className={cn(
-                        "text-xs font-semibold tabular-nums",
-                        ob.direction === "receivable"
-                          ? "text-[var(--receivable-text)]"
-                          : "text-[var(--payable-text)]",
-                      )}
-                    >
-                      {formatCurrency(ob.remainingAmount)}
-                    </div>
-                    <Badge
-                      variant={ob.direction === "receivable" ? "yellow" : "lavender"}
-                      className="mt-0.5 text-[9px] px-1.5 h-4"
-                    >
-                      {ob.direction}
-                    </Badge>
-                  </div>
-                </Link>
-              ))
-            )}
-          </CardContent>
-        </Card>
-
+      {/* Follow-ups and Upcoming Tasks */}
+      <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {/* Follow-ups Due Today & Overdue */}
         <Card className="flex flex-col">
           <CardHeader className="flex flex-row items-center justify-between border-b border-[var(--border)] pb-3">

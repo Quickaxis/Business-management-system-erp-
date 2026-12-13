@@ -24,6 +24,7 @@ import {
 } from "@/components/cache/module-cache-bridge";
 import { InlineRoutePendingState } from "@/components/feedback/status-states";
 import { ApprovalPoliciesCard } from "@/components/settings/approval-policies-card";
+import { CloudSyncBackupCard } from "@/components/settings/cloud-sync-backup-card";
 import { CustomCategoriesCard } from "@/components/settings/custom-categories-card";
 import { NativePermissionsCard } from "@/components/settings/native-permissions-card";
 import { VoucherBrandingCard } from "@/components/settings/voucher-branding-card";
@@ -766,6 +767,7 @@ export function SettingsShell({
                 </CardContent>
               </Card>
 
+              <CloudSyncBackupCard />
               <NativePermissionsCard />
             </div>
           )}

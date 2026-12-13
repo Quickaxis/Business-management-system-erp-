@@ -43,6 +43,7 @@ export function NativePermissionsCard() {
   const [statuses, setStatuses] = React.useState<PermissionSnapshot>({
     camera: "prompt",
     microphone: "prompt",
+    contacts: "prompt",
     notifications: "prompt",
   });
   const [rationaleModal, setRationaleModal] = React.useState<{

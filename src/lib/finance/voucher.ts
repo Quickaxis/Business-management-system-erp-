@@ -1,6 +1,7 @@
 import { toPaise } from "./financial-rules.ts";
 import { parsePaymentDateTime } from "../date/payment-datetime.ts";
 import type {
+  TransactionRecord,
   Workspace,
   WorkspaceVoucherBranding,
 } from "../../types/workspace.ts";
@@ -244,4 +245,25 @@ export function resolveVoucherIdentity({
     logoDataUrl: branding?.logoDataUrl ?? null,
   };
 }
+
+/**
+ * Generates a meaningful receipt filename from actual transaction details,
+ * e.g. `BizFlow-Receipt-115-321275003379.pdf`.
+ */
+export function buildTransactionReceiptFileName(
+  transaction: Pick<TransactionRecord, "id" | "amount" | "referenceNumber">,
+  fallbackNumber?: string,
+): string {
+  const numAmount = Number(transaction.amount);
+  const amountPart = Number.isFinite(numAmount)
+    ? String(Math.round(numAmount * 100) / 100).replace(/[^0-9.]/g, "")
+    : "0";
+  const rawRef =
+    transaction.referenceNumber?.trim() ||
+    fallbackNumber?.trim() ||
+    transaction.id.slice(0, 8);
+  const refPart = rawRef.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 32) || "TX";
+  return `BizFlow-Receipt-${amountPart}-${refPart}.pdf`;
+}
+
 

@@ -41,6 +41,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useWorkspace } from "@/context/workspace-context";
+import { resolveTransactionDisplay } from "@/lib/finance/transaction-display";
 import {
   deleteTransactionAction,
   deleteTransactionDocumentAction,
@@ -226,6 +227,7 @@ export function TransactionDetailView({
   const [previewDoc, setPreviewDoc] =
     React.useState<DocumentMetadataRecord | null>(null);
   const [showAllAudit, setShowAllAudit] = React.useState(false);
+  const [showPaymentDetails, setShowPaymentDetails] = React.useState(true);
 
   const isMoneyOut = transaction.direction === "out";
   const parsedDateTime = parsePaymentDateTime(
@@ -358,23 +360,35 @@ export function TransactionDetailView({
     setMessage(null);
     try {
       const proofImages: VoucherProofImageInput[] = [];
-      if (r2Configured) {
-        for (const doc of documents) {
-          if (!isProofImageMimeOrFileName(doc.mimeType, doc.fileName)) continue;
-          const res = await fetch(
-            `/api/documents/${encodeURIComponent(doc.id)}/content`,
-            { cache: "no-store" },
-          );
-          if (!res.ok) continue;
-          const blob = await res.blob();
-          proofImages.push(
-            await normalizeProofBlobToPdfImage({
-              blob,
-              fileName: doc.fileName,
-              title: doc.title,
-            }),
+      for (const doc of documents) {
+        if (!isProofImageMimeOrFileName(doc.mimeType, doc.fileName)) continue;
+        if (!r2Configured) {
+          throw new Error(
+            `Storage is unavailable to retrieve proof "${doc.title || doc.fileName}".`,
           );
         }
+        const res = await fetch(
+          `/api/documents/${encodeURIComponent(doc.id)}/content`,
+          { cache: "no-store" },
+        );
+        if (!res.ok) {
+          throw new Error(
+            `Could not retrieve original payment proof "${doc.title || doc.fileName}" (HTTP ${res.status}).`,
+          );
+        }
+        const blob = await res.blob();
+        if (blob.size === 0) {
+          throw new Error(
+            `Retrieved empty payment proof "${doc.title || doc.fileName}".`,
+          );
+        }
+        proofImages.push(
+          await normalizeProofBlobToPdfImage({
+            blob,
+            fileName: doc.fileName,
+            title: doc.title,
+          }),
+        );
       }
 
       const out = await buildBrandedTransactionPdf({
@@ -495,8 +509,12 @@ export function TransactionDetailView({
     router.refresh();
   }
 
+  const txDisplay = React.useMemo(
+    () => resolveTransactionDisplay(transaction),
+    [transaction],
+  );
   const counterpartyLabel =
-    transaction.personName?.trim() ||
+    txDisplay.counterpartyName ||
     (isMoneyOut ? "Beneficiary Not Specified" : "Payer Not Specified");
 
   const particularItems: { label: string; value: string }[] = [
@@ -504,6 +522,9 @@ export function TransactionDetailView({
       label: "Payment Method",
       value: transaction.paymentMethod.replace(/_/g, " ").toUpperCase(),
     },
+    ...(txDisplay.counterpartyPhone
+      ? [{ label: "Contact Phone", value: txDisplay.counterpartyPhone }]
+      : []),
     ...(noteMeta.appName
       ? [{ label: "UPI Application", value: noteMeta.appName }]
       : []),
@@ -537,8 +558,12 @@ export function TransactionDetailView({
     ...(parsedDateTime.timeLabel
       ? [{ label: "Payment Time", value: parsedDateTime.timeLabel }]
       : []),
-    ...(transaction.purpose?.trim()
-      ? [{ label: "Purpose / Description", value: transaction.purpose.trim() }]
+    ...(txDisplay.categoryLabel
+      ? [{ label: "Purpose / Category", value: txDisplay.categoryLabel }]
+      : []),
+    ...(txDisplay.purposeLabel &&
+    txDisplay.purposeLabel !== txDisplay.categoryLabel
+      ? [{ label: "Description", value: txDisplay.purposeLabel }]
       : []),
     ...(transaction.projectName?.trim()
       ? [{ label: "Related Project", value: transaction.projectName.trim() }]
@@ -549,8 +574,19 @@ export function TransactionDetailView({
         transaction.workspaceKind === "personal" ? "Personal" : "Company"
       })`,
     },
-    ...(noteMeta.remainingNotes
-      ? [{ label: "Notes", value: noteMeta.remainingNotes }]
+    ...(resolveTransactionDisplay({
+      direction: transaction.direction,
+      notes: noteMeta.remainingNotes,
+    }).cleanedNotes
+      ? [
+          {
+            label: "Notes",
+            value: resolveTransactionDisplay({
+              direction: transaction.direction,
+              notes: noteMeta.remainingNotes,
+            }).cleanedNotes!,
+          },
+        ]
       : []),
   ];
 
@@ -558,68 +594,33 @@ export function TransactionDetailView({
 
   return (
     <div className="mx-auto max-w-6xl space-y-5">
-      {/* A. TRANSACTION HEADER */}
-      <Card>
-        <CardContent className="p-5 sm:p-6">
-          <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-            <div className="space-y-2.5">
-              <Link
-                href="/money"
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--muted-foreground)] transition-colors hover:text-[var(--foreground)]"
+      {/* A. RECEIPT HEADER & AMOUNT HERO */}
+      <Card className="overflow-hidden">
+        <CardContent className="p-4 sm:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] pb-3">
+            <Link
+              href="/money"
+              className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 -ml-2 text-xs font-medium text-[var(--muted-foreground)] transition-colors hover:bg-[var(--surface-subtle)] hover:text-[var(--foreground)]"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              Back to Money
+            </Link>
+
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={sharingPdf}
+                onClick={() => void handleShareDocument()}
               >
-                <ArrowLeft className="h-3.5 w-3.5" />
-                Back to Money
-              </Link>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <Badge
-                  variant={isMoneyOut ? "negative" : "positive"}
-                  className="gap-1"
-                >
-                  {isMoneyOut ? (
-                    <ArrowUpRight className="h-3 w-3" />
-                  ) : (
-                    <ArrowDownLeft className="h-3 w-3" />
-                  )}
-                  {isMoneyOut ? "Money Out" : "Money In"}
-                </Badge>
-                <Badge variant={getTransactionStatusBadgeVariant(transaction.status)}>
-                  {formatStatusLabel(transaction.status)}
-                </Badge>
-                <Badge variant="outline">
-                  {transaction.workspaceKind === "personal"
-                    ? "General (Personal)"
-                    : transaction.workspaceName}
-                </Badge>
-              </div>
-
-              <h1 className="text-xl sm:text-2xl font-semibold tracking-[-0.02em] text-[var(--foreground)]">
-                {transaction.purpose}
-              </h1>
-
-              <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-                <span
-                  className={cn(
-                    "text-2xl sm:text-3xl font-bold tabular-nums tracking-tight",
-                    isMoneyOut
-                      ? "text-[var(--money-out-text)]"
-                      : "text-[var(--money-in-text)]",
-                  )}
-                >
-                  {isMoneyOut ? "-" : "+"}
-                  {formatCurrency(transaction.amount)}
-                </span>
-                <span className="text-xs text-[var(--muted-foreground)]">
-                  {parsedDateTime.dateTimeLabel}
-                </span>
-              </div>
-              <p className="text-xs text-[var(--muted-foreground)]">
-                {amountToIndianWords(transaction.amount)}
-              </p>
-            </div>
-
-            {/* Top-right Actions */}
-            <div className="flex flex-wrap items-center gap-2">
+                {sharingPdf ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Share2 className="h-3.5 w-3.5" />
+                )}
+                Share
+              </Button>
               <Button
                 type="button"
                 size="sm"
@@ -635,23 +636,12 @@ export function TransactionDetailView({
                 onClick={() => setVoucherOpen(true)}
               >
                 <FileDown className="h-3.5 w-3.5" />
-                {isMoneyOut
-                  ? "Generate Payment Voucher"
-                  : "Generate Payment Receipt"}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={sharingPdf}
-                onClick={() => void handleShareDocument()}
-              >
-                {sharingPdf ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Share2 className="h-3.5 w-3.5" />
-                )}
-                Share
+                <span className="hidden sm:inline">
+                  {isMoneyOut
+                    ? "Generate Payment Voucher"
+                    : "Generate Payment Receipt"}
+                </span>
+                <span className="sm:hidden">Receipt PDF</span>
               </Button>
               {!confirmDelete ? (
                 <Button
@@ -659,6 +649,7 @@ export function TransactionDetailView({
                   size="sm"
                   variant="ghost"
                   onClick={() => setConfirmDelete(true)}
+                  aria-label="Delete transaction"
                   className="text-[var(--money-out-text)] hover:text-[var(--money-out-text)]"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
@@ -685,6 +676,54 @@ export function TransactionDetailView({
                 </div>
               )}
             </div>
+          </div>
+
+          <div className="mt-4 space-y-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge
+                variant={isMoneyOut ? "negative" : "positive"}
+                className="gap-1"
+              >
+                {isMoneyOut ? (
+                  <ArrowUpRight className="h-3 w-3" />
+                ) : (
+                  <ArrowDownLeft className="h-3 w-3" />
+                )}
+                {isMoneyOut ? "Money Out" : "Money In"}
+              </Badge>
+              <Badge variant={getTransactionStatusBadgeVariant(transaction.status)}>
+                {formatStatusLabel(transaction.status)}
+              </Badge>
+              <Badge variant="outline">
+                {transaction.workspaceKind === "personal"
+                  ? "General (Personal)"
+                  : transaction.workspaceName}
+              </Badge>
+            </div>
+
+            <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+              <span
+                className={cn(
+                  "text-3xl sm:text-4xl font-bold tabular-nums tracking-tight",
+                  isMoneyOut
+                    ? "text-[var(--money-out-text)]"
+                    : "text-[var(--money-in-text)]",
+                )}
+              >
+                {isMoneyOut ? "-" : "+"}
+                {formatCurrency(transaction.amount)}
+              </span>
+              <span className="text-xs text-[var(--muted-foreground)]">
+                {parsedDateTime.dateTimeLabel}
+              </span>
+            </div>
+
+            <h1 className="text-base sm:text-lg font-semibold tracking-[-0.01em] text-[var(--foreground)]">
+              {transaction.purpose}
+            </h1>
+            <p className="text-xs text-[var(--muted-foreground)]">
+              {amountToIndianWords(transaction.amount)}
+            </p>
           </div>
 
           {message && (
@@ -799,31 +838,49 @@ export function TransactionDetailView({
 
       {/* Main 2-Column Content: Payment Information + Proofs/Audit */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-        {/* C. PAYMENT INFORMATION */}
+        {/* C. EXPANDABLE PAYMENT DETAILS */}
         <Card className="lg:col-span-7">
           <CardHeader className="border-b border-[var(--border)] pb-3">
-            <CardTitle>Payment Information</CardTitle>
-            <CardDescription>
-              Saved payment particulars and extracted transaction identifiers.
-            </CardDescription>
+            <button
+              type="button"
+              aria-expanded={showPaymentDetails}
+              onClick={() => setShowPaymentDetails((v) => !v)}
+              className="flex w-full items-center justify-between gap-2 text-left cursor-pointer"
+            >
+              <div>
+                <CardTitle>Payment Details</CardTitle>
+                <CardDescription>
+                  Date, UPI reference, internal ID, payment method, and notes.
+                </CardDescription>
+              </div>
+              <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--muted-foreground)]">
+                {showPaymentDetails ? (
+                  <ChevronUp className="h-4 w-4" />
+                ) : (
+                  <ChevronDown className="h-4 w-4" />
+                )}
+              </span>
+            </button>
           </CardHeader>
-          <CardContent className="p-0">
-            <dl className="divide-y divide-[var(--border)] text-xs">
-              {particularItems.map((item) => (
-                <div
-                  key={item.label}
-                  className="grid grid-cols-1 gap-1 px-5 py-3 sm:grid-cols-3 sm:gap-4"
-                >
-                  <dt className="font-medium text-[var(--muted-foreground)]">
-                    {item.label}
-                  </dt>
-                  <dd className="sm:col-span-2 font-medium text-[var(--foreground)] break-words">
-                    {item.value}
-                  </dd>
-                </div>
-              ))}
-            </dl>
-          </CardContent>
+          {showPaymentDetails && (
+            <CardContent className="p-0">
+              <dl className="divide-y divide-[var(--border)] text-xs">
+                {particularItems.map((item) => (
+                  <div
+                    key={item.label}
+                    className="grid grid-cols-1 gap-1 px-5 py-3 sm:grid-cols-3 sm:gap-4"
+                  >
+                    <dt className="font-medium text-[var(--muted-foreground)]">
+                      {item.label}
+                    </dt>
+                    <dd className="sm:col-span-2 font-medium text-[var(--foreground)] break-words">
+                      {item.value}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            </CardContent>
+          )}
         </Card>
 
         {/* D & E. PAYMENT PROOF + AUDIT HISTORY */}

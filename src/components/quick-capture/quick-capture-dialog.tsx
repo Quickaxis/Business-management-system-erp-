@@ -3,18 +3,15 @@
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import {
-  ArrowDownLeft,
-  ArrowUpRight,
   CheckCircle2,
   CheckSquare,
   Loader2,
-  Mic,
-  MicOff,
   Receipt,
   Sparkles,
   StickyNote,
   Target,
 } from "lucide-react";
+import { NewPaymentForm } from "@/components/money/new-payment-form";
 import { QuickCaptureAiPayment } from "@/components/quick-capture/quick-capture-ai-payment";
 import { QuickCaptureAiLead } from "@/components/quick-capture/quick-capture-ai-lead";
 import { Button } from "@/components/ui/button";
@@ -43,10 +40,22 @@ import {
   createTaskAction,
   recordTransactionAction,
 } from "@/lib/actions/business-actions";
+import {
+  PaymentSuccessReceiptScreen,
+  type SavedProofDocRef,
+} from "@/components/money/payment-success-receipt-screen";
 import { uploadDocumentToR2Client } from "@/lib/r2/upload-proof-client";
+import { dispatchTransactionRecorded } from "@/lib/finance/receipt-status";
 import { invalidateModulesForDomain } from "@/lib/cache/module-data-cache";
 import { SELECT_CONTROL_CLASS } from "@/lib/theme/palette";
+import { SpeakToFillButton } from "@/components/ui/speak-to-fill-button";
 import { cn } from "@/lib/utils";
+import { mergeSpokenText } from "@/lib/mobile/voice-input";
+import {
+  hasChildOverlayAbove,
+  isNativeActivityPending,
+  pushOverlay,
+} from "@/lib/mobile/overlay-stack";
 import {
   LEAD_SOURCES,
   PAYMENT_METHODS,
@@ -60,47 +69,8 @@ import type {
   PersonRole,
   QuickCaptureRecordType,
   TaskPriority,
+  TransactionRecord,
 } from "@/types/workspace";
-
-interface BrowserSpeechRecognitionAlternative {
-  transcript: string;
-}
-
-interface BrowserSpeechRecognitionResult {
-  readonly isFinal: boolean;
-  readonly length: number;
-  [index: number]: BrowserSpeechRecognitionAlternative;
-}
-
-interface BrowserSpeechRecognitionEvent {
-  readonly resultIndex: number;
-  readonly results: {
-    readonly length: number;
-    [index: number]: BrowserSpeechRecognitionResult;
-  };
-}
-
-interface BrowserSpeechRecognition {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  onresult: ((event: BrowserSpeechRecognitionEvent) => void) | null;
-  onerror: ((event: { error?: string }) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-}
-
-type BrowserSpeechRecognitionConstructor = new () => BrowserSpeechRecognition;
-
-function getSpeechRecognitionCtor(): BrowserSpeechRecognitionConstructor | null {
-  if (typeof window === "undefined") return null;
-  const w = window as unknown as {
-    SpeechRecognition?: BrowserSpeechRecognitionConstructor;
-    webkitSpeechRecognition?: BrowserSpeechRecognitionConstructor;
-  };
-  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
-}
 
 const PRIMARY_TABS: {
   id: QuickCaptureRecordType;
@@ -218,6 +188,12 @@ export function QuickCaptureDialog() {
   const [saving, setSaving] = React.useState(false);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
   const [successMsg, setSuccessMsg] = React.useState<string | null>(null);
+  const [completedPayment, setCompletedPayment] = React.useState<{
+    transaction: TransactionRecord;
+    pendingSync: boolean;
+    proofFiles: File[];
+    proofDocuments: SavedProofDocRef[];
+  } | null>(null);
   const [paymentEntryMode, setPaymentEntryMode] = React.useState<
     "ai" | "manual"
   >("ai");
@@ -229,133 +205,32 @@ export function QuickCaptureDialog() {
   const showAiPaymentView = isPaymentTab && paymentEntryMode === "ai";
   const showAiLeadView = quickCaptureType === "lead" && leadEntryMode === "ai";
 
-  // Browser Web Speech API dictation (populates text field for manual review — never auto-submits)
-  const recognitionRef = React.useRef<BrowserSpeechRecognition | null>(null);
-  const [isListening, setIsListening] = React.useState(false);
-  const [voiceMessage, setVoiceMessage] = React.useState<string | null>(null);
+  const appendVoiceTextToActiveField = React.useCallback(
+    (transcript: string) => {
+      const clean = transcript.trim();
+      if (!clean) return;
+      const append = (prev: string) => mergeSpokenText(prev, clean);
 
-  const stopVoiceCapture = React.useCallback(() => {
-    try {
-      recognitionRef.current?.stop();
-    } catch {
-      // Ignore already stopped recognition
-    }
-    recognitionRef.current = null;
-    setIsListening(false);
-  }, []);
-
-  React.useEffect(() => {
-    if (!isQuickCaptureOpen && recognitionRef.current) {
-      try {
-        recognitionRef.current.stop();
-      } catch {
-        // Ignore already stopped recognition
-      }
-      recognitionRef.current = null;
-    }
-    return () => {
-      try {
-        recognitionRef.current?.stop();
-      } catch {
-        // Ignore already stopped recognition
-      }
-      recognitionRef.current = null;
-    };
-  }, [isQuickCaptureOpen]);
-
-  function appendVoiceTextToActiveField(transcript: string) {
-    const clean = transcript.trim();
-    if (!clean) return;
-    const append = (prev: string) =>
-      prev.trim().length > 0 ? `${prev.trim()} ${clean}` : clean;
-
-    if (
-      quickCaptureType === "money_out" ||
-      quickCaptureType === "money_in" ||
-      quickCaptureType === "expense"
-    ) {
-      setPurpose(append);
-    } else if (quickCaptureType === "lead") {
-      if (!leadName.trim()) {
-        setLeadName(clean);
-      } else {
-        setLeadInterest(append);
-      }
-    } else if (quickCaptureType === "task") {
-      setTaskTitle(append);
-    } else {
-      setNoteContent(append);
-    }
-  }
-
-  function handleToggleVoiceCapture() {
-    if (isListening) {
-      stopVoiceCapture();
-      return;
-    }
-
-    const Ctor = getSpeechRecognitionCtor();
-    if (!Ctor) {
-      setVoiceMessage(
-        "Voice dictation is unavailable in this browser. Type your entry directly.",
-      );
-      return;
-    }
-
-    setVoiceMessage(null);
-    try {
-      const recognition = new Ctor();
-      recognition.lang = "en-IN";
-      recognition.continuous = false;
-      recognition.interimResults = false;
-
-      recognition.onresult = (event) => {
-        const parts: string[] = [];
-        for (let i = event.resultIndex; i < event.results.length; i += 1) {
-          const item = event.results[i];
-          if (item?.isFinal && item[0]?.transcript) {
-            parts.push(item[0].transcript);
-          }
-        }
-        const combined = parts.join(" ").trim();
-        if (combined) {
-          appendVoiceTextToActiveField(combined);
-          setVoiceMessage(
-            "Voice captured into field above — review or edit before saving.",
-          );
-        }
-      };
-
-      recognition.onerror = (event) => {
-        setIsListening(false);
-        recognitionRef.current = null;
-        if (event.error === "not-allowed") {
-          setVoiceMessage(
-            "Microphone permission denied. Allow mic access in your browser or type manually.",
-          );
+      if (
+        quickCaptureType === "money_out" ||
+        quickCaptureType === "money_in" ||
+        quickCaptureType === "expense"
+      ) {
+        setPurpose(append);
+      } else if (quickCaptureType === "lead") {
+        if (!leadName.trim()) {
+          setLeadName(clean);
         } else {
-          setVoiceMessage(
-            "Could not capture voice cleanly. Please try again or type manually.",
-          );
+          setLeadInterest(append);
         }
-      };
-
-      recognition.onend = () => {
-        setIsListening(false);
-        recognitionRef.current = null;
-      };
-
-      recognitionRef.current = recognition;
-      setIsListening(true);
-      recognition.start();
-    } catch {
-      setIsListening(false);
-      recognitionRef.current = null;
-      setVoiceMessage(
-        "Voice dictation could not start in this browser. Please type manually.",
-      );
-    }
-  }
+      } else if (quickCaptureType === "task") {
+        setTaskTitle(append);
+      } else {
+        setNoteContent(append);
+      }
+    },
+    [quickCaptureType, leadName],
+  );
 
   React.useEffect(() => {
     if (!isQuickCaptureOpen || !targetWorkspaceId) {
@@ -471,21 +346,104 @@ export function QuickCaptureDialog() {
       if (txRes.status === "success" && txRes.data?.pendingApproval) {
         invalidateModulesForDomain("approval");
         window.dispatchEvent(new CustomEvent("business-os:notifications-updated"));
-      } else if (txRes.status === "success" && proofFile && r2Configured && txRes.data?.id) {
-        const uploadResult = await uploadDocumentToR2Client({
-          workspaceId: targetWorkspaceId,
-          category: "payment_proofs",
-          title: `Proof: ${purpose}`,
-          file: proofFile,
-          personId: inlineNewPerson ? null : personId || null,
-          transactionId: txRes.data.id,
-        });
-        if (!uploadResult.ok) {
-          res = {
-            status: "success",
-            message: `${txRes.message ?? "Saved."} (Note: Proof upload failed — ${uploadResult.error})`,
-          };
+      } else if (txRes.status === "success" && txRes.data?.id) {
+        const isOfflineQueued = Boolean(
+          (txRes.data as { queuedOffline?: boolean }).queuedOffline,
+        );
+        const uploadedDocs: SavedProofDocRef[] = [];
+        let proofUploadErr: string | null = null;
+
+        if (!isOfflineQueued && proofFile && r2Configured) {
+          const uploadResult = await uploadDocumentToR2Client({
+            workspaceId: targetWorkspaceId,
+            category: "payment_proofs",
+            title: `Proof: ${purpose}`,
+            file: proofFile,
+            personId: inlineNewPerson ? null : personId || null,
+            transactionId: txRes.data.id,
+          });
+          if (uploadResult.ok && uploadResult.documentId) {
+            uploadedDocs.push({
+              id: uploadResult.documentId,
+              fileName: proofFile.name,
+              title: `Proof: ${purpose}`,
+              mimeType: proofFile.type || null,
+            });
+          } else if (!uploadResult.ok) {
+            proofUploadErr = uploadResult.error ?? "Proof upload failed.";
+          }
         }
+
+        const ws = workspaces.find((w) => w.id === targetWorkspaceId);
+        const matchedPerson = peopleOptions.find((p) => p.id === personId);
+        const savedRecord: TransactionRecord = {
+          id: txRes.data.id,
+          workspaceId: targetWorkspaceId,
+          workspaceName: ws?.name ?? "Workspace",
+          workspaceKind: ws?.kind === "personal" ? "personal" : "company",
+          personId: inlineNewPerson ? null : personId || null,
+          personName: inlineNewPerson
+            ? newPersonName.trim() || null
+            : matchedPerson?.fullName ?? null,
+          projectId: projectId || null,
+          projectName:
+            projectOptions.find((p) => p.id === projectId)?.name ?? null,
+          propertyId: null,
+          propertyName: null,
+          obligationId: null,
+          direction: quickCaptureType === "money_in" ? "in" : "out",
+          amount: Number(amount),
+          currency: "INR",
+          transactionDate: new Date(txDate).toISOString(),
+          purpose: purpose.trim(),
+          category:
+            quickCaptureType === "expense"
+              ? "Office & Admin"
+              : quickCaptureType === "money_in"
+                ? "Customer Payment"
+                : "Vendor Payment",
+          paymentMethod,
+          referenceNumber: referenceNumber.trim() || null,
+          status: isOfflineQueued
+            ? "pending"
+            : uploadedDocs.length > 0
+              ? "proof_attached"
+              : "recorded",
+          notes: null,
+          createdAt: new Date().toISOString(),
+        };
+
+        dispatchTransactionRecorded(savedRecord);
+        invalidateModulesForDomain("transaction");
+        if (inlineNewPerson) invalidateModulesForDomain("person");
+        window.dispatchEvent(new CustomEvent("business-os:notifications-updated"));
+        let handledByActiveView = false;
+        if (typeof window !== "undefined") {
+          const event = new CustomEvent("business-os:record-mutated", {
+            cancelable: true,
+            detail: { type: "transaction", workspaceId: targetWorkspaceId },
+          });
+          handledByActiveView = !window.dispatchEvent(event);
+        }
+        if (!handledByActiveView) {
+          router.refresh();
+        }
+
+        if (proofUploadErr) {
+          setErrorMsg(
+            `Payment saved, but proof upload failed (${proofUploadErr}). You can retry from the transaction detail view.`,
+          );
+        }
+
+        setSaving(false);
+        setCompletedPayment({
+          transaction: savedRecord,
+          pendingSync: isOfflineQueued,
+          proofFiles: proofFile ? [proofFile] : [],
+          proofDocuments: uploadedDocs,
+        });
+        resetFields();
+        return;
       }
     } else if (quickCaptureType === "lead") {
       res = await createLeadAction({
@@ -545,23 +503,40 @@ export function QuickCaptureDialog() {
     }
   }
 
+  const handleDialogClose = React.useCallback(() => {
+    setWorkspaceOverride(null);
+    setPaymentEntryMode("ai");
+    setCompletedPayment(null);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    closeQuickCapture();
+  }, [closeQuickCapture]);
+
+  React.useEffect(() => {
+    if (!isQuickCaptureOpen) return;
+    return pushOverlay("quick-capture-dialog", handleDialogClose, "Quick Capture");
+  }, [isQuickCaptureOpen, handleDialogClose]);
+
   return (
     <Dialog
       open={isQuickCaptureOpen}
       onOpenChange={(open) => {
         if (!open) {
-          stopVoiceCapture();
-          setVoiceMessage(null);
-          setWorkspaceOverride(null);
-          setPaymentEntryMode("ai");
-          setErrorMsg(null);
-          setSuccessMsg(null);
-          closeQuickCapture();
+          if (
+            isNativeActivityPending() ||
+            hasChildOverlayAbove("quick-capture-dialog")
+          ) {
+            return;
+          }
+          handleDialogClose();
         }
       }}
     >
-      <DialogContent className="max-w-xl max-h-[92dvh] overflow-y-auto">
-        <DialogHeader className="pb-2">
+      <DialogContent
+        overlayId="quick-capture-dialog"
+        className="w-[min(calc(100vw-24px),36rem)] max-h-[88dvh] overflow-y-auto overflow-x-hidden"
+      >
+        <DialogHeader className="pb-2 pr-10">
           <DialogTitle>Quick Capture</DialogTitle>
           <DialogDescription>
             {showAiPaymentView
@@ -570,7 +545,35 @@ export function QuickCaptureDialog() {
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-4 px-5 pb-5">
+        <div className="space-y-3.5 px-4 pb-5 sm:px-5">
+          {completedPayment ? (
+            <PaymentSuccessReceiptScreen
+              transaction={completedPayment.transaction}
+              pendingSync={completedPayment.pendingSync}
+              proofFiles={completedPayment.proofFiles}
+              proofDocuments={completedPayment.proofDocuments}
+              onAddAnother={() => {
+                setCompletedPayment(null);
+                setErrorMsg(null);
+                setSuccessMsg(null);
+                resetFields();
+                if (isPaymentTab) {
+                  setPaymentEntryMode("manual");
+                }
+              }}
+              onViewTransaction={() => {
+                const txId = completedPayment.transaction.id;
+                setCompletedPayment(null);
+                closeQuickCapture();
+                router.push(`/money/${txId}`);
+              }}
+              onDone={() => {
+                setCompletedPayment(null);
+                closeQuickCapture();
+              }}
+            />
+          ) : (
+            <>
           {/* Type Tabs */}
           <div className="flex flex-wrap gap-1.5" role="tablist">
             {PRIMARY_TABS.map((type) => {
@@ -586,21 +589,19 @@ export function QuickCaptureDialog() {
                   role="tab"
                   aria-selected={selected}
                   onClick={() => {
-                    stopVoiceCapture();
-                    setVoiceMessage(null);
                     setQuickCaptureType(type.id);
                     if (type.id === "money_out") setPaymentEntryMode("ai");
                     setErrorMsg(null);
                     setSuccessMsg(null);
                   }}
                   className={cn(
-                    "inline-flex items-center gap-1.5 rounded-[10px] border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer",
+                    "inline-flex items-center gap-1 rounded-[10px] border px-2.5 py-1.5 text-[11px] font-semibold transition-colors cursor-pointer sm:gap-1.5 sm:px-3 sm:text-xs",
                     selected
                       ? type.activeClass
                       : "border-[var(--border)] bg-[var(--surface)] text-[var(--muted-foreground)] hover:bg-[var(--surface-subtle)] hover:text-[var(--foreground)]",
                   )}
                 >
-                  <Icon className="h-3.5 w-3.5" strokeWidth={1.85} />
+                  <Icon className="h-3.5 w-3.5 shrink-0" strokeWidth={1.85} />
                   {type.label}
                 </button>
               );
@@ -663,47 +664,47 @@ export function QuickCaptureDialog() {
               }}
               onClose={closeQuickCapture}
             />
+          ) : isPaymentTab && paymentEntryMode === "manual" ? (
+            <div className="space-y-2">
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setPaymentEntryMode("ai")}
+                  className="text-xs font-medium text-[var(--primary)] hover:underline cursor-pointer"
+                >
+                  ← Back to Screenshot Scan
+                </button>
+              </div>
+              <div className="-mx-2 sm:-mx-3 rounded-2xl border border-[#e6dfd3] bg-[#faf7f2] overflow-hidden">
+                <NewPaymentForm
+                  initialDirection={
+                    quickCaptureType === "money_in" ? "in" : "out"
+                  }
+                  workspaces={workspaces}
+                  activeWorkspace={
+                    workspaces.find((w) => w.id === targetWorkspaceId) ??
+                    activeWorkspace
+                  }
+                  r2Configured={r2Configured}
+                  people={peopleOptions.map((p) => ({
+                    id: p.id,
+                    workspaceId: targetWorkspaceId,
+                    fullName: p.fullName,
+                    mobile: p.mobile ?? null,
+                    associatedWorkspaceIds: [targetWorkspaceId],
+                  }))}
+                  projects={projectOptions.map((p) => ({
+                    id: p.id,
+                    workspaceId: targetWorkspaceId,
+                    name: p.name,
+                  }))}
+                  onClose={closeQuickCapture}
+                  showHeader={false}
+                />
+              </div>
+            </div>
           ) : (
             <form onSubmit={handleSubmit} className="space-y-4">
-              {isPaymentTab && paymentEntryMode === "manual" && (
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setQuickCaptureType("money_in")}
-                      className={cn(
-                        "inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold cursor-pointer",
-                        quickCaptureType === "money_in"
-                          ? "bg-[var(--money-in-bg)] text-[var(--money-in-text)]"
-                          : "bg-[var(--surface-subtle)] text-[var(--muted-foreground)]",
-                      )}
-                    >
-                      <ArrowDownLeft className="h-3.5 w-3.5" />
-                      Money In
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setQuickCaptureType("money_out")}
-                      className={cn(
-                        "inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold cursor-pointer",
-                        quickCaptureType === "money_out"
-                          ? "bg-[var(--money-out-bg)] text-[var(--money-out-text)]"
-                          : "bg-[var(--surface-subtle)] text-[var(--muted-foreground)]",
-                      )}
-                    >
-                      <ArrowUpRight className="h-3.5 w-3.5" />
-                      Money Out
-                    </button>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setPaymentEntryMode("ai")}
-                    className="text-xs font-medium text-[var(--primary)] hover:underline cursor-pointer"
-                  >
-                    ← Back to Screenshot Scan
-                  </button>
-                </div>
-              )}
 
           {/* Money Out / Money In / Expense Fields */}
           {(quickCaptureType === "money_out" ||
@@ -1077,50 +1078,28 @@ export function QuickCaptureDialog() {
             </div>
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-[var(--border)] bg-[var(--surface-subtle)]/55 px-3 py-2">
-            <div className="min-w-0 flex-1">
-              <div className="text-[11px] font-medium text-[var(--foreground)]">
-                Voice-to-Text Draft{" "}
-                <span className="font-normal text-[var(--muted-foreground)]">
-                  (populates{" "}
-                  {quickCaptureType === "note"
-                    ? "Note Content"
-                    : quickCaptureType === "task"
-                      ? "Task Title"
-                      : quickCaptureType === "lead"
-                        ? leadName.trim()
-                          ? "Interest"
-                          : "Lead Name"
-                        : "Purpose"}{" "}
-                  for review)
-                </span>
-              </div>
-              {voiceMessage && (
-                <p className="mt-0.5 text-[11px] text-[var(--muted-foreground)]">
-                  {voiceMessage}
-                </p>
-              )}
-            </div>
-            <Button
-              type="button"
-              size="sm"
-              variant={isListening ? "default" : "outline"}
-              onClick={handleToggleVoiceCapture}
-              aria-pressed={isListening}
-            >
-              {isListening ? (
-                <>
-                  <MicOff className="h-3.5 w-3.5 animate-pulse" />
-                  Stop Listening
-                </>
-              ) : (
-                <>
-                  <Mic className="h-3.5 w-3.5" />
-                  Speak to Fill
-                </>
-              )}
-            </Button>
-          </div>
+          <SpeakToFillButton
+            key={quickCaptureType}
+            onTranscript={appendVoiceTextToActiveField}
+            prompt="Speak to fill Quick Capture"
+            targetFieldLabel={
+              quickCaptureType === "note"
+                ? "Note Content"
+                : quickCaptureType === "task"
+                  ? "Task Title"
+                  : quickCaptureType === "lead"
+                    ? leadName.trim()
+                      ? "Interest"
+                      : "Lead Name"
+                    : "Purpose"
+            }
+            editableValue={
+              quickCaptureType === "note" ? noteContent : undefined
+            }
+            onEditableChange={
+              quickCaptureType === "note" ? setNoteContent : undefined
+            }
+          />
 
           {errorMsg && (
             <p className="rounded-lg border border-[var(--money-out-border)] bg-[var(--money-out-bg)] px-3 py-2 text-xs text-[var(--money-out-text)]">
@@ -1154,6 +1133,8 @@ export function QuickCaptureDialog() {
             </Button>
           </div>
         </form>
+          )}
+            </>
           )}
         </div>
       </DialogContent>

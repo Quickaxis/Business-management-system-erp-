@@ -1,7 +1,81 @@
+import { Capacitor, registerPlugin } from "@capacitor/core";
+import { Directory, Filesystem } from "@capacitor/filesystem";
+
 export interface ShareFileResult {
   ok: boolean;
   method: "native-share" | "cancelled" | "unsupported";
   error?: string;
+}
+
+interface NativeSharePlugin {
+  shareCacheFile(options: {
+    path: string;
+    mimeType: string;
+    title: string;
+    text?: string;
+  }): Promise<{ shared: boolean }>;
+}
+
+const NativePermissionsShare =
+  typeof window !== "undefined"
+    ? registerPlugin<NativeSharePlugin>("NativePermissions")
+    : null;
+
+async function fileToBase64(file: File): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+async function shareViaCapacitorAndroid({
+  file,
+  title,
+  text,
+}: {
+  file: File;
+  title: string;
+  text?: string;
+}): Promise<ShareFileResult | null> {
+  if (
+    typeof window === "undefined" ||
+    !Capacitor.isNativePlatform() ||
+    Capacitor.getPlatform() !== "android" ||
+    !NativePermissionsShare
+  ) {
+    return null;
+  }
+
+  try {
+    const safeName = (file.name || "receipt.pdf").replace(/[^a-zA-Z0-9._-]/g, "_");
+    const cachePath = `shared/${Date.now()}-${safeName}`;
+    const base64Data = await fileToBase64(file);
+    await Filesystem.writeFile({
+      path: cachePath,
+      data: base64Data,
+      directory: Directory.Cache,
+      recursive: true,
+    });
+    await NativePermissionsShare.shareCacheFile({
+      path: cachePath,
+      mimeType: file.type || "application/pdf",
+      title,
+      text: text ?? title,
+    });
+    return { ok: true, method: "native-share" };
+  } catch (err) {
+    return {
+      ok: false,
+      method: "unsupported",
+      error:
+        err instanceof Error
+          ? err.message
+          : "Android native share sheet could not be opened.",
+    };
+  }
 }
 
 export function canShareFileViaWebShare(file: File): boolean {
@@ -27,6 +101,11 @@ export async function shareFileWithSystemSheet({
   title: string;
   text?: string;
 }): Promise<ShareFileResult> {
+  const androidResult = await shareViaCapacitorAndroid({ file, title, text });
+  if (androidResult) {
+    return androidResult;
+  }
+
   if (!canShareFileViaWebShare(file)) {
     return { ok: false, method: "unsupported" };
   }

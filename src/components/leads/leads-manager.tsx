@@ -28,6 +28,8 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { SpeakToFillButton } from "@/components/ui/speak-to-fill-button";
+import { mergeSpokenText } from "@/lib/mobile/voice-input";
 import {
   Dialog,
   DialogContent,
@@ -735,9 +737,18 @@ export function LeadsManager({
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--foreground)]">
-                  Lead Name *
-                </label>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label className="text-xs font-medium text-[var(--foreground)]">
+                    Lead Name *
+                  </label>
+                  <SpeakToFillButton
+                    compact
+                    prompt="Speak lead name"
+                    onTranscript={(spoken) =>
+                      setLeadName((prev) => mergeSpokenText(prev, spoken))
+                    }
+                  />
+                </div>
                 <Input
                   required
                   value={leadName}

@@ -38,7 +38,7 @@ function collectSourceFiles(dir, out = []) {
 
 function extractTailwindCandidates(files) {
   const candidates = new Set();
-  const tokenRegex = /[a-zA-Z0-9_:[\]()./,!@#-]+/g;
+  const tokenRegex = /[a-zA-Z0-9_:[\]()./,!@#+\-*%]+/g;
   for (const file of files) {
     const content = fs.readFileSync(file, "utf8");
     const matches = content.match(tokenRegex);
@@ -85,10 +85,8 @@ async function buildMobileCss() {
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 html, body, #root {
-  min-height: 100dvh;
-}
-body {
-  padding-top: env(safe-area-inset-top, 0px);
+  height: 100%;
+  margin: 0;
 }
 `;
   fs.writeFileSync(
@@ -160,9 +158,9 @@ await buildMobileCss();
 await esbuild.build({
   entryPoints: [path.join(root, "src/mobile/main.tsx")],
   bundle: true,
-  format: "esm",
+  format: "iife",
   platform: "browser",
-  target: ["es2020", "chrome100"],
+  target: ["es2017", "chrome67"],
   outfile: path.join(outDir, "app.js"),
   sourcemap: false,
   minify: true,

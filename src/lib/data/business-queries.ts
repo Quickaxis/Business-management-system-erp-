@@ -11,6 +11,7 @@ import {
   summarizeTransactions,
   toPaise,
 } from "@/lib/finance/financial-rules";
+import { resolveTransactionPersonName } from "@/lib/finance/transaction-display";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import {
   computePropertyLandFinanceSummary,
@@ -1465,7 +1466,7 @@ export async function getMoneyData(
       workspaceName: ws?.name ?? "Workspace",
       workspaceKind: ws?.kind === "personal" ? "personal" : "company",
       personId: tx.person_id,
-      personName: person?.full_name ?? null,
+      personName: resolveTransactionPersonName(person?.full_name ?? null, tx.notes),
       projectId: tx.project_id,
       projectName: project?.name ?? null,
       obligationId: tx.obligation_id,
@@ -2824,7 +2825,7 @@ function mapJoinedTransactionRow(
     workspaceName: ws?.name ?? "Workspace",
     workspaceKind: ws?.kind === "personal" ? "personal" : "company",
     personId: tx.person_id,
-    personName: person?.full_name ?? null,
+    personName: resolveTransactionPersonName(person?.full_name ?? null, tx.notes),
     projectId: tx.project_id,
     projectName: project?.name ?? null,
     obligationId: tx.obligation_id,
@@ -3101,7 +3102,7 @@ export async function queryPaginatedReportsTransactions({
       workspaceName: ws?.name ?? "Workspace",
       workspaceKind: ws?.kind === "personal" ? "personal" : "company",
       personId: tx.person_id,
-      personName: person?.full_name ?? null,
+      personName: resolveTransactionPersonName(person?.full_name ?? null, tx.notes),
       projectId: tx.project_id,
       projectName: project?.name ?? null,
       obligationId: tx.obligation_id,
@@ -6935,7 +6936,7 @@ export async function getPropertyDetail(
       workspaceName: ws?.name ?? "Workspace",
       workspaceKind: ws?.kind === "personal" ? "personal" : "company",
       personId: tx.person_id,
-      personName: person?.full_name ?? null,
+      personName: resolveTransactionPersonName(person?.full_name ?? null, tx.notes),
       projectId: tx.project_id,
       projectName: pr?.name ?? null,
       propertyId: propertyId,

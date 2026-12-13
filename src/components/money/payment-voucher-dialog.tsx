@@ -30,6 +30,7 @@ import { invalidateModulesForDomain } from "@/lib/cache/module-data-cache";
 import { shareFileWithSystemSheet } from "@/lib/documents/share-utils";
 import {
   amountToIndianWords,
+  buildTransactionReceiptFileName,
   formatReceiptNumber,
   formatVoucherNumber,
   resolveVoucherIdentity,
@@ -405,7 +406,7 @@ function PaymentVoucherDialogInner({
         bytes: out.bytes,
         docNo: out.receiptNumber,
         totalPages: out.pageCount,
-        fileName: `Payment-Receipt-${out.receiptNumber}.pdf`,
+        fileName: buildTransactionReceiptFileName(transaction, out.receiptNumber),
         isMoneyIn,
       };
     }
@@ -420,7 +421,7 @@ function PaymentVoucherDialogInner({
       bytes: out.bytes,
       docNo: out.voucherNumber,
       totalPages: out.pageCount,
-      fileName: `Payment-Voucher-${out.voucherNumber}.pdf`,
+      fileName: buildTransactionReceiptFileName(transaction, out.voucherNumber),
       isMoneyIn,
     };
   }

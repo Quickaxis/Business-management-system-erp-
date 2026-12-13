@@ -5,7 +5,11 @@ import type {
   Workspace,
   WorkspaceVoucherBranding,
 } from "@/types/workspace";
-import { resolveVoucherIdentity, type VoucherIdentityMode } from "./voucher";
+import {
+  buildTransactionReceiptFileName,
+  resolveVoucherIdentity,
+  type VoucherIdentityMode,
+} from "./voucher";
 import {
   generatePaymentReceiptPdfBytes,
   generatePaymentVoucherPdfBytes,
@@ -91,7 +95,10 @@ export async function buildBrandedTransactionPdf({
       preparedByName,
       proofImages,
     });
-    const fileName = `Payment-Receipt-${out.receiptNumber}.pdf`;
+    const fileName = buildTransactionReceiptFileName(
+      transaction,
+      out.receiptNumber,
+    );
     const file = new File([Uint8Array.from(out.bytes)], fileName, {
       type: "application/pdf",
     });
@@ -112,7 +119,10 @@ export async function buildBrandedTransactionPdf({
     preparedByName,
     proofImages,
   });
-  const fileName = `Payment-Voucher-${out.voucherNumber}.pdf`;
+  const fileName = buildTransactionReceiptFileName(
+    transaction,
+    out.voucherNumber,
+  );
   const file = new File([Uint8Array.from(out.bytes)], fileName, {
     type: "application/pdf",
   });

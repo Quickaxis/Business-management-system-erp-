@@ -5,12 +5,17 @@ import { AppShell } from "../components/layout/app-shell.tsx";
 import { AuthShell } from "../components/auth/auth-shell.tsx";
 import { OverviewDashboard } from "../components/dashboard/overview-dashboard.tsx";
 import { MoneyManager } from "../components/money/money-manager.tsx";
+import { TransactionDetailView } from "../components/money/transaction-detail-view.tsx";
 import { LeadsManager } from "../components/leads/leads-manager.tsx";
+import { LeadDetailView } from "../components/leads/lead-detail-view.tsx";
 import { PeopleManager } from "../components/people/people-manager.tsx";
+import { PersonDetailView } from "../components/people/person-detail-view.tsx";
 import { TasksManager } from "../components/tasks/tasks-manager.tsx";
 import { DocumentsManager } from "../components/documents/documents-manager.tsx";
 import { ProjectsManager } from "../components/projects/projects-manager.tsx";
 import { PropertiesManager } from "../components/properties/properties-manager.tsx";
+import { PropertyDetailView } from "../components/properties/property-detail-view.tsx";
+import { computePropertyLandFinanceSummary } from "../lib/properties/land-finance.ts";
 import { BudgetsManager } from "../components/budgets/budgets-manager.tsx";
 import { ApprovalsManager } from "../components/approvals/approvals-manager.tsx";
 import { RecurringManager } from "../components/recurring/recurring-manager.tsx";
@@ -25,7 +30,11 @@ import { PendingInvitationsView } from "../components/invitations/pending-invita
 import { Button } from "../components/ui/button.tsx";
 import { Input } from "../components/ui/input.tsx";
 import { WorkspaceProvider, useWorkspace } from "../context/workspace-context.tsx";
-import type { AuthenticatedUser, Workspace } from "../types/workspace.ts";
+import type {
+  AuthenticatedUser,
+  TransactionRecord,
+  Workspace,
+} from "../types/workspace.ts";
 import {
   fetchHydratedMobileData,
   loadCachedMobileData,
@@ -256,6 +265,163 @@ function MobileSignInForm({
   );
 }
 
+function MobileTransactionDetailLoader({
+  txId,
+  data,
+  workspaces,
+}: {
+  txId: string;
+  data: HydratedMobileData;
+  workspaces: Workspace[];
+}) {
+  const existing = React.useMemo(
+    () => data.transactions.find((t) => t.id === txId) ?? null,
+    [data.transactions, txId],
+  );
+  const [fetchedTx, setFetchedTx] = React.useState<TransactionRecord | null>(
+    null,
+  );
+  const [fetching, setFetching] = React.useState(!existing);
+
+  React.useEffect(() => {
+    if (existing) {
+      return;
+    }
+    let cancelled = false;
+    const supabase = getMobileSupabase();
+    void supabase
+      .from("transactions")
+      .select(
+        "id, workspace_id, direction, amount, currency, transaction_date, purpose, category, payment_method, reference_number, person_id, project_id, property_id, status, notes, created_at",
+      )
+      .eq("id", txId)
+      .maybeSingle()
+      .then(({ data: r }) => {
+        if (cancelled) return;
+        if (r) {
+          const ws = workspaces.find((w) => w.id === String(r.workspace_id));
+          setFetchedTx({
+            id: String(r.id),
+            workspaceId: String(r.workspace_id),
+            workspaceName: ws?.name ?? "Workspace",
+            workspaceKind: ws?.kind === "personal" ? "personal" : "company",
+            direction: String(r.direction ?? "out") as TransactionRecord["direction"],
+            amount: Number(r.amount ?? 0),
+            currency: String(r.currency ?? "INR"),
+            transactionDate: String(r.transaction_date ?? ""),
+            purpose: String(r.purpose ?? ""),
+            category: String(r.category ?? "General"),
+            paymentMethod: String(
+              r.payment_method ?? "upi",
+            ) as TransactionRecord["paymentMethod"],
+            referenceNumber: (r.reference_number as string | null) ?? null,
+            personId: (r.person_id as string | null) ?? null,
+            personName: null,
+            projectId: (r.project_id as string | null) ?? null,
+            projectName: null,
+            propertyId: (r.property_id as string | null) ?? null,
+            obligationId: null,
+            status: (r.status === "completed"
+              ? "recorded"
+              : String(r.status ?? "recorded")) as TransactionRecord["status"],
+            notes: (r.notes as string | null) ?? null,
+            createdAt: String(r.created_at ?? ""),
+          });
+        }
+        setFetching(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [existing, txId, workspaces]);
+
+  const tx = existing ?? fetchedTx;
+  const cachedTxDocs = React.useMemo(
+    () => (tx ? data.documents.filter((d) => d.transactionId === tx.id) : []),
+    [data.documents, tx],
+  );
+  const [fetchedTxDocs, setFetchedTxDocs] = React.useState<
+    HydratedMobileData["documents"]
+  >([]);
+
+  React.useEffect(() => {
+    if (!tx || cachedTxDocs.length > 0) return;
+    let cancelled = false;
+    const supabase = getMobileSupabase();
+    void supabase
+      .from("document_metadata")
+      .select("id, workspace_id, title, file_name, file_size_bytes, mime_type, category, person_id, transaction_id, project_id, property_id, lead_id, created_at")
+      .eq("transaction_id", tx.id)
+      .is("deleted_at", null)
+      .order("created_at", { ascending: false })
+      .then(({ data: rows }) => {
+        if (cancelled || !rows || rows.length === 0) return;
+        const ws = workspaces.find((w) => w.id === tx.workspaceId);
+        setFetchedTxDocs(
+          rows.map((r) => ({
+            id: String(r.id),
+            workspaceId: String(r.workspace_id ?? tx.workspaceId),
+            workspaceName: ws?.name ?? tx.workspaceName,
+            title: String(r.title ?? r.file_name ?? "Payment Proof"),
+            fileName: String(r.file_name ?? "proof.jpg"),
+            fileSizeBytes: Number(r.file_size_bytes ?? 0),
+            mimeType: (r.mime_type as string | null) ?? "image/jpeg",
+            category: String(r.category ?? "payment_proofs") as HydratedMobileData["documents"][number]["category"],
+            storageKey: "",
+            r2ObjectKey: "",
+            personId: (r.person_id as string | null) ?? null,
+            personName: null,
+            transactionId: (r.transaction_id as string | null) ?? tx.id,
+            projectId: (r.project_id as string | null) ?? null,
+            projectName: null,
+            propertyId: (r.property_id as string | null) ?? null,
+            propertyName: null,
+            leadId: (r.lead_id as string | null) ?? null,
+            notes: null,
+            folderId: null,
+            folderPath: null,
+            uploadedBy: "",
+            createdAt: String(r.created_at ?? ""),
+          })),
+        );
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tx, cachedTxDocs.length, workspaces]);
+
+  const resolvedDocs = cachedTxDocs.length > 0 ? cachedTxDocs : fetchedTxDocs;
+
+  if (!existing && fetching) {
+    return (
+      <div className="space-y-3 p-4">
+        <div className="h-8 w-44 animate-pulse rounded-lg bg-[var(--surface-subtle)]" />
+        <div className="h-44 animate-pulse rounded-2xl bg-[var(--surface-subtle)]" />
+      </div>
+    );
+  }
+  if (!tx) {
+    return (
+      <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 text-sm text-[var(--muted-foreground)]">
+        Transaction #{txId.slice(0, 8)} was not found in your active workspaces.
+      </div>
+    );
+  }
+
+  return (
+    <TransactionDetailView
+      transaction={tx}
+      auditLogs={data.auditLogs.filter((a) => a.entityId === tx.id)}
+      documents={resolvedDocs}
+      projects={data.projects.map((p) => ({
+        id: p.id,
+        workspaceId: p.workspaceId,
+        name: p.name,
+      }))}
+    />
+  );
+}
+
 function MobileRoutedWorkspace({
   user,
   workspaces,
@@ -364,6 +530,18 @@ function MobileRoutedWorkspace({
         />
       );
     }
+    if (cleanPath.startsWith("/money/")) {
+      const txId = cleanPath.slice("/money/".length).split("/")[0];
+      if (txId) {
+        return (
+          <MobileTransactionDetailLoader
+            txId={txId}
+            data={data}
+            workspaces={workspaces}
+          />
+        );
+      }
+    }
     if (cleanPath.startsWith("/money")) {
       return (
         <MoneyManager
@@ -395,6 +573,24 @@ function MobileRoutedWorkspace({
         />
       );
     }
+    if (cleanPath.startsWith("/leads/")) {
+      const leadId = cleanPath.slice("/leads/".length).split("/")[0];
+      const lead = data.leads.find((l) => l.id === leadId);
+      if (lead) {
+        return (
+          <LeadDetailView
+            lead={lead}
+            activities={[]}
+            projects={data.projects.map((p) => ({
+              id: p.id,
+              workspaceId: p.workspaceId,
+              name: p.name,
+            }))}
+            leadDocuments={data.documents.filter((d) => d.leadId === lead.id)}
+          />
+        );
+      }
+    }
     if (cleanPath.startsWith("/leads") || cleanPath.startsWith("/crm")) {
       return (
         <LeadsManager
@@ -408,6 +604,28 @@ function MobileRoutedWorkspace({
           errorMessage={moduleErrors.leads}
         />
       );
+    }
+    if (cleanPath.startsWith("/people/")) {
+      const personId = cleanPath.slice("/people/".length).split("/")[0];
+      const person = data.people.find((p) => p.id === personId);
+      if (person) {
+        return (
+          <PersonDetailView
+            person={person}
+            transactions={data.transactions.filter(
+              (t) => t.personId === person.id,
+            )}
+            obligations={data.obligations.filter(
+              (o) => o.personId === person.id,
+            )}
+            leads={data.leads.filter((l) => l.linkedPersonId === person.id)}
+            upiAccounts={[]}
+            notes={data.notes.filter((n) => n.personId === person.id)}
+            documents={data.documents.filter((d) => d.personId === person.id)}
+            workspaceBreakdown={[]}
+          />
+        );
+      }
     }
     if (cleanPath.startsWith("/people")) {
       return (
@@ -499,6 +717,28 @@ function MobileRoutedWorkspace({
           errorMessage={moduleErrors.projects}
         />
       );
+    }
+    if (cleanPath.startsWith("/properties/")) {
+      const propId = cleanPath.slice("/properties/".length).split("/")[0];
+      const prop = data.properties.find((p) => p.id === propId);
+      if (prop) {
+        const propTxs = data.transactions.filter(
+          (t) => t.propertyId === prop.id,
+        );
+        return (
+          <PropertyDetailView
+            property={prop}
+            transactions={propTxs}
+            budgets={[]}
+            documents={data.documents.filter((d) => d.propertyId === prop.id)}
+            auditLogs={data.auditLogs.filter((a) => a.entityId === prop.id)}
+            financeSummary={computePropertyLandFinanceSummary({
+              transactions: propTxs,
+              budgets: [],
+            })}
+          />
+        );
+      }
     }
     if (cleanPath.startsWith("/properties")) {
       return (

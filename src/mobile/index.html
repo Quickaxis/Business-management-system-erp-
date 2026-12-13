@@ -10,10 +10,136 @@
     <title>BizFlow</title>
     <link rel="icon" href="./icons/favicon-64.png" />
     <link rel="stylesheet" href="./app.css" />
+    <script>
+      (function () {
+        // ES5-safe WebView polyfills for Android 7-11 System WebView / emulators
+        if (typeof globalThis === "undefined") {
+          window.globalThis = window;
+        }
+        if (typeof Object.hasOwn !== "function") {
+          Object.hasOwn = function (obj, prop) {
+            return (
+              obj != null && Object.prototype.hasOwnProperty.call(obj, prop)
+            );
+          };
+        }
+        if (typeof String.prototype.replaceAll !== "function") {
+          String.prototype.replaceAll = function (search, replacement) {
+            if (search instanceof RegExp) {
+              if (!search.global) {
+                throw new TypeError(
+                  "replaceAll must be called with a global RegExp",
+                );
+              }
+              return this.replace(search, replacement);
+            }
+            return this.split(String(search)).join(String(replacement));
+          };
+        }
+        if (typeof Array.prototype.at !== "function") {
+          Array.prototype.at = function (n) {
+            var i = Math.trunc(n) || 0;
+            if (i < 0) i += this.length;
+            if (i < 0 || i >= this.length) return undefined;
+            return this[i];
+          };
+        }
+        if (typeof window.structuredClone !== "function") {
+          window.structuredClone = function (val) {
+            if (val === undefined || val === null) return val;
+            return JSON.parse(JSON.stringify(val));
+          };
+        }
+        if (
+          typeof window.crypto === "object" &&
+          window.crypto &&
+          typeof window.crypto.randomUUID !== "function"
+        ) {
+          window.crypto.randomUUID = function () {
+            var bytes = new Uint8Array(16);
+            if (typeof window.crypto.getRandomValues === "function") {
+              window.crypto.getRandomValues(bytes);
+            } else {
+              for (var j = 0; j < 16; j++) {
+                bytes[j] = Math.floor(Math.random() * 256);
+              }
+            }
+            bytes[6] = (bytes[6] & 0x0f) | 0x40;
+            bytes[8] = (bytes[8] & 0x3f) | 0x80;
+            var hex = [];
+            for (var k = 0; k < 16; k++) {
+              hex.push((bytes[k] + 0x100).toString(16).slice(1));
+            }
+            return (
+              hex.slice(0, 4).join("") +
+              "-" +
+              hex.slice(4, 6).join("") +
+              "-" +
+              hex.slice(6, 8).join("") +
+              "-" +
+              hex.slice(8, 10).join("") +
+              "-" +
+              hex.slice(10, 16).join("")
+            );
+          };
+        }
+
+        function escapeHtml(str) {
+          return String(str || "")
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;");
+        }
+
+        function showStartupError(title, detail) {
+          var root = document.getElementById("root");
+          if (!root || root.children.length > 0) return;
+          root.innerHTML =
+            '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;background:#faf6ee;font-family:sans-serif;color:#191a17;">' +
+            '<div style="width:100%;max-width:420px;background:#fff;border:1px solid #e6dfd3;border-radius:16px;padding:20px;box-shadow:0 8px 24px rgba(0,0,0,0.06);">' +
+            '<h2 style="margin:0 0 6px;font-size:16px;font-weight:700;">' +
+            escapeHtml(title) +
+            "</h2>" +
+            '<p style="margin:0 0 12px;font-size:12px;color:#5f5b52;">BizFlow could not complete startup in this WebView.</p>' +
+            '<pre style="margin:0 0 12px;padding:10px;border-radius:10px;background:#f5f0e6;font-size:11px;color:#b91c1c;white-space:pre-wrap;word-break:break-word;max-height:220px;overflow:auto;">' +
+            escapeHtml(detail) +
+            "\n\nUA: " +
+            escapeHtml(navigator.userAgent) +
+            "</pre>" +
+            '<button onclick="window.location.reload()" style="padding:10px 16px;border-radius:10px;border:none;background:#4f46e5;color:#fff;font-size:13px;font-weight:600;cursor:pointer;">Reload App</button>' +
+            "</div></div>";
+        }
+
+        window.addEventListener("error", function (ev) {
+          var msg =
+            (ev && ev.error && (ev.error.stack || ev.error.message)) ||
+            (ev && ev.message) ||
+            "Unknown startup script error";
+          showStartupError("BizFlow Startup Error", msg);
+        });
+
+        window.addEventListener("unhandledrejection", function (ev) {
+          var reason = ev && ev.reason;
+          var msg =
+            (reason && (reason.stack || reason.message)) ||
+            String(reason || "Unhandled startup rejection");
+          showStartupError("BizFlow Startup Error", msg);
+        });
+
+        window.setTimeout(function () {
+          var root = document.getElementById("root");
+          if (root && root.children.length === 0) {
+            showStartupError(
+              "BizFlow Startup Timeout",
+              "The application bundle did not mount #root within 6 seconds.",
+            );
+          }
+        }, 6000);
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>
-    <script type="module" src="./app.js"></script>
+    <script defer src="./app.js"></script>
   </body>
 </html>
-
