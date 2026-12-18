@@ -139,6 +139,17 @@ export async function POST(request: NextRequest) {
     supabase,
     workspaceId,
     contentHash,
+    {
+      destination: {
+        folderId: parsed.data.folderId ?? null,
+        collectionId: parsed.data.collectionId ?? null,
+        projectId: projectId ?? null,
+        propertyId: parsed.data.propertyId ?? null,
+        docSection: parsed.data.docSection ?? null,
+        isPersonalVault: parsed.data.isPersonalVault ?? false,
+        title,
+      },
+    },
   );
   if (existingDuplicate) {
     return NextResponse.json(
@@ -194,6 +205,12 @@ export async function POST(request: NextRequest) {
       personId: personId ?? null,
       transactionId: transactionId ?? null,
       projectId: projectId ?? null,
+      propertyId: parsed.data.propertyId ?? null,
+      projectFolderId: parsed.data.projectFolderId ?? null,
+      folderId: parsed.data.folderId ?? null,
+      collectionId: parsed.data.collectionId ?? null,
+      docSection: parsed.data.docSection ?? null,
+      isPersonalVault: parsed.data.isPersonalVault ?? false,
       exp: Date.now() + expiresSeconds * 1000 * 2,
     });
 

@@ -251,6 +251,12 @@ export interface StorageUploadIntentPayload {
   personId: string | null;
   transactionId: string | null;
   projectId: string | null;
+  propertyId?: string | null;
+  projectFolderId?: string | null;
+  folderId?: string | null;
+  collectionId?: string | null;
+  docSection?: string | null;
+  isPersonalVault?: boolean;
   exp: number;
 }
 
@@ -261,11 +267,24 @@ export function computeSha256Hex(bytes: Uint8Array): string {
 const EMPTY_BUFFER_SHA256_HEX =
   "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
+export interface DocumentContentHashDestinationFilter {
+  folderId?: string | null;
+  collectionId?: string | null;
+  projectId?: string | null;
+  propertyId?: string | null;
+  docSection?: string | null;
+  isPersonalVault?: boolean;
+  title?: string | null;
+}
+
 export async function findActiveDocumentByContentHashInWorkspace(
   supabase: ServerSupabaseClient,
   workspaceId: string,
   contentHash: string | null | undefined,
-  options?: { excludeDocumentIds?: string[] },
+  options?: {
+    excludeDocumentIds?: string[];
+    destination?: DocumentContentHashDestinationFilter;
+  },
 ): Promise<{
   id: string;
   objectKey: string;
@@ -293,7 +312,9 @@ export async function findActiveDocumentByContentHashInWorkspace(
       .maybeSingle<{ settings?: Record<string, unknown> }>(),
     supabase
       .from("document_metadata")
-      .select("id, r2_object_key, storage_object_key, file_name, mime_type, file_size_bytes, title, deleted_at")
+      .select(
+        "id, r2_object_key, storage_object_key, file_name, mime_type, file_size_bytes, title, deleted_at, folder_id, collection_id, project_id, property_id, doc_section, is_personal_vault",
+      )
       .eq("workspace_id", workspaceId)
       .is("deleted_at", null),
   ]);
@@ -318,6 +339,36 @@ export async function findActiveDocumentByContentHashInWorkspace(
     if (typeof hash === "string" && hash.trim().toLowerCase() === normalized) {
       const match = activeById.get(docId);
       if (match) {
+        const dest = options?.destination;
+        if (dest) {
+          const row = match as Record<string, unknown>;
+          const sameFolder = (row.folder_id ?? null) === (dest.folderId ?? null);
+          const sameCollection =
+            (row.collection_id ?? null) === (dest.collectionId ?? null);
+          const sameProject =
+            (row.project_id ?? null) === (dest.projectId ?? null);
+          const sameProperty =
+            (row.property_id ?? null) === (dest.propertyId ?? null);
+          const sameSection =
+            (row.doc_section ?? null) === (dest.docSection ?? null);
+          const sameVault =
+            Boolean(row.is_personal_vault) === Boolean(dest.isPersonalVault);
+          const sameTitle = dest.title
+            ? String(match.title ?? "").trim().toLowerCase() ===
+              dest.title.trim().toLowerCase()
+            : true;
+          if (
+            !sameFolder ||
+            !sameCollection ||
+            !sameProject ||
+            !sameProperty ||
+            !sameSection ||
+            !sameVault ||
+            !sameTitle
+          ) {
+            continue;
+          }
+        }
         return {
           id: match.id,
           objectKey:

@@ -195,6 +195,17 @@ export async function POST(request: NextRequest) {
     supabase,
     parsed.data.workspaceId,
     contentHash,
+    {
+      destination: {
+        folderId: parsed.data.folderId ?? null,
+        collectionId: parsed.data.collectionId ?? null,
+        projectId: parsed.data.projectId ?? null,
+        propertyId: parsed.data.propertyId ?? null,
+        docSection: parsed.data.docSection ?? null,
+        isPersonalVault: parsed.data.isPersonalVault ?? false,
+        title: parsed.data.title,
+      },
+    },
   );
   if (existingDuplicate) {
     return NextResponse.json(

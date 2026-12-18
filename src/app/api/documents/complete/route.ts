@@ -175,6 +175,17 @@ export async function POST(request: NextRequest) {
     supabase,
     intent.workspaceId,
     intent.contentHash,
+    {
+      destination: {
+        folderId: intent.folderId ?? null,
+        collectionId: intent.collectionId ?? null,
+        projectId: intent.projectId ?? null,
+        propertyId: intent.propertyId ?? null,
+        docSection: intent.docSection ?? null,
+        isPersonalVault: intent.isPersonalVault ?? false,
+        title: intent.title,
+      },
+    },
   );
   if (existingDuplicate) {
     await deleteStorageObject(supabase, intent.provider, intent.objectKey);
@@ -205,6 +216,12 @@ export async function POST(request: NextRequest) {
     personId: intent.personId,
     transactionId: intent.transactionId,
     projectId: intent.projectId,
+    propertyId: intent.propertyId ?? null,
+    projectFolderId: intent.projectFolderId ?? null,
+    folderId: intent.folderId ?? null,
+    collectionId: intent.collectionId ?? null,
+    docSection: intent.docSection ?? null,
+    isPersonalVault: intent.isPersonalVault ?? false,
   });
 
   if (!dbRes.ok) {

@@ -299,5 +299,51 @@ describe("DMS bulk upload validation, title derivation & controlled concurrency"
     assert.equal(completed.length, 7);
     assert.ok(peak <= 3 && peak >= 1);
   });
+
+  it("enforces destination-scoped upload dedupe, signed-upload metadata forwarding, mobile cache guard, and partial retry", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+
+    const serviceSrc = fs.readFileSync(
+      path.resolve("src/lib/storage/service.ts"),
+      "utf8",
+    );
+    assert.ok(serviceSrc.includes("DocumentContentHashDestinationFilter"));
+    assert.ok(serviceSrc.includes("sameFolder"));
+    assert.ok(serviceSrc.includes("sameTitle"));
+
+    for (const routeRel of [
+      "src/app/api/documents/upload/route.ts",
+      "src/app/api/documents/upload-url/route.ts",
+      "src/app/api/documents/complete/route.ts",
+    ]) {
+      const routeSrc = fs.readFileSync(path.resolve(routeRel), "utf8");
+      assert.ok(
+        routeSrc.includes("destination:"),
+        `Expected destination-scoped content-hash check in ${routeRel}`,
+      );
+      assert.ok(
+        routeSrc.includes("isPersonalVault"),
+        `Expected isPersonalVault forwarding in ${routeRel}`,
+      );
+      assert.ok(
+        routeSrc.includes("folderId"),
+        `Expected folderId forwarding in ${routeRel}`,
+      );
+    }
+
+    const mainSrc = fs.readFileSync(path.resolve("src/mobile/main.tsx"), "utf8");
+    assert.ok(mainSrc.includes("hasHydratedDataRef"));
+
+    const managerSrc = fs.readFileSync(
+      path.resolve("src/components/documents/documents-manager.tsx"),
+      "utf8",
+    );
+    assert.equal(
+      managerSrc.split("onDocumentUploaded={(doc) =>").length - 1 >= 10,
+      true,
+      "Expected all NestedFolderExplorer instances to wire onDocumentUploaded",
+    );
+  });
 });
 

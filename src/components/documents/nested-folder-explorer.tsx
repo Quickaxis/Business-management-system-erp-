@@ -92,6 +92,7 @@ export function NestedFolderExplorer({
   r2Configured,
   virtualProjectsFolder,
   extraToolbarFilters,
+  onDocumentUploaded,
 }: {
   workspaceId: string;
   scopeType: DocumentFolderScopeType;
@@ -110,6 +111,7 @@ export function NestedFolderExplorer({
     onNewProject?: () => void;
   };
   extraToolbarFilters?: React.ReactNode;
+  onDocumentUploaded?: (doc: DocumentMetadataRecord) => void;
 }) {
   const router = useRouter();
   const [folderOverrides, setFolderOverrides] = React.useState<{
@@ -576,6 +578,7 @@ export function NestedFolderExplorer({
     setFeedback(null);
     let successCount = 0;
     const errors: string[] = [];
+    const succeededFiles = new Set<File>();
 
     const mappedDocSection =
       scopeType === "payment_proof"
@@ -607,16 +610,57 @@ export function NestedFolderExplorer({
         docSection: mappedDocSection,
         isPersonalVault: scopeType === "personal",
       });
-      if (res.ok) {
+      if (res.ok && res.documentId) {
         successCount += 1;
+        succeededFiles.add(file);
+        const resolvedTitle = file.name.replace(/\.[^/.]+$/, "") || file.name;
+        onDocumentUploaded?.({
+          id: res.documentId,
+          workspaceId,
+          workspaceName: rootLabel,
+          title: resolvedTitle,
+          fileName: res.fileName || file.name,
+          r2ObjectKey: res.objectKey ?? "",
+          storageObjectKey: res.objectKey ?? "",
+          mimeType: res.mimeType || file.type || "application/octet-stream",
+          fileSizeBytes: file.size,
+          category:
+            scopeType === "payment_proof"
+              ? "payment_proofs"
+              : scopeType === "audio"
+                ? "audio_notes"
+                : uploadCategory,
+          folderId: currentFolderId,
+          collectionId: collectionId ?? null,
+          docSection: mappedDocSection,
+          isPersonalVault: scopeType === "personal",
+          personId: null,
+          personName: null,
+          leadId: null,
+          projectId: projectId ?? null,
+          propertyId: propertyId ?? null,
+          transactionId: null,
+          createdAt: new Date().toISOString(),
+        });
       } else {
         errors.push(`${file.name}: ${res.error}`);
       }
     }
 
     setUploading(false);
+    if (successCount > 0) {
+      invalidateModulesForDomain("document");
+      router.refresh();
+    }
     if (errors.length > 0) {
-      setFeedback({ kind: "error", text: errors.join(" · ") });
+      setUploadFiles((prev) => prev.filter((f) => !succeededFiles.has(f)));
+      setFeedback({
+        kind: "error",
+        text:
+          successCount > 0
+            ? `Uploaded ${successCount}, failed ${errors.length}: ${errors.join(" · ")}`
+            : errors.join(" · "),
+      });
     } else if (successCount > 0) {
       setFeedback({
         kind: "success",
@@ -624,7 +668,6 @@ export function NestedFolderExplorer({
       });
       setUploadOpen(false);
       setUploadFiles([]);
-      router.refresh();
     }
   }
 

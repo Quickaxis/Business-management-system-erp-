@@ -432,6 +432,7 @@ function MobileRoutedWorkspace({
   const pathname = usePathname();
   const { scopedWorkspaceIds } = useWorkspace();
   const [data, setData] = React.useState<HydratedMobileData | null>(null);
+  const hasHydratedDataRef = React.useRef(false);
   const [loading, setLoading] = React.useState(true);
   const [refreshNonce, setRefreshNonce] = React.useState(0);
 
@@ -444,15 +445,17 @@ function MobileRoutedWorkspace({
     const scopeKey = scopedWorkspaceIds.join(",") || "none";
 
     async function load() {
-      const cached = await loadCachedMobileData(user.id, scopeKey);
-      if (!cancelled && cached) {
-        setMobileApiReportingSnapshot({
-          monthlyCashFlow: cached.dashboardSummary.monthlyCashFlow,
-          moneyReporting: cached.moneyReporting,
-          attentionCounts: cached.attentionCounts,
-        });
-        setData(cached);
-        setLoading(false);
+      if (!hasHydratedDataRef.current) {
+        const cached = await loadCachedMobileData(user.id, scopeKey);
+        if (!cancelled && cached && !hasHydratedDataRef.current) {
+          setMobileApiReportingSnapshot({
+            monthlyCashFlow: cached.dashboardSummary.monthlyCashFlow,
+            moneyReporting: cached.moneyReporting,
+            attentionCounts: cached.attentionCounts,
+          });
+          setData(cached);
+          setLoading(false);
+        }
       }
 
       if (typeof navigator !== "undefined" && !navigator.onLine) {
@@ -481,6 +484,7 @@ function MobileRoutedWorkspace({
         scopedWorkspaceIds,
       );
       if (!cancelled) {
+        hasHydratedDataRef.current = true;
         setMobileApiReportingSnapshot({
           monthlyCashFlow: fresh.dashboardSummary.monthlyCashFlow,
           moneyReporting: fresh.moneyReporting,

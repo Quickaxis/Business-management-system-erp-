@@ -2002,6 +2002,9 @@ export function DocumentsManager({
             )}
             documents={personalDocs}
             r2Configured={r2Configured}
+                  onDocumentUploaded={(doc) =>
+                    setOptimisticDocs((prev) => [doc, ...prev])
+                  }
           />
         )}
 
@@ -2055,6 +2058,9 @@ export function DocumentsManager({
                       d.projectId === selectedProject.id,
                   )}
                   r2Configured={r2Configured}
+                  onDocumentUploaded={(doc) =>
+                    setOptimisticDocs((prev) => [doc, ...prev])
+                  }
                 />
               );
             }
@@ -2088,6 +2094,9 @@ export function DocumentsManager({
                     !isAudioVaultDocument(d),
                 )}
                 r2Configured={r2Configured}
+                  onDocumentUploaded={(doc) =>
+                    setOptimisticDocs((prev) => [doc, ...prev])
+                  }
                 virtualProjectsFolder={{
                   projects: companyProjects,
                   onOpenProject: (pid) => setSelectedProjectId(pid),
@@ -2134,6 +2143,9 @@ export function DocumentsManager({
                       d.projectId === selectedProject.id,
                   )}
                   r2Configured={r2Configured}
+                  onDocumentUploaded={(doc) =>
+                    setOptimisticDocs((prev) => [doc, ...prev])
+                  }
                 />
               );
             }
@@ -2202,6 +2214,9 @@ export function DocumentsManager({
                       ),
                   )}
                   r2Configured={r2Configured}
+                  onDocumentUploaded={(doc) =>
+                    setOptimisticDocs((prev) => [doc, ...prev])
+                  }
                 />
 
                 {/* Projects Search, Company Filter, Status Filter & View Toggle */}
@@ -2384,6 +2399,9 @@ export function DocumentsManager({
                         ),
                     )}
                     r2Configured={r2Configured}
+                  onDocumentUploaded={(doc) =>
+                    setOptimisticDocs((prev) => [doc, ...prev])
+                  }
                   />
                 </div>
               );
@@ -2493,6 +2511,9 @@ export function DocumentsManager({
             )}
             documents={audioDocs}
             r2Configured={r2Configured}
+                  onDocumentUploaded={(doc) =>
+                    setOptimisticDocs((prev) => [doc, ...prev])
+                  }
           />
         )}
 
@@ -2539,6 +2560,9 @@ export function DocumentsManager({
                 )}
                 documents={filteredProofDocs}
                 r2Configured={r2Configured}
+                  onDocumentUploaded={(doc) =>
+                    setOptimisticDocs((prev) => [doc, ...prev])
+                  }
                 extraToolbarFilters={
                   <>
                     <select
@@ -2604,6 +2628,9 @@ export function DocumentsManager({
             )}
             documents={otherCollectionDocs}
             r2Configured={r2Configured}
+                  onDocumentUploaded={(doc) =>
+                    setOptimisticDocs((prev) => [doc, ...prev])
+                  }
           />
         )}
 
@@ -2640,6 +2667,9 @@ export function DocumentsManager({
                     d.collectionId === activeCol.id,
                 )}
                 r2Configured={r2Configured}
+                  onDocumentUploaded={(doc) =>
+                    setOptimisticDocs((prev) => [doc, ...prev])
+                  }
               />
             );
           })()}
