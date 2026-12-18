@@ -62,6 +62,7 @@ import {
   wouldCreateFolderCycle,
 } from "@/lib/documents/folders";
 import { formatDate } from "@/lib/format";
+import { invalidateModulesForDomain } from "@/lib/cache/module-data-cache";
 import { uploadDocumentToR2Client } from "@/lib/r2/upload-proof-client";
 import { SELECT_CONTROL_CLASS } from "@/lib/theme/palette";
 import { cn } from "@/lib/utils";
